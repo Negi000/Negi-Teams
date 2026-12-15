@@ -1,0 +1,81 @@
+diff --git a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+@@ -109,19 +109,38 @@
+         request: WorkspaceRoutingRequest,
+     ) -> Pin<Box<dyn Future<Output = io::Result<Option<WorkspaceRouting>>> + Send + '_>> {
+         Box::pin(async move {
++            let resident = codex_core::negi_isolation::resident_execution()
++                && codex_login::negi_subscription::resident_credential_policy()
++                    == Some(codex_login::negi_subscription::ResidentCredentialPolicy::ReadOnlyFile);
+             self.read_account(Some(&request))
+                 .await
+                 .map(|account| account.workspace_routing)
+                 .map_err(|error| match error {
+-                    AccountReadError::InvalidAccount(error) => io::Error::other(error),
+-                    AccountReadError::Routing(error) => io::Error::new(
+-                        if error == WorkspaceRoutingError::DiscoveryUnauthorized {
+-                            io::ErrorKind::PermissionDenied
++                    AccountReadError::InvalidAccount(error) => io::Error::new(
++                        if resident {
++                            io::ErrorKind::InvalidData
+                         } else {
+                             io::ErrorKind::Other
+                         },
+                         error,
+                     ),
++                    AccountReadError::Routing(error) => {
++                        let kind = match &error {
++                            WorkspaceRoutingError::DiscoveryUnauthorized => {
++                                io::ErrorKind::PermissionDenied
++                            }
++                            // Preserve retries for transport, loading and cancellation failures.
++                            WorkspaceRoutingError::DiscoveryFailed
++                            | WorkspaceRoutingError::DiscoveryTimeout
++                            | WorkspaceRoutingError::RequirementsLoad
++                            | WorkspaceRoutingError::RequirementsReload
++                            | WorkspaceRoutingError::DiscoveryCancelled
++                            | WorkspaceRoutingError::Shutdown => io::ErrorKind::Other,
++                            _ if resident => io::ErrorKind::InvalidData,
++                            _ => io::ErrorKind::Other,
++                        };
++                        io::Error::new(kind, error)
++                    }
+                 })
+         })
+     }
+diff --git a/codex-rs/model-provider/src/provider.rs b/codex-rs/model-provider/src/provider.rs
+--- a/codex-rs/model-provider/src/provider.rs
++++ b/codex-rs/model-provider/src/provider.rs
+@@ -1,5 +1,6 @@
+ use std::fmt;
+ use std::future::Future;
++use std::io;
+ use std::path::PathBuf;
+ use std::pin::Pin;
+ use std::sync::Arc;
+@@ -396,13 +397,22 @@
+                         session: routing_context.session.clone(),
+                     },
+                 )
+-                .await?
++                .await
++                .map_err(|error| match error.kind() {
++                    // Routing/account denials are final for this admitted resident turn.
++                    // Network and other transient I/O retain the existing retry policy.
++                    io::ErrorKind::PermissionDenied
++                    | io::ErrorKind::InvalidInput
++                    | io::ErrorKind::InvalidData => CodexErr::InvalidRequest(error.to_string()),
++                    _ => CodexErr::from(error),
++                })?
+                 .ok_or_else(|| {
+                     CodexErr::InvalidRequest(
+                         "resident read-only workspace routing is required".into(),
+                     )
+                 })?;
+-            crate::workspace_routing::apply_workspace_routing(&mut api_provider, routing)?;
++            crate::workspace_routing::apply_workspace_routing(&mut api_provider, routing)
++                .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
+             validate_resident_workspace_provider(&api_provider)?;
+             *previously_routed = true;
+             return Ok(ResolvedResponsesProvider {

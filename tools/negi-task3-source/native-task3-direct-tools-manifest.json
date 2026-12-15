@@ -1,0 +1,27 @@
+{
+  "applyAfter": "native-task3-workspace-routing.patch",
+  "files": [
+    {
+      "afterSha256": "513f07eba4b6235fa067ca4e958632205ff5ab67235b5048880816c3be53dd13",
+      "beforeSha256": "510635e3ae67e4c63e1feaf6d645f25dc2590f54391645dddeec0a84c1d17616",
+      "bytes": 6042,
+      "path": "codex-rs/core/src/tools/mod.rs"
+    },
+    {
+      "afterSha256": "185488a3e4d1cad67282a5080a8156e80600cd864927ba8ccecdba9c4dce0627",
+      "beforeSha256": "565254ec5c3c8cfc54101536b64e2c416aae9e3926e65069958c703843428e9f",
+      "bytes": 141054,
+      "path": "codex-rs/core/src/client.rs"
+    },
+    {
+      "afterSha256": "0dfce79e4b8f7ba780213a38237eabd46b313310b76cf3248de1c903ea764de2",
+      "beforeSha256": "6c3261df238b6d5a6340ab2f0c993dc230fcdc64cd6905bc34f08a2c6e5d5160",
+      "bytes": 64304,
+      "path": "codex-rs/core/src/negi_isolation.rs"
+    }
+  ],
+  "patchSha256": "b02f80a4ba604d3343c16c5124b4c0474ca5b24c9f0428acdb7d436cc5232351",
+  "priorRealQa": "model-task-qa-a13/terminal.json",
+  "schema": "negi-task3-native-direct-tools-source/1",
+  "sourceFiles": 9017
+}

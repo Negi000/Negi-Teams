@@ -1,0 +1,10 @@
+{
+  "schema": "negi-windows-portable-file-identity/1",
+  "root": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1",
+  "pythonVolumeSerial64": "8264199898658099177",
+  "windowsVolumeSerial32": "2958413801",
+  "fileId64": "281474982634077",
+  "fileId128Hex": "5d625a00000001000000000000000000",
+  "sourceCompiledInventorySha256": "183700b599b28d5d382f05ffeda8857abd4766cca1496cea2056c87cc2cec871",
+  "bothWindowsApisObservedOnSameDirectoryHandle": true
+}

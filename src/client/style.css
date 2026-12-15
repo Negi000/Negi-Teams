@@ -1,13 +1,15 @@
 :root {
-  --bg: #0f1115;
-  --panel: #171a21;
-  --panel-2: #1f2330;
-  --border: #2a2f3a;
-  --text: #e6e8ee;
-  --muted: #8b93a7;
-  --accent: #ff8a5b; /* エビ色 */
-  --idle: #4caf78;
-  --busy: #e0a23b;
+  /* Legacy selectors below use these aliases for structure that predates the
+     shared Material tokens. The workspace supplies the values on .negi-ui. */
+  --bg: var(--md-surface, #f7faf3);
+  --panel: var(--md-surface-low, #f0f4eb);
+  --panel-2: var(--md-surface-container, #e9eee4);
+  --border: var(--md-outline-variant, #c6d0bf);
+  --text: var(--md-on-surface, #20271e);
+  --muted: var(--md-on-surface-variant, #56614f);
+  --accent: var(--md-primary, #356845);
+  --idle: var(--md-primary, #356845);
+  --busy: var(--md-warning, #765800);
 }
 
 * { box-sizing: border-box; }
@@ -56,22 +58,23 @@ input[type="text"], select {
   background: var(--panel-2);
   border: 1px solid var(--border);
   color: var(--text);
-  border-radius: 6px;
-  padding: 6px 8px;
+  border-radius: var(--md-radius-sm, 12px);
+  padding: 10px 12px;
   font-size: 13px;
 }
 
 button {
-  background: var(--accent);
-  color: #21130c;
+  background: var(--md-surface-high, var(--accent));
+  color: var(--md-on-surface, #20271e);
   border: none;
-  border-radius: 6px;
-  padding: 6px 12px;
+  border-radius: 999px;
+  padding: 8px 16px;
+  min-height: 40px;
   font-weight: 700;
   cursor: pointer;
   font-size: 13px;
 }
-button:hover { filter: brightness(1.07); }
+button:hover { filter: none; }
 
 /* worktree オプション（spawn フォーム）。 */
 .wt-toggle {
@@ -89,7 +92,7 @@ button:hover { filter: brightness(1.07); }
 
 .conn { font-size: 12px; color: var(--muted); }
 .conn.ok { color: var(--idle); }
-.conn.ng { color: #e05b5b; }
+.conn.ng { color: var(--md-error, #a33232); }
 
 .layout {
   flex: 1 1 auto;
@@ -149,7 +152,7 @@ button:hover { filter: brightness(1.07); }
   padding: 2px 6px;
   font-weight: 400;
 }
-.pane-head .kill:hover { color: #e05b5b; }
+.pane-head .kill:hover { color: var(--md-error, #a33232); }
 
 /* 監督・要約ボタン（既定 OFF。supervisor 有効時のみ DOM に出る）。 */
 .pane-head .summarize {
@@ -200,7 +203,7 @@ button:hover { filter: brightness(1.07); }
   padding: 2px 6px;
   font-weight: 400;
 }
-.summary-close:hover { color: #e05b5b; }
+.summary-close:hover { color: var(--md-error, #a33232); }
 .summary-body {
   padding: 10px 12px;
   font-size: 12px;
@@ -247,7 +250,7 @@ button:hover { filter: brightness(1.07); }
 .registry tr.agent-row { cursor: pointer; }
 .registry tr.agent-row:hover td { background: var(--panel-2); }
 .registry tr.agent-row.active td {
-  background: rgba(255, 138, 91, 0.16); /* エビ色のうっすらハイライト */
+  background: var(--md-secondary-container, #d6e9d4);
   color: var(--text);
 }
 .registry tr.agent-row.active td:first-child {
@@ -267,7 +270,7 @@ button:hover { filter: brightness(1.07); }
   border-radius: 5px;
   white-space: nowrap;
 }
-.mode-toggle.connected { background: var(--idle); color: #07160d; }
+.mode-toggle.connected { background: var(--md-primary-container, var(--idle)); color: var(--md-on-primary-container, #143c23); }
 .mode-toggle.isolated { background: var(--panel-2); color: var(--muted); }
 
 /* 種別バッジ（master/supervisor/dynamic）。pane ヘッダ / registry の id セルで使う。 */
@@ -280,12 +283,12 @@ button:hover { filter: brightness(1.07); }
   vertical-align: middle;
 }
 .kind-badge.kind-master {
-  background: #6b4cff;
-  color: #f3f0ff;
+  background: var(--md-tertiary-container, #ebddff);
+  color: var(--md-on-tertiary-container, #302246);
 }
 .kind-badge.kind-supervisor {
-  background: #2f8f8f;
-  color: #eafafa;
+  background: var(--md-secondary-container, #d6e9d4);
+  color: var(--md-on-surface, #20271e);
 }
 .kind-badge.kind-dynamic {
   background: var(--panel);
@@ -306,16 +309,16 @@ button:hover { filter: brightness(1.07); }
   border: 1px solid var(--border);
   white-space: nowrap;
 }
-.backend-badge.backend-claude { border-color: #6b4cff; color: #c9bcff; }
-.backend-badge.backend-codex { border-color: #2f9f5a; color: #9fe3bb; }
-.backend-badge.backend-gemini { border-color: #3d7fd6; color: #a9cdf7; }
+.backend-badge.backend-claude { border-color: var(--md-tertiary, #655783); color: var(--md-tertiary, #655783); }
+.backend-badge.backend-codex { border-color: var(--md-primary, #356845); color: var(--md-primary, #356845); }
+.backend-badge.backend-gemini { border-color: var(--md-secondary, #526453); color: var(--md-secondary, #526453); }
 
 /* 固定エビの registry 行は左端アクセントバーで常駐を示す。 */
 .registry tr.agent-row.kind-master td:first-child {
-  box-shadow: inset 3px 0 0 #6b4cff;
+  box-shadow: inset 3px 0 0 var(--md-tertiary, var(--accent));
 }
 .registry tr.agent-row.kind-supervisor td:first-child {
-  box-shadow: inset 3px 0 0 #2f8f8f;
+  box-shadow: inset 3px 0 0 var(--md-secondary, var(--accent));
 }
 
 .log ul { list-style: none; margin: 0; padding: 0; font-size: 11px; color: var(--muted); }
@@ -371,7 +374,7 @@ button:hover { filter: brightness(1.07); }
   transition: width 0.3s ease;
 }
 .dash-bar.warn { background: var(--busy); }
-.dash-bar.danger { background: #e05b5b; }
+.dash-bar.danger { background: var(--md-error, #a33232); }
 .dash-rate-pct { font-size: 12px; color: var(--text); text-align: right; }
 .dash-rate-reset { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
@@ -403,7 +406,7 @@ button:hover { filter: brightness(1.07); }
 .registry tr.dashboard-row td { font-weight: 700; color: var(--text); }
 .registry tr.dashboard-row:hover td { background: var(--panel-2); }
 .registry tr.dashboard-row.active td {
-  background: rgba(255, 138, 91, 0.16);
+  background: var(--md-secondary-container, #d6e9d4);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
@@ -456,7 +459,7 @@ button:hover { filter: brightness(1.07); }
   font-weight: 400;
   flex: 0 0 auto;
 }
-.viewer-close:hover { color: #e05b5b; }
+.viewer-close:hover { color: var(--md-error, #a33232); }
 
 .viewer-body {
   flex: 1 1 auto;
@@ -575,7 +578,7 @@ button:hover { filter: brightness(1.07); }
 .registry tr.viewer-row td.viewer-row-label { font-weight: 700; color: var(--text); }
 .registry tr.viewer-row:hover td { background: var(--panel-2); }
 .registry tr.viewer-row.active td {
-  background: rgba(255, 138, 91, 0.16);
+  background: var(--md-secondary-container, #d6e9d4);
 }
 .registry tr.viewer-row.active td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
@@ -586,7 +589,7 @@ button:hover { filter: brightness(1.07); }
   padding: 2px 6px;
   font-weight: 400;
 }
-.registry tr.viewer-row .viewer-row-close:hover { color: #e05b5b; }
+.registry tr.viewer-row .viewer-row-close:hover { color: var(--md-error, #a33232); }
 
 /* ハンバーガー（サイドバー開閉）ボタン。広幅では非表示、狭幅で表示。 */
 .sidebar-toggle {
@@ -637,7 +640,7 @@ button:hover { filter: brightness(1.07); }
 /* Ctrl 武装中（次の1打鍵を Ctrl 修飾）のハイライト。 */
 .key-assist .ka-btn.ka-ctrl.armed {
   background: var(--accent);
-  color: #21130c;
+  color: var(--md-on-primary, #fff);
 }
 
 /* ===== 狭幅（スマホ）レイアウト ===== */
@@ -791,7 +794,7 @@ button:hover { filter: brightness(1.07); }
   min-width: 36px;
   min-height: 36px;
 }
-.fp-close:hover { color: #e05b5b; }
+.fp-close:hover { color: var(--md-error, #a33232); }
 
 .fp-path {
   padding: 8px 16px;
@@ -822,7 +825,7 @@ button:hover { filter: brightness(1.07); }
 .fp-manual-open {
   flex: 0 0 auto;
   background: var(--accent);
-  color: #21130c;
+  color: var(--md-on-primary, #fff);
   border: none;
   border-radius: 8px;
   padding: 10px 16px;
@@ -834,7 +837,7 @@ button:hover { filter: brightness(1.07); }
 .fp-error {
   padding: 10px 16px;
   font-size: 13px;
-  color: #e05b5b;
+  color: var(--md-error, #a33232);
   border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
   word-break: break-word;
@@ -944,13 +947,16 @@ button:hover { filter: brightness(1.07); }
 /* context-guard と同じ 65/70/85% の帯で色を付ける（PR-M6）。 */
 .chat-stat.lv-soft { color: var(--text); }
 .chat-stat.lv-hard { color: var(--busy); font-weight: 600; }
-.chat-stat.lv-critical { color: #e05b5b; font-weight: 700; }
+.chat-stat.lv-critical { color: var(--md-error, #a33232); font-weight: 700; }
 .chat-new {
   flex: 0 0 auto;
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
   font-weight: 600;
+  text-decoration: none;
+  border-radius: var(--md-shape-full, 999px);
+  padding: 8px 14px;
 }
 .chat-new:disabled { opacity: 0.5; cursor: default; }
 
@@ -1006,14 +1012,15 @@ button:hover { filter: brightness(1.07); }
   overflow-wrap: anywhere;
 }
 .chat-bubble.user {
-  background: #2a2016;
+  background: var(--md-primary-container, #d6e9d4);
+  color: var(--md-on-primary-container, #143c23);
   border-color: var(--accent);
 }
 .chat-bubble.assistant { background: var(--panel-2); }
 /* エビ返信は左寄せの別スタイル。[reply] は実線、[idle] は破線＋淡色（§5.2）。 */
-.chat-bubble.inbound { background: #16202a; border-color: #3a5a72; }
+.chat-bubble.inbound { background: var(--md-secondary-container, #d6e9d4); border-color: var(--md-outline, #788471); }
 .chat-bubble.inbound.tag-idle { border-style: dashed; opacity: 0.8; }
-.chat-bubble.pending { border-color: var(--busy); background: #241f14; }
+.chat-bubble.pending { border-color: var(--busy); background: var(--md-warning-container, #ffedb2); }
 
 .chat-meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 
@@ -1126,7 +1133,7 @@ button:hover { filter: brightness(1.07); }
   padding: 4px 0;
   overflow-wrap: anywhere;
 }
-.chat-tool.state-error { border-color: #a34; }
+.chat-tool.state-error { border-color: var(--md-error, #a33232); }
 .chat-tool-input, .chat-tool-result, .chat-thinking-body {
   margin: 4px 0 8px;
   padding: 8px 10px;
@@ -1148,9 +1155,9 @@ button:hover { filter: brightness(1.07); }
   text-align: center;
 }
 .chat-system.level-warn { color: var(--busy); }
-.chat-system.level-error { color: #e07a7a; }
+.chat-system.level-error { color: var(--md-error, #a33232); }
 .chat-turnend.aborted { color: var(--busy); }
-.chat-turnend.error { color: #e07a7a; }
+.chat-turnend.error { color: var(--md-error, #a33232); }
 
 /* 承認/質問（PR-M5: 実際に応答を返せる）。 */
 .chat-pending-title { font-weight: 700; font-size: 13px; }
@@ -1167,11 +1174,11 @@ button:hover { filter: brightness(1.07); }
 }
 .chat-pending-btn:hover:not(:disabled) { background: var(--panel-2); }
 .chat-pending-btn.allow { border-color: var(--idle); color: var(--idle); }
-.chat-pending-btn.deny { border-color: #e07a7a; color: #e07a7a; }
+.chat-pending-btn.deny { border-color: var(--md-error, #a33232); color: var(--md-error, #a33232); }
 .chat-pending-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .chat-pending-settled { font-size: 12px; margin-top: 6px; color: var(--muted); }
 .chat-bubble.pending.settled-allowed .chat-pending-settled { color: var(--idle); }
-.chat-bubble.pending.settled-denied .chat-pending-settled { color: #e07a7a; }
+.chat-bubble.pending.settled-denied .chat-pending-settled { color: var(--md-error, #a33232); }
 .chat-bubble.pending.settled-discarded { opacity: 0.7; }
 /* 質問の選択肢フォーム。 */
 .chat-question { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
@@ -1240,7 +1247,7 @@ button:hover { filter: brightness(1.07); }
   padding: 4px 2px 8px;
   line-height: 1.5;
 }
-.chat-hint.level-error { color: #e07a7a; }
+.chat-hint.level-error { color: var(--md-error, #a33232); }
 .chat-hint[hidden] { display: none; }
 .chat-tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 8px; }
 .chat-tray[hidden] { display: none; }

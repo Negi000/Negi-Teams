@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,6 +122,48 @@ async function candidate(f: Parameters<Parameters<typeof fixture>[0]>[0]) {
   return row;
 }
 
+test("trusted project Vaults recover before any Task registration and later registrations join Knowledge", async () => {
+  await fixture(async f => {
+    let row = await candidate(f);
+    const pending = row.content;
+    row = await f.service.decide(row.id, "activate", { requestId: randomUUID(), expectedSha256: row.sha256 });
+    const path = join(f.vault, "40_Lessons", `${row.id}.md`);
+    await writeFile(path, pending);
+    const registrations = f.tasks.knowledgeRegistrations.bind(f.tasks);
+    f.tasks.knowledgeRegistrations = () => [];
+    try {
+      const seeded = await LocalKnowledgeService.open({ storageRoot: f.proof }, f.tasks, f.reviews,
+        [{ vault: f.vault, project: "fixture", checkout: f.checkout }]);
+      assert.equal((await seeded.list())[0].exact, true);
+      assert.equal((await seeded.list())[0].status, "active");
+      const dynamic = await LocalKnowledgeService.open({ storageRoot: f.proof }, f.tasks, f.reviews);
+      assert.deepEqual(await dynamic.list(), []);
+      f.tasks.knowledgeRegistrations = registrations;
+      assert.equal((await dynamic.list())[0].id, row.id);
+      assert.equal((await dynamic.list())[0].exact, true);
+      await assert.rejects(LocalKnowledgeService.open({ storageRoot: join(f.dir, "other-knowledge") }, f.tasks, f.reviews), /cannot change/);
+      await assert.rejects(lstat(join(f.dir, "other-knowledge")), { code: "ENOENT" });
+    } finally { f.tasks.knowledgeRegistrations = registrations; }
+  });
+});
+
+test("trusted startup Vaults are checked before key creation and dynamic overlaps hold all Knowledge access", async () => {
+  await fixture(async f => {
+    const empty = await LocalTaskService.open({ stateRoot: join(f.dir, "empty-state"),
+      schedulerPath: join(f.dir, "empty-scheduler.jsonl"), runs: [] });
+    try {
+      const unsafe = join(f.vault, "future-signing");
+      await assert.rejects(LocalKnowledgeService.open({ storageRoot: unsafe }, empty, f.reviews,
+        [{ vault: f.vault, project: "fixture", checkout: f.checkout }]), /separate/);
+      await assert.rejects(lstat(unsafe), { code: "ENOENT" });
+      const safe = join(f.dir, "seeded-knowledge"), service = await LocalKnowledgeService.open({ storageRoot: safe }, empty, f.reviews,
+        [{ vault: f.vault, project: "fixture", checkout: f.checkout }]);
+      empty.knowledgeRegistrations = () => [{ vault: safe, project: "fixture", checkout: f.checkout }];
+      await assert.rejects(service.list(), /separate/);
+    } finally { await empty.close(); }
+  });
+});
+
 test("signed feedback becomes a scoped candidate, explicit knowledge approval reaches the next scheduled Task", async () => {
   await fixture(async f => {
     let row = await candidate(f);
@@ -230,6 +272,10 @@ test("signed pending write recovers on restart, hand edits are preserved, agent 
 
 test("knowledge HTTP requires cookie, same-origin and bounded JSON; page scripts parse and secrets stay out of model env", async () => {
   const html = knowledgePageHtml();
+  assert.doesNotMatch(html, /新しい作業への自動参照は準備中/);
+  const pendingHtml = knowledgePageHtml(false);
+  assert.match(pendingHtml, /新しい作業への自動参照は準備中/);
+  for (const match of pendingHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Script(match[1]));
   for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Script(match[1]));
   for (const match of html.matchAll(/pattern="([^"]+)"/g)) assert.doesNotThrow(() => new RegExp(match[1], "v"));
   assert.match(html, /この範囲で参照を許可/); assert.match(html, /safe-area-inset/);

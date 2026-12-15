@@ -1,6 +1,7 @@
 export interface TaskOverview {
   id: string; title: string; project: string | null; status: string;
   canStart: boolean; live: boolean; reviewId: string | null; approvalCount: number;
+  completionPending?: boolean;
   resultRevisionCount: number; error: string | null;
 }
 export interface ReviewOverview {
@@ -14,5 +15,8 @@ export const taskStatusLabels: Record<string, string> = {
   failed: "失敗", cancelled: "取消済み", preflight_failed: "実行前確認に失敗", review_revoked: "受入取消",
   artifact_changed: "再検証が必要", quality_issue: "訂正が必要", unknown: "状態を確認できません",
 };
-export const taskNeedsAttention = (task: TaskOverview): boolean => task.approvalCount > 0 ||
-  ["blocked", "needs_reconciliation", "failed", "preflight_failed", "review_revoked", "artifact_changed", "quality_issue", "unknown"].includes(task.status);
+export const taskInProgress = (task: TaskOverview): boolean => task.live || task.completionPending === true;
+export const taskOverviewStatusLabel = (task: TaskOverview): string => task.completionPending === true
+  ? "結果を保存しています" : taskStatusLabels[task.status] ?? task.status;
+export const taskNeedsAttention = (task: TaskOverview): boolean => task.completionPending !== true && (task.approvalCount > 0 ||
+  ["blocked", "needs_reconciliation", "failed", "preflight_failed", "review_revoked", "artifact_changed", "quality_issue", "unknown"].includes(task.status));

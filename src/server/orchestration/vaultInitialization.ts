@@ -90,6 +90,12 @@ export class LocalVaultInitialization {
     const proofs=await HumanReviewProofStore.open(join(setupRoot,"vault-initialization-approvals"),160000);
     return new LocalVaultInitialization(root,proofs,[...protectedRoots,setupRoot]);
   }
+  /** Settings inspection only: missing initialization evidence stays missing. */
+  static async openExisting(setupRoot:string){
+    const root=join(setupRoot,"vault-initializations"),info=await lstat(root);
+    if(!info.isDirectory()||info.isSymbolicLink()||await realpath(root)!==root)throw Error("Vault initialization storage invalid");
+    return new LocalVaultInitialization(root,await HumanReviewProofStore.openExisting(join(setupRoot,"vault-initialization-approvals"),160000),[setupRoot]);
+  }
   private async approved(requestId:string):Promise<VaultInitializationPreview|null>{
     const receipt=await this.proofs.read(requestId);if(!receipt)return null;
     const p=JSON.parse(receipt.data.preview??"") as VaultInitializationPreview;

@@ -13,7 +13,10 @@
 import type { IncomingMessage } from "node:http";
 import { material3Styles, negiBrand } from "../shared/material3.ts";
 import { conversationTarget } from "../shared/conversations.ts";
+import { task3BridgeInputPath, task3BridgeInputQuery, task3FollowUpQuery, task3OverviewQuery, task3PlanningRequestId,
+  task3PlanningReusePath, task3PlanningReuseQuery } from "../shared/task3Planning.ts";
 import { timingSafeEqual } from "node:crypto";
+import { task3FileBridgePath, task3FileBridgeTask } from "../shared/task3FileBridge.ts";
 
 /** 認証設定。token=null は「EBI_AUTH_TOKEN 未設定」を表す。 */
 export interface AuthConfig {
@@ -178,12 +181,40 @@ export function delay(ms: number): Promise<void> {
  * トークンを入力→POST /login→サーバが Cookie をセット→ "/" へ遷移、の一枚。
  */
 export function loginReturnTo(returnTo: string): string {
-  if (["/reviews", "/tasks", "/knowledge", "/policies", "/setup", "/storage", "/task-plans", "/integrations"].includes(returnTo) ||
+  if (["/reviews", "/tasks", "/knowledge", "/policies", "/setup", "/storage", "/task-plans", "/planning", "/integrations", "/account-identity", "/codex-connection", "/development-progress"].includes(returnTo) ||
       /^\/tasks\?run=[a-zA-Z0-9._-]{1,128}$/.test(returnTo)) return returnTo;
   if (!returnTo.startsWith("/") || returnTo.startsWith("//") || returnTo.length > 4096) return "/";
   try {
     const url = new URL(returnTo, "http://negi.local");
     if (url.hash || url.origin !== "http://negi.local") return "/";
+    if (url.pathname === "/planning") {
+      const bridgeInput = task3BridgeInputQuery(url.searchParams);
+      if (bridgeInput) return task3BridgeInputPath(bridgeInput);
+      const reuse = task3PlanningReuseQuery(url.searchParams);
+      if (reuse) return task3PlanningReusePath(reuse);
+      const followUp = task3FollowUpQuery(url.searchParams);
+      return followUp ? `/planning?fromTask=${followUp.taskId}&review=${followUp.reviewSha256}` +
+        (followUp.archiveSha256 ? "&archive=" + followUp.archiveSha256 : "") : "/";
+    }
+    if (url.pathname === "/storage/archive") {
+      const id = url.searchParams.get("id");
+      return !url.search ? url.pathname : url.searchParams.size === 1 && id && task3PlanningRequestId.test(id) ? url.pathname + "?id=" + id : "/";
+    }
+    if (url.pathname === task3FileBridgePath) {
+      const task = url.searchParams.get("task");
+      return url.searchParams.size === 1 && task3FileBridgeTask(task) ? task3FileBridgePath + "?task=" + task : "/";
+    }
+    if (["/file-bridge", "/file-bridge/new", "/file-bridge/drive", "/dots-reviews"].includes(url.pathname)) {
+      if (!url.search) return ["/file-bridge", "/file-bridge/new"].includes(url.pathname) ? url.pathname : "/";
+      const keys = [...url.searchParams.keys()], task = url.searchParams.get("task"), page = url.searchParams.get("page");
+      if (keys.length === 1 && task && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(task)) return url.pathname + "?task=" + encodeURIComponent(task);
+      if (url.pathname === "/file-bridge" && keys.length === 1 && page && /^[1-9][0-9]?$/.test(page) && Number(page) <= 50)
+        return "/file-bridge?page=" + page;
+      return "/";
+    }
+    if (["/task-application", "/task-application-recovery"].includes(url.pathname) && [...url.searchParams.keys()].every(key => key === "run") &&
+        url.searchParams.getAll("run").length === 1 && /^[a-zA-Z0-9._-]{1,100}$/.test(url.searchParams.get("run") ?? ""))
+      return url.pathname + "?run=" + encodeURIComponent(url.searchParams.get("run")!);
     if (url.pathname === "/policies" && [...url.searchParams.keys()].every(key => key === "policy") &&
         url.searchParams.getAll("policy").length === 1 && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(url.searchParams.get("policy") ?? ""))
       return "/policies?policy=" + encodeURIComponent(url.searchParams.get("policy")!);
@@ -191,6 +222,14 @@ export function loginReturnTo(returnTo: string): string {
       const t = conversationTarget(url);
       return "/conversations" + (t.draft ? "?draft=" + t.draft : "?run=" + t.run + "&source=" + t.source);
     }
+    if (url.pathname === "/task-plans/v3") {
+      const overview = task3OverviewQuery(url.searchParams);
+      if (overview !== undefined) return overview ? url.pathname + "?project=" + encodeURIComponent(overview.projectId) +
+        (overview.requestId ? "&request=" + overview.requestId : "") : url.pathname;
+    }
+    if (["/task-plans/v2", "/task-plans/v3"].includes(url.pathname) && [...url.searchParams.keys()].every(key => key === "id") &&
+        url.searchParams.getAll("id").length === 1 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.searchParams.get("id") ?? ""))
+      return url.pathname + "?id=" + url.searchParams.get("id");
     if (url.pathname === "/task-plans") {
       const draft = url.searchParams.get("draft"), baseline = url.searchParams.get("baseline"), profile = url.searchParams.get("profile");
       if ([...url.searchParams.keys()].some(key => !["draft", "baseline", "profile"].includes(key)) ||

@@ -1,0 +1,1582 @@
+diff --git a/codex-rs/app-server/Cargo.toml b/codex-rs/app-server/Cargo.toml
+index 1241881..25616ab 100644
+--- a/codex-rs/app-server/Cargo.toml
++++ b/codex-rs/app-server/Cargo.toml
+@@ -8,6 +8,10 @@ license.workspace = true
+ name = "codex-app-server"
+ path = "src/main.rs"
+ 
++[[bin]]
++name = "negi-host-app-server"
++path = "src/bin/negi_host.rs"
++
+ [[bin]]
+ name = "codex-app-server-test-notify-capture"
+ path = "src/bin/notify_capture.rs"
+diff --git a/codex-rs/app-server/src/analytics_utils.rs b/codex-rs/app-server/src/analytics_utils.rs
+index 24ed12d..18ef496 100644
+--- a/codex-rs/app-server/src/analytics_utils.rs
++++ b/codex-rs/app-server/src/analytics_utils.rs
+@@ -8,6 +8,9 @@ pub(crate) fn analytics_events_client_from_config(
+     auth_manager: Arc<AuthManager>,
+     config: &Config,
+ ) -> AnalyticsEventsClient {
++    if codex_core::negi_isolation::metadata_only() {
++        return AnalyticsEventsClient::disabled();
++    }
+     AnalyticsEventsClient::new(
+         auth_manager,
+         config.chatgpt_base_url.trim_end_matches('/').to_string(),
+diff --git a/codex-rs/app-server/src/bin/negi_host.rs b/codex-rs/app-server/src/bin/negi_host.rs
+new file mode 100644
+index 0000000..00e024f
+--- /dev/null
++++ b/codex-rs/app-server/src/bin/negi_host.rs
+@@ -0,0 +1,63 @@
++//! Dedicated host protocol: process policy is installed before any config/auth
++//! loading. This is a distinct executable, never a mode of the installed CLI.
++use clap::Parser;
++use codex_app_server::AppServerRuntimeOptions;
++use codex_app_server::AppServerTransport;
++use codex_app_server::PluginStartupTasks;
++use codex_app_server::RemoteControlStartupMode;
++use codex_arg0::Arg0DispatchPaths;
++use codex_config::LoaderOverrides;
++use codex_protocol::protocol::SessionSource;
++use codex_utils_cli::CliConfigOverrides;
++use codex_websocket_auth::WebsocketAuthArgs;
++
++#[derive(Parser)]
++#[command(version)]
++struct Args {
++    /// Host registration only; immutable exact dynamic broker names. Empty for metadata.
++    #[arg(long)]
++    tools: String,
++}
++
++fn main() -> anyhow::Result<()> {
++    let args = Args::parse();
++    let tools: Vec<String> = serde_json::from_str(&args.tools)?;
++    codex_core::negi_isolation::install(tools)?;
++    codex_core::negi_isolation::verify_tool_registration()?;
++    // Do not dispatch helper aliases or create executable links in CODEX_HOME.
++    // The bootstrap runtime type requires the self path even with no environments.
++    // Helper aliases stay absent; the policy also removes paths from runtime config.
++    tokio::runtime::Builder::new_multi_thread()
++        .thread_stack_size(8 * 1024 * 1024)
++        .enable_all()
++        .build()?
++        .block_on(async move {
++            let loader_overrides = LoaderOverrides {
++                ignore_user_config: true,
++                ignore_project_config: true,
++                ignore_user_and_project_exec_policy_rules: true,
++                ..Default::default()
++            };
++            let exit = codex_app_server::run_main_with_transport_options(
++                Arg0DispatchPaths { codex_self_exe: Some(std::env::current_exe()?), ..Default::default() },
++                CliConfigOverrides::default(),
++                loader_overrides,
++                /*strict_config*/ true,
++                /*default_analytics_enabled*/ false,
++                AppServerTransport::Stdio,
++                SessionSource::from_startup_arg("vscode").map_err(anyhow::Error::msg)?,
++                WebsocketAuthArgs::default().try_into_settings()?,
++                AppServerRuntimeOptions {
++                    plugin_startup_tasks: PluginStartupTasks::Skip,
++                    remote_control_startup_mode: RemoteControlStartupMode::DisabledEphemeral,
++                    managed_daemon: false,
++                    ..Default::default()
++                },
++            )
++            .await?;
++            if exit == codex_app_server::AppServerExit::Forced {
++                std::process::exit(0);
++            }
++            Ok(())
++        })
++}
+diff --git a/codex-rs/app-server/src/config_manager.rs b/codex-rs/app-server/src/config_manager.rs
+index 21d1780..f0fac9b 100644
+--- a/codex-rs/app-server/src/config_manager.rs
++++ b/codex-rs/app-server/src/config_manager.rs
+@@ -228,7 +228,7 @@ impl ConfigManager {
+         .await?;
+         self.apply_network_policy(&mut config);
+         self.apply_runtime_feature_enablement(&mut config);
+-        self.apply_arg0_paths(&mut config);
++        self.apply_arg0_paths(&mut config)?;
+         Ok(config)
+     }
+ 
+@@ -254,7 +254,7 @@ impl ConfigManager {
+         .await?;
+         self.apply_network_policy(&mut config);
+         self.apply_runtime_feature_enablement(&mut config);
+-        self.apply_arg0_paths(&mut config);
++        self.apply_arg0_paths(&mut config)?;
+         Ok(config)
+     }
+ 
+@@ -353,7 +353,7 @@ impl ConfigManager {
+             .await?;
+         self.apply_network_policy(&mut config);
+         self.apply_runtime_feature_enablement(&mut config);
+-        self.apply_arg0_paths(&mut config);
++        self.apply_arg0_paths(&mut config)?;
+         Ok(config)
+     }
+ 
+@@ -467,7 +467,7 @@ impl ConfigManager {
+         self.check_application_policy_load(&policy_load)?;
+         self.apply_network_policy(&mut config);
+         self.apply_runtime_feature_enablement(&mut config);
+-        self.apply_arg0_paths(&mut config);
++        self.apply_arg0_paths(&mut config)?;
+         Ok(config)
+     }
+ 
+@@ -528,10 +528,14 @@ impl ConfigManager {
+         );
+     }
+ 
+-    fn apply_arg0_paths(&self, config: &mut Config) {
++    fn apply_arg0_paths(&self, config: &mut Config) -> std::io::Result<()> {
+         config.codex_self_exe = self.arg0_paths.codex_self_exe.clone();
+         config.codex_linux_sandbox_exe = self.arg0_paths.codex_linux_sandbox_exe.clone();
+         config.main_execve_wrapper_exe = self.arg0_paths.main_execve_wrapper_exe.clone();
++        if let Some(policy) = codex_core::negi_isolation::get() {
++            policy.enforce(config)?;
++        }
++        Ok(())
+     }
+ 
+     #[cfg(test)]
+diff --git a/codex-rs/app-server/src/extensions.rs b/codex-rs/app-server/src/extensions.rs
+index c2d6d6d..99c7b52 100644
+--- a/codex-rs/app-server/src/extensions.rs
++++ b/codex-rs/app-server/src/extensions.rs
+@@ -50,6 +50,9 @@ pub(crate) struct ThreadExtensionDependencies {
+ pub(crate) fn thread_extensions(
+     dependencies: ThreadExtensionDependencies,
+ ) -> Arc<ExtensionRegistry<Config>> {
++    if codex_core::negi_isolation::enabled() {
++        return codex_extension_api::empty_extension_registry();
++    }
+     let ThreadExtensionDependencies {
+         event_sink,
+         auth_manager,
+diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
+index 08ebe50..aa70115 100644
+--- a/codex-rs/app-server/src/lib.rs
++++ b/codex-rs/app-server/src/lib.rs
+@@ -7,6 +7,7 @@ use codex_code_mode::GrpcCodeModeSessionProvider;
+ use codex_config::LoaderOverrides;
+ use codex_config::NoopThreadConfigLoader;
+ use codex_core::config::Config;
++use codex_core::config::ConfigOverrides;
+ use codex_core::config::UnsupportedUntrustedApprovalPolicyError;
+ use codex_core::resolve_installation_id;
+ use codex_login::AuthManager;
+@@ -504,7 +505,7 @@ pub async fn run_main_with_transport_options(
+ ) -> IoResult<AppServerExit> {
+     #[cfg(target_os = "windows")]
+     let _registered_core = codex_windows_sandbox::registered_core_requested();
+-    let loader_overrides = loader_overrides_with_test_user_config_file(
++    let mut loader_overrides = loader_overrides_with_test_user_config_file(
+         loader_overrides,
+         test_user_config_file_from_env(),
+     )?;
+@@ -516,13 +517,21 @@ pub async fn run_main_with_transport_options(
+ 
+     // Parse CLI overrides once and derive the base Config eagerly so later
+     // components do not need to work with raw TOML values.
+-    let cli_kv_overrides = cli_config_overrides.parse_overrides().map_err(|e| {
++    let mut cli_kv_overrides = cli_config_overrides.parse_overrides().map_err(|e| {
+         std::io::Error::new(
+             ErrorKind::InvalidInput,
+             format!("error parsing -c overrides: {e}"),
+         )
+     })?;
++    if let Some(policy) = codex_core::negi_isolation::get() {
++        policy.prepare(
++            &mut cli_kv_overrides,
++            &mut loader_overrides,
++            &mut ConfigOverrides::default(),
++        );
++    }
+     let codex_home = find_codex_home()?;
++    let metadata_only = codex_core::negi_isolation::metadata_only();
+     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
+         arg0_paths.codex_self_exe.clone(),
+         arg0_paths.codex_linux_sandbox_exe.clone(),
+@@ -544,11 +553,13 @@ pub async fn run_main_with_transport_options(
+         AuthManager::shared_from_config(&bootstrap_config, /*enable_codex_api_key_env*/ false)
+             .await
+             .map_err(std::io::Error::other)?;
+-    config_manager.replace_cloud_config_bundle_loader(
+-        bootstrap_auth,
+-        bootstrap_config.chatgpt_base_url.clone(),
+-        bootstrap_config.http_client_factory(),
+-    );
++    if !metadata_only {
++        config_manager.replace_cloud_config_bundle_loader(
++            bootstrap_auth,
++            bootstrap_config.chatgpt_base_url.clone(),
++            bootstrap_config.http_client_factory(),
++        );
++    }
+     let mut config_warnings = Vec::new();
+     let mut plugin_startup_config = PluginStartupConfig::Current;
+     let config = match config_manager
+@@ -580,14 +591,43 @@ pub async fn run_main_with_transport_options(
+         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
+             .await
+             .map_err(std::io::Error::other)?;
+-    config_manager.replace_cloud_config_bundle_loader(
+-        auth_manager.clone(),
+-        config.chatgpt_base_url.clone(),
+-        config.http_client_factory(),
+-    );
+-    config_manager
+-        .sync_default_client_residency_requirement()
+-        .await;
++    if metadata_only
++        && auth_manager
++            .auth_cached()
++            .as_ref()
++            .is_some_and(|auth| {
++                use codex_protocol::account::PlanType;
++                !matches!(
++                    auth.account_plan_type(),
++                    Some(
++                        PlanType::Free
++                            | PlanType::Go
++                            | PlanType::Plus
++                            | PlanType::Pro
++                            | PlanType::ProLite
++                            | PlanType::ProMax
++                            | PlanType::Team
++                            | PlanType::SelfServeBusinessProLite
++                            | PlanType::SelfServeBusinessUsageBased
++                    )
++                )
++            })
++    {
++        return Err(std::io::Error::new(
++            ErrorKind::PermissionDenied,
++            "metadata-only host cannot start without verifying cloud-managed requirements",
++        ));
++    }
++    if !metadata_only {
++        config_manager.replace_cloud_config_bundle_loader(
++            auth_manager.clone(),
++            config.chatgpt_base_url.clone(),
++            config.http_client_factory(),
++        );
++        config_manager
++            .sync_default_client_residency_requirement()
++            .await;
++    }
+ 
+     #[cfg(target_os = "macos")]
+     let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
+@@ -616,7 +656,9 @@ pub async fn run_main_with_transport_options(
+     let environment_http_client_factory = config
+         .http_client_factory()
+         .with_network_policy(config.application_network_policy.clone());
+-    let environment_manager = if ignore_user_config {
++    let environment_manager = if codex_core::negi_isolation::enabled() {
++        Ok(EnvironmentManager::without_environments(environment_http_client_factory))
++    } else if ignore_user_config {
+         EnvironmentManager::from_env(Some(local_runtime_paths), environment_http_client_factory)
+             .await
+     } else {
+@@ -630,20 +672,26 @@ pub async fn run_main_with_transport_options(
+     .map(Arc::new)
+     .map_err(std::io::Error::other)?;
+ 
+-    let otel = codex_core::otel_init::build_provider(
+-        &config,
+-        env!("CARGO_PKG_VERSION"),
+-        Some(OTEL_SERVICE_NAME),
+-        default_analytics_enabled,
+-    )
+-    .map_err(|e| {
+-        std::io::Error::new(
+-            ErrorKind::InvalidData,
+-            format!("error loading otel config: {e}"),
++    let otel = if metadata_only {
++        None
++    } else {
++        codex_core::otel_init::build_provider(
++            &config,
++            env!("CARGO_PKG_VERSION"),
++            Some(OTEL_SERVICE_NAME),
++            default_analytics_enabled,
+         )
+-    })?;
+-    codex_core::otel_init::record_process_start(otel.as_ref(), OTEL_SERVICE_NAME);
+-    codex_core::otel_init::install_sqlite_telemetry(otel.as_ref(), OTEL_SERVICE_NAME);
++        .map_err(|e| {
++            std::io::Error::new(
++                ErrorKind::InvalidData,
++                format!("error loading otel config: {e}"),
++            )
++        })?
++    };
++    if !metadata_only {
++        codex_core::otel_init::record_process_start(otel.as_ref(), OTEL_SERVICE_NAME);
++        codex_core::otel_init::install_sqlite_telemetry(otel.as_ref(), OTEL_SERVICE_NAME);
++    }
+     let unix_socket_startup_lock = match &transport {
+         AppServerTransport::UnixSocket { .. } => {
+             let startup_lock_path = app_server_startup_lock_path(&codex_home)?;
+@@ -652,13 +700,20 @@ pub async fn run_main_with_transport_options(
+         }
+         _ => None,
+     };
+-    let state_db_init = match init_sqlite_state_db_with_fresh_start_on_corruption(&config).await {
+-        Ok(state_db_init) => state_db_init,
+-        Err(err) => {
+-            return Err(std::io::Error::other(format!(
+-                "failed to initialize sqlite state runtime under {}: {err}",
+-                config.sqlite_config().home().display()
+-            )));
++    let state_db_init = if metadata_only {
++        StateDbInitResult {
++            state_db: None,
++            recovery_notice: None,
++        }
++    } else {
++        match init_sqlite_state_db_with_fresh_start_on_corruption(&config).await {
++            Ok(state_db_init) => state_db_init,
++            Err(err) => {
++                return Err(std::io::Error::other(format!(
++                    "failed to initialize sqlite state runtime under {}: {err}",
++                    config.sqlite_config().home().display()
++                )));
++            }
+         }
+     };
+     let state_db = state_db_init.state_db;
+@@ -733,9 +788,13 @@ pub async fn run_main_with_transport_options(
+     );
+     let feedback_layer = feedback.logger_layer();
+     let feedback_metadata_layer = feedback.metadata_layer();
+-    let log_db = state_db
+-        .clone()
+-        .map(|state_db| log_db::start(state_db, log_write_warning.clone()));
++    let log_db = if metadata_only {
++        None
++    } else {
++        state_db
++            .clone()
++            .map(|state_db| log_db::start(state_db, log_write_warning.clone()))
++    };
+     let log_db_layer = log_db
+         .clone()
+         .map(|layer| layer.with_filter(log_db::default_filter()));
+@@ -775,7 +834,11 @@ pub async fn run_main_with_transport_options(
+             "remote control is disabled by managed requirements",
+         ));
+     }
+-    let installation_id = resolve_installation_id(&config.codex_home).await?;
++    let installation_id = if metadata_only {
++        uuid::Uuid::now_v7().to_string()
++    } else {
++        resolve_installation_id(&config.codex_home).await?
++    };
+     let transport_shutdown_token = CancellationToken::new();
+     // Remote enrollment must cancel before RPC drain without shutting down telemetry.
+     let remote_control_shutdown_token = transport_shutdown_token.child_token();
+@@ -901,14 +964,18 @@ pub async fn run_main_with_transport_options(
+         codex_home_metrics::spawn(&config, metrics.clone(), transport_shutdown_token.clone());
+     }
+ 
+-    let otel_reloader_handle = otel_reloader::spawn(
+-        otel,
+-        otel_logger_reload_handle,
+-        config_manager.clone(),
+-        Arc::clone(&auth_manager),
+-        default_analytics_enabled,
+-        transport_shutdown_token.clone(),
+-    );
++    let otel_reloader_handle = if metadata_only {
++        None
++    } else {
++        Some(otel_reloader::spawn(
++            otel,
++            otel_logger_reload_handle,
++            config_manager.clone(),
++            Arc::clone(&auth_manager),
++            default_analytics_enabled,
++            transport_shutdown_token.clone(),
++        ))
++    };
+ 
+     let outbound_handle = tokio::spawn(async move {
+         let mut outbound_connections = HashMap::<ConnectionId, OutboundConnectionState>::new();
+@@ -1355,7 +1422,9 @@ pub async fn run_main_with_transport_options(
+     let _ = outbound_handle.await;
+ 
+     transport_shutdown_token.cancel();
+-    let _ = otel_reloader_handle.await;
++    if let Some(handle) = otel_reloader_handle {
++        let _ = handle.await;
++    }
+     for handle in transport_accept_handles {
+         let _ = handle.await;
+     }
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+index 6b705c5..e2bf2c2 100644
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -383,8 +383,11 @@ impl MessageProcessor {
+             thread_manager.get_models_manager(),
+         ));
+         let models_refresh_worker = crate::models_refresh_worker::spawn(&model_catalog);
+-        let turn_cost_worker =
+-            TurnCostWorker::spawn(Arc::clone(&config), Arc::clone(&auth_manager));
++        let turn_cost_worker = if codex_core::negi_isolation::metadata_only() {
++            None
++        } else {
++            TurnCostWorker::spawn(Arc::clone(&config), Arc::clone(&auth_manager))
++        };
+         thread_manager
+             .plugins_manager()
+             .set_analytics_events_client(analytics_events_client.clone());
+@@ -634,6 +637,11 @@ impl MessageProcessor {
+         session: Arc<ConnectionSessionState>,
+     ) {
+         let request_method = request.method.as_str();
++        if !codex_core::negi_isolation::rpc_allowed(request_method) {
++            self.outgoing.send_error(ConnectionRequestId { connection_id, request_id: request.id.clone() },
++                JSONRPCErrorError { code: -32601, message: "Method outside isolated host contract".into(), data: None }).await;
++            return;
++        }
+         tracing::trace!(
+             ?connection_id,
+             request_id = ?request.id,
+@@ -701,6 +709,11 @@ impl MessageProcessor {
+             connection_id,
+             request_id: request.id().clone(),
+         };
++        if !codex_core::negi_isolation::rpc_allowed(request.method_name()) {
++            self.outgoing.send_error(request_id, JSONRPCErrorError { code: -32601,
++                message: "Method outside isolated host contract".into(), data: None }).await;
++            return;
++        }
+         let request_span =
+             crate::app_server_tracing::typed_request_span(&request, connection_id, &session);
+         let mut request_context = RequestContext::new(
+diff --git a/codex-rs/app-server/src/model_catalog.rs b/codex-rs/app-server/src/model_catalog.rs
+index 54d7ff8..26d01ab 100644
+--- a/codex-rs/app-server/src/model_catalog.rs
++++ b/codex-rs/app-server/src/model_catalog.rs
+@@ -38,6 +38,11 @@ impl ModelCatalog {
+         self.config_manager
+             .check_thread_model_provider(&self.config)
+             .await?;
++        let refresh_strategy = if codex_core::negi_isolation::metadata_only() {
++            RefreshStrategy::Offline
++        } else {
++            refresh_strategy
++        };
+         Ok(self
+             .models_manager
+             .list_models(refresh_strategy, self.config.http_client_factory())
+diff --git a/codex-rs/app-server/src/models_refresh_worker.rs b/codex-rs/app-server/src/models_refresh_worker.rs
+index 794aa7f..0cc1052 100644
+--- a/codex-rs/app-server/src/models_refresh_worker.rs
++++ b/codex-rs/app-server/src/models_refresh_worker.rs
+@@ -28,9 +28,19 @@ impl Drop for ModelsRefreshWorker {
+ }
+ 
+ pub(crate) fn spawn(model_catalog: &Arc<ModelCatalog>) -> ModelsRefreshWorker {
++    if codex_core::negi_isolation::metadata_only() {
++        return spawn_disabled();
++    }
+     spawn_with_interval(model_catalog, MODELS_REFRESH_INTERVAL)
+ }
+ 
++fn spawn_disabled() -> ModelsRefreshWorker {
++    ModelsRefreshWorker {
++        shutdown: CancellationToken::new(),
++        _task: tokio::spawn(async {}),
++    }
++}
++
+ fn spawn_with_interval(
+     model_catalog: &Arc<ModelCatalog>,
+     refresh_interval: Duration,
+diff --git a/codex-rs/app-server/src/request_processors/account_processor.rs b/codex-rs/app-server/src/request_processors/account_processor.rs
+index eeaba78..4dc6b7b 100644
+--- a/codex-rs/app-server/src/request_processors/account_processor.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor.rs
+@@ -119,11 +119,15 @@ impl AccountRequestProcessor {
+         config: Arc<Config>,
+         config_manager: ConfigManager,
+     ) -> Arc<Self> {
+-        let gateway_notifications = crate::gateway_oauth_notifications::spawn(
+-            Arc::clone(&auth_manager),
+-            config_manager.clone(),
+-            Arc::clone(&outgoing),
+-        );
++        let gateway_notifications = if codex_core::negi_isolation::metadata_only() {
++            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async {}))
++        } else {
++            crate::gateway_oauth_notifications::spawn(
++                Arc::clone(&auth_manager),
++                config_manager.clone(),
++                Arc::clone(&outgoing),
++            )
++        };
+         let enterprise_login = Arc::new(enterprise_login::EnterpriseLoginState::new(
+             Arc::clone(&auth_manager),
+             Arc::clone(&thread_manager),
+@@ -148,10 +152,12 @@ impl AccountRequestProcessor {
+         processor
+             .auth_manager
+             .set_workspace_routing_resolver(Arc::downgrade(&resolver));
+-        let startup = processor.clone();
+-        tokio::spawn(async move {
+-            let _ = startup.read_account(/*request*/ None).await;
+-        });
++        if !codex_core::negi_isolation::metadata_only() {
++            let startup = processor.clone();
++            tokio::spawn(async move {
++                let _ = startup.read_account(/*request*/ None).await;
++            });
++        }
+         processor
+     }
+ 
+@@ -1099,6 +1105,9 @@ impl AccountRequestProcessor {
+     }
+ 
+     async fn refresh_token_if_requested(&self, do_refresh: bool) -> RefreshTokenRequestOutcome {
++        if codex_core::negi_isolation::metadata_only() {
++            return RefreshTokenRequestOutcome::NotAttemptedOrSucceeded;
++        }
+         if self.auth_manager.is_external_chatgpt_auth_active() {
+             return RefreshTokenRequestOutcome::NotAttemptedOrSucceeded;
+         }
+@@ -1191,6 +1200,11 @@ impl AccountRequestProcessor {
+         &self,
+         params: GetAccountRateLimitsParams,
+     ) -> Result<GetAccountRateLimitsResponse, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "account rate limits are unavailable in metadata-only mode",
++            ));
++        }
+         let Some((auth, http_client_factory)) =
+             self.auth_manager.auth_with_http_client_factory().await
+         else {
+@@ -1300,6 +1314,11 @@ impl AccountRequestProcessor {
+         &self,
+         params: Option<GetAccountTokenUsageParams>,
+     ) -> Result<GetAccountTokenUsageResponse, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "account token usage is unavailable in metadata-only mode",
++            ));
++        }
+         let thread_id = params
+             .and_then(|params| params.thread_id)
+             .map(|thread_id| {
+@@ -1395,6 +1414,11 @@ impl AccountRequestProcessor {
+     async fn get_workspace_messages_response(
+         &self,
+     ) -> Result<GetWorkspaceMessagesResponse, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "workspace messages are unavailable in metadata-only mode",
++            ));
++        }
+         let Some((auth, http_client_factory)) =
+             self.auth_manager.auth_with_http_client_factory().await
+         else {
+@@ -1489,6 +1513,11 @@ impl AccountRequestProcessor {
+         &self,
+         params: SendAddCreditsNudgeEmailParams,
+     ) -> Result<AddCreditsNudgeEmailStatus, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "credit notifications are unavailable in metadata-only mode",
++            ));
++        }
+         let Some((auth, http_client_factory)) =
+             self.auth_manager.auth_with_http_client_factory().await
+         else {
+diff --git a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+index 3eedf08..8591700 100644
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+@@ -129,6 +129,9 @@ impl WorkspaceRoutingResolver for AccountRequestProcessor {
+ 
+ impl AccountRequestProcessor {
+     pub(crate) fn notify_workspace_routing_to_connection(&self, connection_id: ConnectionId) {
++        if codex_core::negi_isolation::metadata_only() {
++            return;
++        }
+         let processor = self.clone();
+         let auth_changes = self.auth_manager.auth_change_state_receiver();
+         let owner_generation = auth_changes.borrow().owner_generation;
+@@ -191,6 +194,22 @@ impl AccountRequestProcessor {
+         &self,
+         request: Option<&WorkspaceRoutingRequest>,
+     ) -> Result<AccountRead, AccountReadError> {
++        if codex_core::negi_isolation::metadata_only() {
++            if request.is_some() {
++                return Err(WorkspaceRoutingError::RequirementsLoad.into());
++            }
++            let provider = create_model_provider(
++                self.config.model_provider.clone(),
++                Some(self.auth_manager.clone()),
++            );
++            let account_state = provider
++                .account_state()
++                .map_err(AccountReadError::InvalidAccount)?;
++            return Ok(AccountRead {
++                account_state,
++                workspace_routing: None,
++            });
++        }
+         let mut auth_changes = self.auth_manager.auth_change_state_receiver();
+         let auth_state = *auth_changes.borrow_and_update();
+         let current_auth_changes = auth_changes.clone();
+diff --git a/codex-rs/app-server/src/request_processors/initialize_processor.rs b/codex-rs/app-server/src/request_processors/initialize_processor.rs
+index d68a29d..b7e2615 100644
+--- a/codex-rs/app-server/src/request_processors/initialize_processor.rs
++++ b/codex-rs/app-server/src/request_processors/initialize_processor.rs
+@@ -194,7 +194,10 @@ impl InitializeRequestProcessor {
+         }
+ 
+         #[cfg(windows)]
+-        if matches!(session.origin, ConnectionOrigin::Stdio) && name == "Codex Desktop" {
++        if !codex_core::negi_isolation::enabled()
++            && matches!(session.origin, ConnectionOrigin::Stdio)
++            && name == "Codex Desktop"
++        {
+             // Uninstall ownership must not depend on account sign-in or sandbox setup.
+             // Keep this bounded attempt ahead of the response; background registration can race uninstall.
+             let home = codex_home.clone();
+@@ -209,7 +212,7 @@ impl InitializeRequestProcessor {
+             }
+         }
+ 
+-        let user_agent = get_codex_user_agent();
++        let user_agent = codex_core::negi_isolation::descriptor().unwrap_or_else(get_codex_user_agent);
+         let response = InitializeResponse {
+             user_agent,
+             codex_home,
+diff --git a/codex-rs/app-server/src/request_processors/thread_processor.rs b/codex-rs/app-server/src/request_processors/thread_processor.rs
+index df619c7..f1b04d7 100644
+--- a/codex-rs/app-server/src/request_processors/thread_processor.rs
++++ b/codex-rs/app-server/src/request_processors/thread_processor.rs
+@@ -885,6 +885,11 @@ impl ThreadRequestProcessor {
+         &self,
+         params: ThreadTurnsListParams,
+     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(method_not_found(
++                "thread/turns/list is unavailable in metadata-only mode",
++            ));
++        }
+         self.thread_turns_list_response_inner(params)
+             .await
+             .map(|response| Some(response.into()))
+@@ -894,6 +899,11 @@ impl ThreadRequestProcessor {
+         &self,
+         params: ThreadItemsListParams,
+     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(method_not_found(
++                "thread/items/list is unavailable in metadata-only mode",
++            ));
++        }
+         self.thread_items_list_response_inner(params)
+             .await
+             .map(|response| Some(response.into()))
+@@ -2830,6 +2840,12 @@ impl ThreadRequestProcessor {
+             include_turns,
+         } = params;
+ 
++        if codex_core::negi_isolation::metadata_only() && include_turns {
++            return Err(invalid_request(
++                "thread/read includeTurns is unavailable in metadata-only mode",
++            ));
++        }
++
+         let thread_uuid = ThreadId::from_string(&thread_id)
+             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+ 
+diff --git a/codex-rs/app-server/src/skills_watcher.rs b/codex-rs/app-server/src/skills_watcher.rs
+index da3d1f7..94a2171 100644
+--- a/codex-rs/app-server/src/skills_watcher.rs
++++ b/codex-rs/app-server/src/skills_watcher.rs
+@@ -40,13 +40,15 @@ impl SkillsWatcher {
+         codex_home: &AbsolutePathBuf,
+         outgoing: Arc<OutgoingMessageSender>,
+     ) -> Arc<Self> {
+-        let file_watcher = match FileWatcher::new() {
++        let file_watcher = if codex_core::negi_isolation::enabled() {
++            Arc::new(FileWatcher::noop())
++        } else { match FileWatcher::new() {
+             Ok(file_watcher) => Arc::new(file_watcher),
+             Err(err) => {
+                 warn!("failed to initialize skills file watcher: {err}");
+                 Arc::new(FileWatcher::noop())
+             }
+-        };
++        } };
+         let (subscriber, rx) = file_watcher.add_subscriber();
+         let shutdown_token = CancellationToken::new();
+         let shutdown_drop_guard = shutdown_token.clone().drop_guard();
+@@ -71,6 +73,9 @@ impl SkillsWatcher {
+     }
+ 
+     pub(crate) fn register_runtime_extra_roots(&self, extra_roots: &[AbsolutePathBuf]) {
++        if codex_core::negi_isolation::enabled() {
++            return;
++        }
+         let roots = extra_roots
+             .iter()
+             .map(|root| WatchPath {
+@@ -92,6 +97,9 @@ impl SkillsWatcher {
+         thread_manager: &ThreadManager,
+         environments: &[TurnEnvironmentSelection],
+     ) -> WatchRegistration {
++        if codex_core::negi_isolation::enabled() {
++            return WatchRegistration::default();
++        }
+         let Some(environment_selection) = environments.first() else {
+             return WatchRegistration::default();
+         };
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+index 4259308..b33d1ce 100644
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -1521,9 +1521,12 @@ impl ConfigBuilder {
+             Some(codex_home) => AbsolutePathBuf::from_absolute_path(codex_home)?,
+             None => find_codex_home()?,
+         };
+-        let cli_overrides = cli_overrides.unwrap_or_default();
++        let mut cli_overrides = cli_overrides.unwrap_or_default();
+         let mut harness_overrides = harness_overrides.unwrap_or_default();
+-        let loader_overrides = loader_overrides.unwrap_or_default();
++        let mut loader_overrides = loader_overrides.unwrap_or_default();
++        if let Some(policy) = crate::negi_isolation::get() {
++            policy.prepare(&mut cli_overrides, &mut loader_overrides, &mut harness_overrides);
++        }
+         let cwd_override = harness_overrides.cwd.as_deref().or(fallback_cwd.as_deref());
+         let cwd = match cwd_override {
+             Some(path) => AbsolutePathBuf::relative_to_current_dir(path)?,
+@@ -1546,14 +1549,18 @@ impl ConfigBuilder {
+         )
+         .await?;
+         let config_toml = config_toml_from_layers(&config_layer_stack).await?;
+-        Config::load_config_with_layer_stack(
++        let mut config = Config::load_config_with_layer_stack(
+             LOCAL_FS.as_ref(),
+             config_toml,
+             harness_overrides,
+             codex_home,
+             config_layer_stack,
+         )
+-        .await
++        .await?;
++        if let Some(policy) = crate::negi_isolation::get() {
++            policy.enforce(&mut config)?;
++        }
++        Ok(config)
+     }
+ 
+     #[cfg(test)]
+@@ -1777,6 +1784,9 @@ impl Config {
+         plugins_manager: &codex_core_plugins::PluginsManager,
+         additional_plugin_registrations: impl IntoIterator<Item = McpServerRegistration>,
+     ) -> McpConfig {
++        if crate::negi_isolation::enabled() {
++            return self.to_mcp_config_with_loaded_plugins(&PluginLoadOutcome::default(), std::iter::empty::<McpServerRegistration>());
++        }
+         let plugins_input = self.plugins_config_input();
+         let loaded_plugins = plugins_manager.plugins_for_config(&plugins_input).await;
+         self.to_mcp_config_with_loaded_plugins(&loaded_plugins, additional_plugin_registrations)
+@@ -4292,7 +4302,7 @@ impl Config {
+         )
+         .map_err(std::io::Error::from)?;
+         let otel = otel::resolve_config(cfg.otel.unwrap_or_default(), &mut startup_warnings);
+-        let config = Self {
++        let mut config = Self {
+             prefer_mxc,
+             model,
+             daybreak_enabled: cfg.daybreak.unwrap_or(false),
+@@ -4588,6 +4598,9 @@ impl Config {
+                 .unwrap_or_default(),
+             otel,
+         };
++        if let Some(policy) = crate::negi_isolation::get() {
++            policy.enforce(&mut config)?;
++        }
+         Ok(config)
+         })
+         .await
+@@ -4745,7 +4758,8 @@ impl Config {
+     }
+ 
+     pub fn bundled_skills_enabled(&self) -> bool {
+-        codex_config::bundled_skills_enabled_from_stack(&self.config_layer_stack)
++        !crate::negi_isolation::enabled()
++            && codex_config::bundled_skills_enabled_from_stack(&self.config_layer_stack)
+     }
+ 
+     /// Returns whether effective requirements allow selecting a concrete profile.
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+index e7753db..8d717af 100644
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -82,6 +82,7 @@ mod attestation;
+ mod codex_delegate;
+ mod command_canonicalization;
+ pub mod config;
++pub mod negi_isolation;
+ pub mod connectors;
+ pub mod context;
+ mod context_manager;
+diff --git a/codex-rs/core/src/mcp.rs b/codex-rs/core/src/mcp.rs
+index 4796147..fe2a349 100644
+--- a/codex-rs/core/src/mcp.rs
++++ b/codex-rs/core/src/mcp.rs
+@@ -229,6 +229,13 @@ impl McpManager {
+         disabled_plugin_ids: &[String],
+     ) -> McpRuntimeProjection {
+         let config = context.config();
++        if crate::negi_isolation::enabled() {
++            return McpRuntimeProjection {
++                config: config.to_mcp_config_with_loaded_plugins(&codex_core_plugins::PluginLoadOutcome::default(), std::iter::empty::<McpServerRegistration>()),
++                plugins_available: false,
++                selected_plugins: SelectedPluginSnapshot::default(),
++            };
++        }
+         let mut selected_plugin_connector_sources = Vec::new();
+         let mut selected_plugin_registrations = Vec::new();
+         let mut selected_plugins = Vec::new();
+diff --git a/codex-rs/core/src/negi_isolation.rs b/codex-rs/core/src/negi_isolation.rs
+new file mode 100644
+index 0000000..76d20fb
+--- /dev/null
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -0,0 +1,344 @@
++//! Process-owned isolation for the dedicated Negi host binary. No environment,
++//! project configuration, RPC or model output can install or relax this policy.
++use std::collections::BTreeSet;
++use std::io;
++use std::sync::OnceLock;
++
++use codex_config::LoaderOverrides;
++use codex_extension_api::ToolName;
++use codex_extension_api::ToolPolicy;
++use codex_features::FEATURES;
++use codex_model_provider_info::ModelProviderInfo;
++use codex_protocol::config_types::ForcedLoginMethod;
++use codex_protocol::config_types::SandboxMode;
++use codex_protocol::config_types::WebSearchMode;
++use codex_protocol::models::PermissionProfile;
++use codex_protocol::protocol::AskForApproval;
++use toml::Value;
++
++use crate::config::Config;
++use crate::config::ConfigOverrides;
++
++#[derive(Clone, Debug)]
++pub struct HostIsolation {
++    names: Vec<String>,
++}
++
++static HOST: OnceLock<HostIsolation> = OnceLock::new();
++
++impl HostIsolation {
++    pub fn new(names: Vec<String>) -> io::Result<Self> {
++        if names.len() > 128
++            || names.iter().any(|name| {
++                !name.starts_with("negi_")
++                    || name.len() < 6
++                    || name.len() > 100
++                    || !name.bytes().all(|byte| {
++                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
++                    })
++            })
++        {
++            return Err(io::Error::other("invalid registered Negi broker tools"));
++        }
++        let unique = names.iter().cloned().collect::<BTreeSet<_>>();
++        if unique.len() != names.len() {
++            return Err(io::Error::other("duplicate registered Negi broker tools"));
++        }
++        Ok(Self {
++            names: unique.into_iter().collect(),
++        })
++    }
++
++    pub fn tool_policy(&self) -> ToolPolicy {
++        ToolPolicy {
++            allowed_tools: Some(self.names.iter().map(ToolName::plain).collect()),
++            require_managed_sandbox: false,
++            require_unified_exec: false,
++            expose_additional_permissions: false,
++        }
++    }
++
++    pub fn allows(&self, tool: &ToolName) -> bool {
++        tool.is_default_namespace() && self.names.iter().any(|name| name == &tool.name)
++    }
++
++    pub fn metadata_only(&self) -> bool {
++        self.names.is_empty()
++    }
++
++    pub fn rpc_allowed(&self, method: &str) -> bool {
++        matches!(method, "initialize" | "account/read" | "model/list" | "config/read" | "thread/read")
++            || (!self.metadata_only()
++                && matches!(method, "account/rateLimits/read" | "thread/turns/list" | "thread/items/list"))
++            || (!self.metadata_only()
++                && matches!(
++                    method,
++                    "thread/start"
++                        | "thread/resume"
++                        | "thread/inject_items"
++                        | "turn/start"
++                        | "turn/interrupt"
++                ))
++    }
++
++    pub fn prepare(
++        &self,
++        overrides: &mut Vec<(String, Value)>,
++        loader: &mut LoaderOverrides,
++        harness: &mut ConfigOverrides,
++    ) {
++        loader.ignore_user_config = true;
++        loader.ignore_project_config = true;
++        loader.ignore_user_and_project_exec_policy_rules = true;
++        // Managed requirements remain binding. A requirement which contradicts
++        // the isolated contract fails closed; it is never silently ignored.
++        for spec in FEATURES {
++            if !matches!(spec.key, "unified_exec" | "guardian_approval") {
++                overrides.push((format!("features.{}", spec.key), Value::Boolean(false)));
++            }
++        }
++        for (key, value) in [
++            ("web_search", Value::String("disabled".into())),
++            ("model_provider", Value::String("openai".into())),
++            ("forced_login_method", Value::String("chatgpt".into())),
++            ("sandbox_mode", Value::String("read-only".into())),
++            ("approval_policy", Value::String("on-request".into())),
++            ("memories.generate_memories", Value::Boolean(false)),
++            ("memories.use_memories", Value::Boolean(false)),
++            ("project_doc_max_bytes", Value::Integer(0)),
++        ] {
++            overrides.push((key.into(), value));
++        }
++        if self.metadata_only() {
++            overrides.push(("analytics.enabled".into(), Value::Boolean(false)));
++        }
++        harness.model_provider = Some("openai".into());
++        harness.sandbox_mode = Some(SandboxMode::ReadOnly);
++        harness.permission_profile = None;
++        harness.default_permissions = None;
++        harness.persisted_permission_profile_id = None;
++        harness.additional_writable_roots.clear();
++        harness.approval_policy = Some(AskForApproval::OnRequest);
++        harness.tools_web_search_request = Some(false);
++        harness.bypass_hook_trust = Some(false);
++    }
++
++    pub fn enforce(&self, config: &mut Config) -> io::Result<()> {
++        config
++            .permissions
++            .set_permission_profile(PermissionProfile::read_only())
++            .map_err(|_| {
++                io::Error::other("managed sandbox requirements conflict with isolated host")
++            })?;
++        config
++            .permissions
++            .approval_policy
++            .set(AskForApproval::OnRequest)
++            .map_err(|_| {
++                io::Error::other("managed approval requirements conflict with isolated host")
++            })?;
++        config.permissions.allow_login_shell = false;
++        config.permissions.network = None;
++        config.bypass_hook_trust = false;
++        config.codex_self_exe = None;
++        config.codex_linux_sandbox_exe = None;
++        config.main_execve_wrapper_exe = None;
++        config.mcp_servers.set(Default::default()).map_err(|_| {
++            io::Error::other("managed MCP requirements conflict with isolated host")
++        })?;
++        for spec in FEATURES {
++            if !matches!(spec.key, "unified_exec" | "guardian_approval") {
++                config.features.disable(spec.id).map_err(|_| {
++                    io::Error::other("managed features conflict with isolated host")
++                })?;
++            }
++        }
++        if FEATURES.iter().any(|spec| {
++            !matches!(spec.key, "unified_exec" | "guardian_approval")
++                && config.features.enabled(spec.id)
++        }) {
++            return Err(io::Error::other(
++                "isolated host feature ceiling was not enforced",
++            ));
++        }
++        config
++            .web_search_mode
++            .set(WebSearchMode::Disabled)
++            .map_err(|_| io::Error::other("managed web policy conflicts with isolated host"))?;
++        config.notify = None;
++        config.memories.generate_memories = false;
++        config.memories.use_memories = false;
++        config.project_doc_max_bytes = 0;
++        config.include_skill_instructions = false;
++        config.cloud_skill_enabled = false;
++        if self.metadata_only() {
++            config.analytics_enabled = Some(false);
++            config.otel = Default::default();
++        }
++        if config.forced_login_method != Some(ForcedLoginMethod::Chatgpt)
++            || config.model_provider_id != "openai"
++        {
++            return Err(io::Error::other(
++                "isolated host requires the registered subscription route",
++            ));
++        }
++        if config.model_provider != ModelProviderInfo::create_openai_provider(None)
++            || config.chatgpt_base_url != "https://chatgpt.com/backend-api/"
++        {
++            return Err(io::Error::other(
++                "isolated host rejects provider endpoint or credential overrides",
++            ));
++        }
++        Ok(())
++    }
++}
++
++pub fn install(names: Vec<String>) -> io::Result<()> {
++    let policy = HostIsolation::new(names)?;
++    let metadata_only = policy.metadata_only();
++    HOST.set(policy)
++        .map_err(|_| io::Error::other("isolated host policy is already installed"))?;
++    codex_login::negi_subscription::install(metadata_only);
++    Ok(())
++}
++pub fn get() -> Option<&'static HostIsolation> {
++    HOST.get()
++}
++pub fn enabled() -> bool {
++    HOST.get().is_some()
++}
++
++pub fn metadata_only() -> bool {
++    HOST.get().is_some_and(HostIsolation::metadata_only)
++}
++pub fn allows_tool(tool: &ToolName) -> bool {
++    get().is_none_or(|policy| policy.allows(tool))
++}
++
++/// Check the real registry before auth/config initialization. In particular,
++/// this catches a blanket external-tool rejection which would silently drop
++/// every intended broker tool, or a trusted handler shadowing the same name.
++pub fn verify_tool_registration() -> io::Result<()> {
++    use crate::tools::handlers::DynamicToolHandler;
++    use crate::tools::registry::CoreToolRuntime;
++    use crate::tools::registry::ToolRegistry;
++    use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
++    use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
++    use std::sync::Arc;
++
++    let policy = get().ok_or_else(|| io::Error::other("isolated policy is not installed"))?;
++    let spec = |name: &str| DynamicToolFunctionSpec {
++        name: name.into(),
++        description: "registry check".into(),
++        input_schema: serde_json::json!({"type":"object", "properties":{}, "additionalProperties":false}),
++        defer_loading: false,
++    };
++    let handler = |name: &str| -> io::Result<Arc<dyn CoreToolRuntime>> {
++        Ok(Arc::new(DynamicToolHandler::new(&spec(name)).ok_or_else(
++            || io::Error::other("invalid registry check schema"),
++        )?))
++    };
++    let mut registry = ToolRegistry::with_tool_policy(Arc::new(policy.tool_policy()));
++    let selected = policy
++        .names
++        .first()
++        .map(String::as_str)
++        .unwrap_or("negi_registry_check");
++    registry.register_trusted(handler(selected)?);
++    registry.prepend_trusted(handler(selected)?);
++    if registry.entries().next().is_some() {
++        return Err(io::Error::other(
++            "trusted tools bypass the isolated broker ceiling",
++        ));
++    }
++    for name in &policy.names {
++        if !registry.register_external(handler(name)?) {
++            return Err(io::Error::other("registered broker tool was not admitted"));
++        }
++    }
++    let mut unregistered = "negi_unregistered_check".to_string();
++    while policy.names.contains(&unregistered) {
++        unregistered.push('x');
++    }
++    let namespace = DynamicToolNamespaceSpec {
++        name: "mcp".into(),
++        description: "registry check".into(),
++        tools: Vec::new(),
++    };
++    let namespaced = DynamicToolHandler::new_in_namespace(&namespace, &spec(selected))
++        .ok_or_else(|| io::Error::other("invalid registry namespace schema"))?;
++    if registry.register_external(handler(&unregistered)?)
++        || registry.register_external(handler("exec_command")?)
++        || registry.register_external(Arc::new(namespaced))
++    {
++        return Err(io::Error::other(
++            "unregistered tools bypass the isolated broker ceiling",
++        ));
++    }
++    Ok(())
++}
++
++pub fn rpc_allowed(method: &str) -> bool {
++    get().is_none_or(|policy| policy.rpc_allowed(method))
++}
++
++pub fn descriptor() -> Option<String> {
++    get().map(|policy| {
++        format!(
++            "negi-isolated-app-server/1;tools={}",
++            policy.names.join(",")
++        )
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn exact_broker_names_cannot_admit_external_or_builtin_tools() {
++        let policy = HostIsolation::new(vec!["negi_read_task".into()]).unwrap();
++        assert!(policy.allows(&ToolName::plain("negi_read_task")));
++        assert!(policy.allows(&ToolName::namespaced("functions", "negi_read_task")));
++        assert!(!policy.allows(&ToolName::plain("exec_command")));
++        assert!(!policy.allows(&ToolName::plain("negi_dispatch_task")));
++        assert!(!policy.allows(&ToolName::namespaced("mcp", "negi_read_task")));
++    }
++    #[test]
++    fn malformed_and_duplicate_broker_names_are_rejected() {
++        for names in [
++            vec!["exec_command".into()],
++            vec!["negi_read\n".into()],
++            vec!["negi_read".into(), "negi_read".into()],
++        ] {
++            assert!(HostIsolation::new(names).is_err());
++        }
++        assert!(
++            HostIsolation::new(vec![])
++                .unwrap()
++                .tool_policy()
++                .allowed_tools
++                .unwrap()
++                .is_empty()
++        );
++    }
++    #[test]
++    fn reload_overrides_are_fixed_without_discarding_managed_requirements() {
++        let policy = HostIsolation::new(vec![]).unwrap();
++        let mut loader = LoaderOverrides::default();
++        let mut harness = ConfigOverrides::default();
++        let mut overrides = vec![("features.plugins".into(), Value::Boolean(true))];
++        policy.prepare(&mut overrides, &mut loader, &mut harness);
++        assert!(loader.ignore_user_config && loader.ignore_project_config);
++        assert!(!loader.ignore_managed_requirements && !loader.ignore_login_requirements);
++        assert_eq!(harness.sandbox_mode, Some(SandboxMode::ReadOnly));
++        assert_eq!(
++            overrides
++                .iter()
++                .rev()
++                .find(|(key, _)| key == "features.plugins")
++                .unwrap()
++                .1,
++            Value::Boolean(false)
++        );
++    }
++}
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index dd70a76..b850115 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -5168,6 +5168,9 @@ async fn build_hooks_config(
+     environment: Option<&TurnEnvironment>,
+     disabled_plugin_ids: &[String],
+ ) -> HooksConfig {
++    if crate::negi_isolation::enabled() {
++        return HooksConfig::default();
++    }
+     let (hook_shell_program, hook_shell_argv) = environment
+         .and_then(|environment| environment.shell.as_ref())
+         .map(|shell| {
+diff --git a/codex-rs/core/src/session/session.rs b/codex-rs/core/src/session/session.rs
+index bebb441..e74463d 100644
+--- a/codex-rs/core/src/session/session.rs
++++ b/codex-rs/core/src/session/session.rs
+@@ -408,6 +408,9 @@ impl SessionConfiguration {
+         if let Some(turn_extension_init) = &updates.turn_extension_init {
+             next_configuration.turn_extension_init = turn_extension_init.clone();
+         }
++        if let Some(policy) = crate::negi_isolation::get() {
++            next_configuration.turn_extension_init.insert(policy.tool_policy());
++        }
+         if let Some(disabled_plugin_ids) = &updates.disabled_plugin_ids {
+             next_configuration.disabled_plugin_ids = disabled_plugin_ids.clone();
+         }
+@@ -634,7 +637,7 @@ async fn warm_plugins_and_skills_for_session_init(
+     session_source: &SessionSource,
+ ) -> Vec<SkillError> {
+     // Guardian does not consume skills, including the legacy empty-registry catalog.
+-    if crate::guardian::is_basic_session_source(session_source) {
++    if crate::negi_isolation::enabled() || crate::guardian::is_basic_session_source(session_source) {
+         return Vec::new();
+     }
+     let plugins_input = config.plugins_config_input();
+@@ -797,6 +800,10 @@ impl Session {
+         git_enrichment_policy: GitEnrichmentPolicy,
+         windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
+     ) -> anyhow::Result<Arc<Self>> {
++        if let Some(policy) = crate::negi_isolation::get() {
++            thread_extension_init.insert(policy.tool_policy());
++            session_configuration.turn_extension_init.insert(policy.tool_policy());
++        }
+         debug!(
+             "Configuring session: model={}; provider={:?}",
+             session_configuration
+diff --git a/codex-rs/core/src/session/turn_context.rs b/codex-rs/core/src/session/turn_context.rs
+index 9a57d40..4ed5415 100644
+--- a/codex-rs/core/src/session/turn_context.rs
++++ b/codex-rs/core/src/session/turn_context.rs
+@@ -1374,17 +1374,20 @@ impl Session {
+             }
+         };
+         let plugins_input = per_turn_config.plugins_config_input();
+-        let plugin_outcome = self
++        let plugin_outcome = if crate::negi_isolation::enabled() {
++            codex_core_plugins::PluginLoadOutcome::default()
++        } else { self
+             .services
+             .plugins_manager
+             .plugins_for_config(&plugins_input)
+             .await
+-            .without_plugins(&session_configuration.disabled_plugin_ids);
++            .without_plugins(&session_configuration.disabled_plugin_ids) };
+         let trusted_plugin_roots = TrustedPluginRoots::from_plugin_load_outcome(
+             &plugin_outcome,
+             per_turn_config.codex_home.as_path(),
+         );
+-        let skills_snapshot = if matches!(build_mode, TurnContextBuildMode::InjectItems)
++        let skills_snapshot = if crate::negi_isolation::enabled()
++            || matches!(build_mode, TurnContextBuildMode::InjectItems)
+             || crate::guardian::is_basic_session_source(&session_configuration.session_source)
+             || (per_turn_config
+                 .features
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+index e0acae2..8f24b10 100644
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -348,7 +348,7 @@ impl ToolRegistry {
+         exposure: ToolExposure,
+     ) {
+         let tool_name = runtime.tool_name().with_default_namespace();
+-        if !self.tool_policy.allows(&tool_name) {
++        if crate::negi_isolation::enabled() || !self.tool_policy.allows(&tool_name) {
+             return;
+         }
+         match self.tools.entry(tool_name) {
+@@ -364,7 +364,7 @@ impl ToolRegistry {
+ 
+     pub(crate) fn prepend_trusted(&mut self, runtime: Arc<dyn CoreToolRuntime>) {
+         let tool_name = runtime.tool_name().with_default_namespace();
+-        if !self.tool_policy.allows(&tool_name) {
++        if crate::negi_isolation::enabled() || !self.tool_policy.allows(&tool_name) {
+             return;
+         }
+         if self.tools.contains_key(&tool_name) {
+@@ -388,7 +388,7 @@ impl ToolRegistry {
+         exposure: ToolExposure,
+     ) -> bool {
+         let tool_name = runtime.tool_name().with_default_namespace();
+-        if !self.tool_policy.allows(&tool_name) {
++        if !self.tool_policy.allows(&tool_name) || !crate::negi_isolation::allows_tool(&tool_name) {
+             return false;
+         }
+         if tool_name.is_default_namespace()
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+index 7e22134..983d795 100644
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -374,7 +374,8 @@ pub(crate) fn finalize_tool_router(
+     mut hosted_specs: Vec<ToolSpec>,
+     tool_search_handler_cache: &ToolSearchHandlerCache,
+ ) -> CodexResult<ToolRouter> {
+-    hosted_specs.retain(|spec| registry.tool_policy.allows(&ToolName::plain(spec.name())));
++    hosted_specs.retain(|spec| !crate::negi_isolation::enabled() &&
++        registry.tool_policy.allows(&ToolName::plain(spec.name())));
+     apply_direct_model_only_namespace_overrides(turn_context, &mut registry);
+     enforce_strict_3p_tools(turn_context, model_info, &mut registry);
+     let tool_mode = effective_tool_mode(turn_context, model_info);
+diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
+index cdc9c8d..bc3cb38 100644
+--- a/codex-rs/login/src/auth/manager.rs
++++ b/codex-rs/login/src/auth/manager.rs
+@@ -227,6 +227,13 @@ pub enum RefreshTokenError {
+     Policy(#[from] codex_http_client::NetworkPolicyDenied),
+ }
+ 
++fn metadata_only_refresh_error() -> RefreshTokenError {
++    RefreshTokenError::Permanent(RefreshTokenFailedError::new(
++        RefreshTokenFailedReason::Other,
++        "metadata-only host does not refresh authentication",
++    ))
++}
++
+ /// Error returned when constructing an [`AuthManager`] from resolved configuration.
+ #[derive(Debug, Error)]
+ #[error(transparent)]
+@@ -335,6 +342,11 @@ impl CodexAuth {
+         auth_route_config: &AuthRouteConfig,
+     ) -> std::io::Result<Self> {
+         let auth_mode = auth_dot_json.resolved_mode();
++        if crate::negi_subscription::enabled()
++            && !matches!(auth_mode, AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens)
++        {
++            return Err(std::io::Error::other("isolated host requires ChatGPT subscription credentials"));
++        }
+         if auth_mode == AuthMode::ApiKey {
+             let Some(api_key) = auth_dot_json.openai_api_key.as_deref() else {
+                 return Err(std::io::Error::other("API key auth is missing a key."));
+@@ -1260,6 +1272,11 @@ fn auth_mode_is_allowed(
+     allowed_login_methods: Option<&[ForcedLoginMethod]>,
+     mode: AuthMode,
+ ) -> bool {
++    if crate::negi_subscription::enabled()
++        && !matches!(mode, AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens)
++    {
++        return false;
++    }
+     let method = if mode.uses_codex_backend() {
+         ForcedLoginMethod::Chatgpt
+     } else {
+@@ -1718,6 +1735,9 @@ struct RefreshResponse {
+ pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+ 
+ pub fn oauth_client_id() -> String {
++    if crate::negi_subscription::enabled() {
++        return CLIENT_ID.to_string();
++    }
+     std::env::var(CLIENT_ID_OVERRIDE_ENV_VAR)
+         .ok()
+         .filter(|client_id| !client_id.trim().is_empty())
+@@ -1725,6 +1745,9 @@ pub fn oauth_client_id() -> String {
+ }
+ 
+ fn refresh_token_endpoint() -> String {
++    if crate::negi_subscription::enabled() {
++        return REFRESH_TOKEN_URL.to_string();
++    }
+     std::env::var(REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR)
+         .unwrap_or_else(|_| REFRESH_TOKEN_URL.to_string())
+ }
+@@ -1887,9 +1910,13 @@ impl UnauthorizedRecovery {
+         } else {
+             UnauthorizedRecoveryMode::Managed
+         };
+-        let step = match mode {
+-            UnauthorizedRecoveryMode::Managed => UnauthorizedRecoveryStep::Reload,
+-            UnauthorizedRecoveryMode::External => UnauthorizedRecoveryStep::ExternalRefresh,
++        let step = if crate::negi_subscription::metadata_only() {
++            UnauthorizedRecoveryStep::Done
++        } else {
++            match mode {
++                UnauthorizedRecoveryMode::Managed => UnauthorizedRecoveryStep::Reload,
++                UnauthorizedRecoveryMode::External => UnauthorizedRecoveryStep::ExternalRefresh,
++            }
+         };
+         Self {
+             manager,
+@@ -1900,6 +1927,9 @@ impl UnauthorizedRecovery {
+     }
+ 
+     pub fn has_next(&self) -> bool {
++        if crate::negi_subscription::metadata_only() {
++            return false;
++        }
+         if self.manager.has_refreshable_external_auth() {
+             return !matches!(self.step, UnauthorizedRecoveryStep::Done);
+         }
+@@ -1921,6 +1951,9 @@ impl UnauthorizedRecovery {
+     }
+ 
+     pub fn unavailable_reason(&self) -> &'static str {
++        if crate::negi_subscription::metadata_only() {
++            return "metadata_only";
++        }
+         if self.manager.has_refreshable_external_auth() {
+             return if matches!(self.step, UnauthorizedRecoveryStep::Done) {
+                 "recovery_exhausted"
+@@ -2389,6 +2422,9 @@ impl AuthManager {
+     /// a guarded reload and then refreshes only if the on-disk auth is unchanged.
+     #[instrument(level = "trace", skip_all)]
+     pub async fn auth(&self) -> Option<CodexAuth> {
++        if crate::negi_subscription::metadata_only() {
++            return self.auth_cached();
++        }
+         if self.has_external_auth() {
+             self.reload().await;
+             return self.auth_cached();
+@@ -2417,6 +2453,9 @@ impl AuthManager {
+         policy: AgentIdentityAuthPolicy,
+         session_source: SessionSource,
+     ) -> std::io::Result<Option<AgentIdentityAuth>> {
++        if crate::negi_subscription::metadata_only() {
++            return Ok(None);
++        }
+         let Some(auth) = self.auth().await else {
+             return Ok(None);
+         };
+@@ -2477,6 +2516,9 @@ impl AuthManager {
+ 
+     /// Reloads auth from the active source. Returns whether the auth value changed.
+     pub async fn reload(&self) -> bool {
++        if crate::negi_subscription::metadata_only() {
++            return false;
++        }
+         tracing::info!("Reloading auth");
+         let new_auth = self.load_auth().await;
+         self.set_cached_auth(new_auth)
+@@ -2673,6 +2715,9 @@ impl AuthManager {
+         &self,
+         external_auth: Arc<dyn ExternalAuth>,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::enabled() {
++            return Err(permanent_external_auth_error("isolated host rejects external authentication"));
++        }
+         let auth = self.resolve_external_auth(external_auth.as_ref()).await?;
+         let mut external_auth_slot = self.external_auth.write().map_err(|_| {
+             RefreshTokenError::Transient(std::io::Error::other("external auth lock is poisoned"))
+@@ -2795,7 +2840,11 @@ impl AuthManager {
+         auth_config: AuthConfig,
+         enable_codex_api_key_env: bool,
+     ) -> Result<Arc<Self>, AuthManagerInitializationError> {
+-        let external_auth = WorkloadIdentityExternalAuth::from_process_config(&auth_config)?;
++        let external_auth = if crate::negi_subscription::enabled() {
++            None
++        } else {
++            WorkloadIdentityExternalAuth::from_process_config(&auth_config)?
++        };
+         let mut manager = Self::new_from_auth_config(auth_config, enable_codex_api_key_env).await;
+         manager.workload_identity_selected = external_auth.is_some();
+         let manager = Arc::new(manager);
+@@ -2843,6 +2892,9 @@ impl AuthManager {
+     /// we can assume that the source already refreshed it. Otherwise, ask the
+     /// token authority to refresh.
+     pub async fn refresh_token(&self) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::metadata_only() {
++            return Err(metadata_only_refresh_error());
++        }
+         let _refresh_guard = self.refresh_lock.acquire().await.map_err(|_| {
+             RefreshTokenError::Permanent(RefreshTokenFailedError::new(
+                 RefreshTokenFailedReason::Other,
+@@ -2882,6 +2934,9 @@ impl AuthManager {
+     /// it and update the shared cache. If the token refresh fails, returns the
+     /// error to the caller.
+     pub async fn refresh_token_from_authority(&self) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::metadata_only() {
++            return Err(metadata_only_refresh_error());
++        }
+         let _refresh_guard = self.refresh_lock.acquire().await.map_err(|_| {
+             RefreshTokenError::Permanent(RefreshTokenFailedError::new(
+                 RefreshTokenFailedReason::Other,
+@@ -2892,6 +2947,9 @@ impl AuthManager {
+     }
+ 
+     async fn refresh_token_from_authority_impl(&self) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::metadata_only() {
++            return Err(metadata_only_refresh_error());
++        }
+         tracing::info!("Refreshing token");
+ 
+         let attempted_auth = self.auth_cached();
+@@ -2974,6 +3032,12 @@ impl AuthManager {
+     }
+ 
+     fn ensure_logout_allowed(&self) -> std::io::Result<()> {
++        if crate::negi_subscription::metadata_only() {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::PermissionDenied,
++                "metadata-only host cannot change authentication",
++            ));
++        }
+         if self.workload_identity_selected {
+             return Err(std::io::Error::new(
+                 std::io::ErrorKind::PermissionDenied,
+@@ -3091,6 +3155,9 @@ impl AuthManager {
+         auth: &ChatgptAuth,
+         refresh_token: String,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::metadata_only() {
++            return Err(metadata_only_refresh_error());
++        }
+         let refresh_response = request_chatgpt_token_refresh(refresh_token, auth.client()).await?;
+ 
+         persist_tokens(
+diff --git a/codex-rs/login/src/lib.rs b/codex-rs/login/src/lib.rs
+index abbbf1d..ce5e8d3 100644
+--- a/codex-rs/login/src/lib.rs
++++ b/codex-rs/login/src/lib.rs
+@@ -12,6 +12,7 @@ mod device_code_auth;
+ mod gateway_auth;
+ mod oauth;
+ mod outbound_proxy;
++pub mod negi_subscription;
+ mod pkce;
+ mod server;
+ mod success_page;
+diff --git a/codex-rs/login/src/negi_subscription.rs b/codex-rs/login/src/negi_subscription.rs
+new file mode 100644
+index 0000000..cf7699f
+--- /dev/null
++++ b/codex-rs/login/src/negi_subscription.rs
+@@ -0,0 +1,22 @@
++//! A monotonic ceiling installed only by the dedicated Negi host, before runtime
++//! creation. It cannot be relaxed by config, environment, RPC or auth refresh.
++use std::sync::atomic::AtomicBool;
++use std::sync::atomic::Ordering;
++
++static SUBSCRIPTION_ONLY: AtomicBool = AtomicBool::new(false);
++static METADATA_ONLY: AtomicBool = AtomicBool::new(false);
++
++pub fn install(metadata_only: bool) {
++    SUBSCRIPTION_ONLY.store(true, Ordering::Release);
++    if metadata_only {
++        METADATA_ONLY.store(true, Ordering::Release);
++    }
++}
++
++pub fn enabled() -> bool {
++    SUBSCRIPTION_ONLY.load(Ordering::Acquire)
++}
++
++pub fn metadata_only() -> bool {
++    METADATA_ONLY.load(Ordering::Acquire)
++}

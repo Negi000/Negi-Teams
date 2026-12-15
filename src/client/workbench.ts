@@ -1,9 +1,10 @@
 import { materialIcon } from "../shared/material3.ts";
-import { taskNeedsAttention, taskStatusLabels, type TaskOverview, type ReviewOverview } from "../shared/workspace.ts";
+import { taskInProgress, taskNeedsAttention, taskOverviewStatusLabel, taskStatusLabels, type TaskOverview, type ReviewOverview } from "../shared/workspace.ts";
 import type { AgentRecord, MasterChatState } from "../shared/protocol.ts";
 import { stateLabel } from "./chatModel.ts";
-import { taskResultDeliveryLabel, taskResultUpdateLabel, type TaskResultSummary } from "../shared/taskResults.ts";
+import { taskResultDeliveryLabel, taskResultUpdateLabel, taskResultApplicationLabel, type TaskResultSummary } from "../shared/taskResults.ts";
 import { taskOriginHref } from "../shared/conversations.ts";
+import { hostActivationCopy, type HostActivationDisplay } from "../shared/hostActivation.ts";
 
 export class Workbench {
   private capabilities: { tasks: boolean; reviews: boolean; taskAuthoring?: boolean;projectSetup?:boolean } | null = null;
@@ -19,12 +20,14 @@ export class Workbench {
   private timer: number | null = null;
   private visible = false;
   private loading = false;
+  private activation: HostActivationDisplay = "checking";
   private fingerprint = "";
   private readonly project: HTMLSelectElement;
   private readonly search: HTMLInputElement;
 
-  constructor(private readonly el: HTMLElement, private readonly openTeam: () => void) {
+  constructor(private readonly el: HTMLElement, private readonly openTeam: () => void, refreshActivation: () => void = () => {}) {
     this.el.innerHTML = `<div class="md-page-heading"><div><div class="md-eyebrow">WORKSPACE</div><h1>作業一覧</h1><p>現在の作業と、判断を待っている成果を確認します。</p></div><div class="md-actions"><a id="wb-setup" class="md-button md-tonal" href="/setup" hidden>プロジェクト設定</a><a id="wb-new-task" class="md-button md-primary" href="/task-plans" hidden>新しいTask</a><button id="wb-refresh" class="md-icon-button" aria-label="作業一覧を更新" title="作業一覧を更新">${materialIcon("refresh")}</button></div></div>
+<section class="wb-activation md-surface md-surface-tonal" aria-label="起動状態"><div role="status" aria-live="polite" aria-atomic="true"><strong id="wb-activation-title"></strong><p id="wb-activation-detail"></p></div><div class="md-actions"><a id="wb-activation-settings" class="md-button md-tonal" href="/setup" hidden>設定を確認</a><a id="wb-activation-storage" class="md-button md-tonal" href="/storage" hidden>保存状態</a><button id="wb-activation-refresh" class="md-icon-button" aria-label="起動状態を更新">${materialIcon("refresh")}</button></div></section>
 <div class="wb-summary"><div class="wb-decision md-surface md-surface-tonal"><div class="wb-summary-copy"><span class="wb-summary-label">要確認の成果</span><div id="wb-review-count" class="wb-summary-number">—</div><p id="wb-review-hint">接続を確認しています。</p></div><div class="wb-summary-shape" aria-hidden="true">${materialIcon("review")}</div><a id="wb-review-action" class="md-button md-primary" href="/reviews" hidden>成果を確認</a></div>
 <div class="wb-activity"><div><span class="wb-summary-label">実行中</span><strong id="wb-running-count">—</strong></div><div><span class="wb-summary-label">登録されたTask</span><strong id="wb-task-count">—</strong></div><p id="wb-freshness" class="muted">状態を取得してから表示します。</p></div></div>
 <p id="wb-error" class="md-message" role="status" aria-live="polite"></p>
@@ -40,6 +43,7 @@ export class Workbench {
     this.search.addEventListener("input", () => this.renderTasks());
     this.node("wb-refresh").addEventListener("click", () => void this.load());
     this.node("wb-open-team").addEventListener("click", openTeam);
+    this.node("wb-activation-refresh").addEventListener("click", refreshActivation);
     this.render();
   }
 
@@ -63,6 +67,7 @@ export class Workbench {
     this.agents = agents;
     this.renderTeam();
   }
+  setActivation(phase: HostActivationDisplay): void { if (phase !== this.activation) { this.activation = phase; this.render(); } }
   updateMasterState(id: string, state: MasterChatState): void {
     this.masterState = { id, state }; this.renderTeam();
   }
@@ -115,14 +120,20 @@ export class Workbench {
     a.append(arrow); return a;
   }
   private render(): void {
+    const activation = hostActivationCopy[this.activation];
+    this.text("wb-activation-title", activation.title);
+    this.text("wb-activation-detail", activation.detail);
+    this.node("wb-activation-settings").hidden = !this.capabilities?.projectSetup || !["held", "maintenance"].includes(this.activation);
+    this.node("wb-activation-storage").hidden = !["held", "maintenance"].includes(this.activation);
+    this.node("wb-activation-title").closest("section")!.dataset.phase = this.activation;
     const pending = this.reviews?.filter(r => r.status === "awaiting_review" || r.status === "unknown" || r.status === "revoked" || r.qualityIssue || r.integrityError);
     this.text("wb-review-count", pending ? String(pending.length) : "—");
     this.text("wb-review-hint", this.reviewError ?? (!this.capabilities ? "接続を確認しています。" : !this.capabilities.reviews ? "成果レビューが未設定です。" : pending ? pending.length ? "成果と検証結果を確認してください。" : "判断を待っている成果はありません。" : "状態を取得しています。"));
     this.node("wb-review-action").hidden = !pending?.length;
-    this.text("wb-running-count", this.tasks && !this.tasks.some(t => t.status === "unknown") ? String(this.tasks.filter(t => t.live).length) : "—");
+    this.text("wb-running-count", this.tasks && !this.tasks.some(t => t.status === "unknown" && !t.completionPending) ? String(this.tasks.filter(taskInProgress).length) : "—");
     this.text("wb-task-count", this.tasks ? String(this.tasks.length) : "—");
     this.node("wb-all-tasks").hidden = !this.capabilities?.tasks;
-    this.node("wb-new-task").hidden = !this.capabilities?.taskAuthoring;
+    this.node("wb-new-task").hidden = !this.capabilities?.taskAuthoring || this.activation !== "ready";
     this.node("wb-setup").hidden=!this.capabilities?.projectSetup;
     this.text("wb-error", [this.taskError, this.reviewError].filter(Boolean).filter((v,i,a) => a.indexOf(v) === i).join(" "));
     const signature = JSON.stringify({ tasks: this.tasks, reviews: this.reviews, results: this.results, capabilities: this.capabilities, taskError: this.taskError, reviewError: this.reviewError, resultError: this.resultError });
@@ -135,6 +146,11 @@ export class Workbench {
       group.append(this.row(result.title, [result.project,taskResultUpdateLabel(result),taskResultDeliveryLabel(result)].join(" · "),
         `/tasks?run=${encodeURIComponent(result.runId)}`, "task", taskStatusLabels[result.status] ?? result.status,
         ["unknown", "dispatching", "prepared", "failed"].includes(result.delivery.state)));
+      const application = taskResultApplicationLabel(result);
+      if (application) {
+        const link = document.createElement("a"); link.className = "md-button md-text";
+        link.href = "/task-application?run=" + encodeURIComponent(result.runId); link.textContent = application + " · 記録を確認"; group.append(link);
+      }
       if (result.origin.kind === "master" || result.createdBy) {
         const source = document.createElement("a"); source.className = "md-button md-text";
         source.href = taskOriginHref(result.runId, result.origin.kind === "master" ? "requested" : "created");
@@ -150,7 +166,7 @@ export class Workbench {
       attention.append(this.row(r.title, r.integrityError ?? (r.qualityIssue ? "内容の訂正が必要です。" : r.status === "revoked" ? "受入が取り消されています。" : "成果と検証結果をレビューできます。"), `/reviews?case=${encodeURIComponent(r.id)}`, "review", warning ? "確認が必要" : "レビュー待ち", warning));
     }
     for (const t of this.tasks?.filter(taskNeedsAttention) ?? []) {
-      attention.append(this.row(t.title, t.approvalCount ? `${t.approvalCount}件の操作確認` : t.status === "review_revoked" ? "受入が取り消されています。成果を確認してください。" : t.error ?? t.project ?? "状態を確認してください。", `/tasks?run=${encodeURIComponent(t.id)}`, "task", taskStatusLabels[t.status] ?? t.status, true));
+      attention.append(this.row(t.title, t.approvalCount ? `${t.approvalCount}件の操作確認` : t.status === "review_revoked" ? "受入が取り消されています。成果を確認してください。" : t.error ?? t.project ?? "状態を確認してください。", `/tasks?run=${encodeURIComponent(t.id)}`, "task", taskOverviewStatusLabel(t), true));
     }
     const awaitingData = this.capabilities && ((this.capabilities.tasks && !this.tasks && !this.taskError) || (this.capabilities.reviews && !this.reviews && !this.reviewError));
     if (!attention.children.length) this.empty(attention, this.taskError || this.reviewError ? "状態を確認できません" : !this.capabilities ? "接続待ち" : awaitingData ? "状態を確認しています" : "今すぐ必要な判断はありません", this.taskError || this.reviewError ? "ログインや接続を確認し、作業一覧を更新してください。" : awaitingData ? "取得が完了すると、必要な判断を表示します。" : "新しい成果や操作確認はここに表示されます。");
@@ -172,7 +188,7 @@ export class Workbench {
     const rows = this.tasks.filter(t => (!this.project.value || t.project === this.project.value) &&
       (!query || `${t.title} ${t.project ?? ""} ${t.id}`.toLocaleLowerCase().includes(query)))
       .sort((a,b) => Number(taskNeedsAttention(b)) - Number(taskNeedsAttention(a)) || Number(a.status === "accepted") - Number(b.status === "accepted"));
-    for (const t of rows) container.append(this.row(t.title, [t.project, t.resultRevisionCount ? `修正版 ${t.resultRevisionCount}` : null].filter(Boolean).join(" · "), `/tasks?run=${encodeURIComponent(t.id)}`, "task", taskStatusLabels[t.status] ?? t.status, taskNeedsAttention(t)));
+    for (const t of rows) container.append(this.row(t.title, [t.project, t.resultRevisionCount ? `修正版 ${t.resultRevisionCount}` : null].filter(Boolean).join(" · "), `/tasks?run=${encodeURIComponent(t.id)}`, "task", taskOverviewStatusLabel(t), taskNeedsAttention(t)));
     if (!rows.length) this.empty(container, this.tasks.length ? "該当する作業はありません" : "登録されたTaskはありません", this.tasks.length ? "検索条件を変更してください。" : this.capabilities?.taskAuthoring ? "新しいTaskから依頼と条件を確認してください。統括チャットでも相談できます。" : "VaultのTask契約と実行カタログを登録してください。");
   }
   private renderTeam(): void {

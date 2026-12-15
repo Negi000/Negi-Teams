@@ -36,7 +36,7 @@ export function createKnowledgeHttp(service: LocalKnowledgeService | null, auth:
     if (url.pathname === "/knowledge" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" });
-      res.end(knowledgePageHtml()); return true;
+      res.end(knowledgePageHtml(service.automaticReferenceAvailable)); return true;
     }
     try {
       if (url.pathname === "/api/knowledge" && req.method === "GET") {

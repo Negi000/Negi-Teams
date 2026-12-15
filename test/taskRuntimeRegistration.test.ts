@@ -46,9 +46,12 @@ test("indexed Task registration does not bootstrap missing authority or proof ro
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("registered Task, owner/5 Master, integration execution and restored integration review share the signed scheduler", windows, async () => {
+test("registered Task, owner/5 Master, integration execution and restored integration review share the signed scheduler", windows, async t => {
   const f = await setup();let tasks: LocalTaskService | null = null, integrations: LocalIntegrationExecutionService | null = null,
     restored: LocalIntegrationReviewService | null = null;
+  let schedulerReads = 0;
+  const read = FileScheduler.prototype.read;
+  FileScheduler.prototype.read = async function () { schedulerReads++; return read.call(this); };
   try {
     const { root, inventory } = await register(f);
     tasks = await LocalTaskService.open(f.catalog, f.runtime, { storage: "indexed" });
@@ -89,11 +92,14 @@ test("registered Task, owner/5 Master, integration execution and restored integr
     assert.deepEqual(f.calls(), { astra: 0, sol: 2 });
     await admission.assertIdle!(f.repo);
     integrations = await LocalIntegrationExecutionService.open(authoring, tasks, reviews);
+    const integrationStart = Date.now(), readsBeforeIntegration = schedulerReads;
     const preview = await integrations.preview("docs-project", ids), started = await integrations.start("docs-project", ids, preview.hash, randomUUID());
     const result = await until(() => integrations!.snapshot(started.id), v => !v.live && v.status !== "queued");
     assert.equal(result.status, "ready_for_review");assert.ok(result.reviewId);
     const initialReview = await reviews.snapshot(result.reviewId);
     assert.equal(initialReview.canAccept, true, initialReview.integrityError ?? "Initial integration review unavailable");
+    t.diagnostic(JSON.stringify({ phase: "preview-start-through-review", durationMs: Date.now() - integrationStart,
+      schedulerReads: schedulerReads - readsBeforeIntegration }));
     const outputDir = join(f.root, "authoring", "integrations", started.id, "output"), checkout = join(f.root, "worktrees", started.id);
     assert.equal((await readFile(join(checkout, "docs", "guide.txt"), "utf8")).trim(), "approved fixture result");
     assert.equal(git(f.repo, ["status", "--porcelain"]), "");
@@ -132,7 +138,7 @@ test("registered Task, owner/5 Master, integration execution and restored integr
     assert.ok((await tasks.resultNotifications()).some(notice=>notice.runId===ids[0]&&notice.status==="review_revoked"));
     assert.equal((await inventory.audit()).state,"clean");assert.deepEqual(f.calls(),{astra:0,sol:2});
     await assert.rejects(new FileScheduler(f.config.schedulerPath).read(), /requires its journal writer/);
-  } finally { await restored?.close();await integrations?.close();await tasks?.close();await f.close(); }
+  } finally { FileScheduler.prototype.read = read; await restored?.close();await integrations?.close();await tasks?.close();await f.close(); }
 });
 
 test("an indexed service and its admitted lease hold on lost runtime DB and default reopen creates no new proof store", windows, async () => {

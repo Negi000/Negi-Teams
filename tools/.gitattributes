@@ -1,0 +1,8 @@
+# Manifests pin byte hashes, including original line endings.
+negi-*/provenance/** -text whitespace=cr-at-eol
+negi-*/manifest.json -text whitespace=cr-at-eol
+negi-task-runtime/manifest.template.json -text whitespace=cr-at-eol
+negi-resident-execution-source/*.json -text whitespace=cr-at-eol
+negi-task3-source/*-manifest.json -text whitespace=cr-at-eol
+# An unchanged line in a unified diff can consist of one space.
+negi-*/*.patch -text -whitespace

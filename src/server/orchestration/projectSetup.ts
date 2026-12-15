@@ -11,6 +11,8 @@ import { HumanReviewProofStore, isReviewRequestId } from "./humanReviewProof.ts"
 import { parseVaultRunConfig, type VaultRunConfig } from "./vaultRunConfig.ts";
 import { LocalVaultInitialization } from "./vaultInitialization.ts";
 import { observeWriter, preflightWriters, recoverWriter, type WriterOperation } from "./writerRecovery.ts";
+import { readSignedSetupPublication } from "./savedProjectConfigurationEvidence.ts";
+import { assertExternalAccountRuntimeDisjoint } from "../master/accountRuntimePackage.ts";
 
 const exec = promisify(execFile), hash = (v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const inside=(a:string,b:string)=>{const r=relative(a.toLowerCase(),b.toLowerCase());return !r||(!r.startsWith("..")&&!isAbsolute(r))};
@@ -37,17 +39,20 @@ export class LocalProjectSetup {
     const path=resolve(raw);let root:string;
     try{root=await existing(path,"directory")}
     catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;root=join(await realpath(dirname(path)),basename(path))}
+    assertExternalAccountRuntimeDisjoint(root);
     const canonicalRoots=[];for(const p of protectedRoots){const source=await realpath(p);if(inside(source,root)||inside(root,source))throw Error("Setup storage overlaps source root");canonicalRoots.push(source)}
     await mkdir(root,{recursive:true});return new LocalProjectSetup(root,await HumanReviewProofStore.open(join(root,"profile-approvals")),canonicalRoots,
       await LocalVaultInitialization.open(root,canonicalRoots));
   }
+  /** Inspect existing saved settings without creating storage or signing keys. */
+  static async openExisting(raw:string):Promise<LocalProjectSetup> {
+    if(!isAbsolute(raw))throw Error("Absolute saved setup root required");
+    const root=await existing(resolve(raw),"directory");
+    return new LocalProjectSetup(root,await HumanReviewProofStore.openExisting(join(root,"profile-approvals")),[],
+      await LocalVaultInitialization.openExisting(root));
+  }
   private async signed(publication:Publication):Promise<Publication>{
-    if(!publication||Object.keys(publication).sort().join()!=="preview,requestId"||!isReviewRequestId(publication.requestId))throw Error("Setup publication identity invalid");
-    const {hash:expected,...core}=publication.preview??{},receipt=await this.proofs.read(publication.requestId);
-    if(!receipt||core.schema!=="negi-project-setup/1"||! /^[0-9a-f]{64}$/.test(expected??"")||expected!==hash(core)||receipt.action!=="operation"||
-      receipt.caseId!=="project-setup"||receipt.runId!==core.settings?.id||receipt.artifactSha256!==expected||
-      receipt.verificationRef!==null||!isDeepStrictEqual(receipt.data,{domain:"project-setup",preview:JSON.stringify(publication.preview)}))throw Error("Signed setup configuration differs");
-    return {requestId:publication.requestId.toLowerCase(),preview:publication.preview};
+    return readSignedSetupPublication(publication,id=>this.proofs.read(id));
   }
   private async publication():Promise<Publication|null> {
     let publication:Publication;try{publication=await boundedJson(join(this.root,"setup.json")) as Publication}
@@ -55,6 +60,11 @@ export class LocalProjectSetup {
     return this.signed(publication);
   }
   async current():Promise<ProjectSetupPreview|null> {return (await this.publication())?.preview??null;}
+  /** Server-owned callback for account metadata; raw provider IDs never enter setup JSON. */
+  async accountReference(providerId:string,opaqueAccountId:string):Promise<string> {
+    await this.assertIdle();if(!await this.current())throw Error("Signed setup required for account identity");
+    return this.proofs.accountReference(providerId,opaqueAccountId);
+  }
   /** A receipt survives a crash before publication. Reads never repair files. */
   async recovery(){
     const names=await readdir(this.proofs.root),ids=names.filter(n=>n!=="server-signing-key");
@@ -111,6 +121,10 @@ export class LocalProjectSetup {
   async assertIdle(){
     const writer=await observeWriter(this.root,"setup");
     if(writer.state!=="absent"||writer.legacyGuard)throw Error("Initial setup writer requires reconciliation");
+    await this.assertNoPendingSetupApproval();
+  }
+  /** The admission lease can check the writer before this signed publication check. */
+  async assertNoPendingSetupApproval(){
     const candidate=await this.recovery();
     if(candidate&&!candidate.published)throw Error("Initial setup approval requires completion before another operation");
   }
@@ -122,6 +136,7 @@ export class LocalProjectSetup {
       !Number.isSafeInteger(p.timeLimitMinutes)||Number(p.timeLimitMinutes)<1||Number(p.timeLimitMinutes)>480)throw Error("Setup fields invalid");
     if(Buffer.byteLength(JSON.stringify(raw))>12000)throw Error("Setup settings too large");
     const repository=await existing(p.repository,"directory"),vault=await existing(p.vault,"directory"),executable=await existing(p.executable,"file");
+    assertExternalAccountRuntimeDisjoint(repository,vault);
     if(inside(repository,vault)||inside(vault,repository))throw Error("Repository and Vault must be separate");
     for(const source of [repository,vault])if(inside(source,this.root)||inside(this.root,source))throw Error("Setup evidence overlaps model writable roots");
     if(!Array.isArray(p.allowedPaths)||!p.allowedPaths.length||p.allowedPaths.length>20||!p.allowedPaths.every(v=>
@@ -154,7 +169,7 @@ export class LocalProjectSetup {
       throw Error("Project setup requires a clean committed baseline; existing changes are retained");
   }
   private async unusedRuntime() {
-    for(const name of ["profile","authoring","task-state","reviews","worktrees","scheduler.jsonl"]){
+    for(const name of ["profile","authoring","task-state","reviews","knowledge","worktrees","scheduler.jsonl"]){
       try{await lstat(join(this.root,name))}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")continue;throw e}
       throw Error("Existing runtime evidence requires reconciliation before first setup");
     }
@@ -180,12 +195,21 @@ export class LocalProjectSetup {
     return this.runtimeProfiles([{id:preview.settings.id,preview,active:true}]);
   }
   /** Only the signed configuration registry supplies these immutable execution versions. */
-  async runtimeProfiles(entries:Array<{id:string;preview:ProjectSetupPreview;active:boolean}>) {
+  async runtimeProfiles(entries:Array<{id:string;preview:ProjectSetupPreview;active:boolean}>,options:{allowMissingExecutable?:boolean}={}) {
     await this.assertIdle();
     if(!entries.length||!entries.some(p=>p.active))throw Error("Active project required");
+    let executionRuntimeAvailable=true,legacyAuthoringAvailable=true;
     for(const entry of entries){const p=entry.preview.settings;
+    assertExternalAccountRuntimeDisjoint(p.repository,p.vault);
     for(const source of [p.repository,p.vault]){const actual=await existing(source,"directory");if(actual!==source||inside(source,this.root)||inside(this.root,source))throw Error("Setup root identity changed")}
-    const executable=await existing(p.executable,"file");if(executable!==p.executable)throw Error("Codex executable changed location");
+    try{const executable=await existing(p.executable,"file");if(executable!==p.executable)throw Error("Codex executable changed location")}
+    catch(error){
+      // An application update can remove a pinned CLI. Keep signed history
+      // readable, but never substitute another executable or grant execution.
+      if(!options.allowMissingExecutable||(error as NodeJS.ErrnoException).code!=="ENOENT")throw error;
+      legacyAuthoringAvailable=false;
+      if(entry.active)executionRuntimeAvailable=false;
+    }
     if(entry.active)await this.cleanRepository(p.repository);
     for(const c of p.verification)if(await existing(c.program,"file")!==c.program)throw Error("Verification program changed location");
     }
@@ -196,8 +220,10 @@ export class LocalProjectSetup {
       return {id:entry.id,title:p.title,project:p.project,config,repository:p.repository,worktreeRoot:join(this.root,"worktrees"),
         allowedPaths:p.allowedPaths,maxAttempts:p.maxAttempts,timeLimitMinutes:p.timeLimitMinutes,active:entry.active};});
     const config=profiles.find(p=>p.active)!.config;
-    return {tasks:{stateRoot:join(this.root,"task-state"),schedulerPath:config.schedulerPath,runs:[]},
+    return {executionRuntimeAvailable,legacyAuthoringAvailable,tasks:{stateRoot:join(this.root,"task-state"),schedulerPath:config.schedulerPath,runs:[]},
       reviews:{storageRoot:join(this.root,"reviews"),writableRoots:[...new Set(entries.flatMap(e=>[e.preview.settings.repository,e.preview.settings.vault])),join(this.root,"worktrees")],cases:[]},
+      knowledge:{storageRoot:join(this.root,"knowledge"),registrations:entries.map(entry=>({
+        vault:entry.preview.settings.vault,project:entry.preview.settings.project,checkout:entry.preview.settings.repository}))},
       authoring:{storageRoot:join(this.root,"authoring"),profiles,strictProfileHistory:true},config,
       requiredModels:profiles.filter(p=>p.active).flatMap(p=>[p.config.astra,p.config.sol])};
   }

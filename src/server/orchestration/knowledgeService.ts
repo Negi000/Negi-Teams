@@ -25,8 +25,10 @@ export interface KnowledgeView {
   history: Array<{ id: string; at: string; op: string; version: number; reason: string; sha256: string }>;
 }
 interface Entry extends KnowledgeView { vault: string }
+export interface KnowledgeRegistration { vault: string; project: string; checkout: string }
 function inside(root: string, path: string): boolean {
-  const rel = relative(root, path);
+  const rel = relative(process.platform === "win32" ? root.toLowerCase() : root,
+    process.platform === "win32" ? path.toLowerCase() : path);
   return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`));
 }
 function fields(value: unknown, draft = false): LessonFields {
@@ -68,10 +70,12 @@ function markdown(entry: Pick<Entry, "id" | "project" | "version" | "status" | "
 export class LocalKnowledgeService {
   private queue: Promise<unknown> = Promise.resolve();
   private constructor(readonly proofDirectory: string, private readonly proofs: HumanReviewProofStore,
-    private readonly vaults: string[], private readonly tasks: LocalTaskService,
-    private readonly reviews: LocalReviewService) {}
+    private readonly registrations: KnowledgeRegistration[], private readonly tasks: LocalTaskService,
+    private readonly reviews: LocalReviewService, readonly automaticReferenceAvailable: boolean) {}
 
-  static async open(raw: unknown, tasks: LocalTaskService, reviews: LocalReviewService): Promise<LocalKnowledgeService> {
+  static async open(raw: unknown, tasks: LocalTaskService, reviews: LocalReviewService,
+    registrations: readonly KnowledgeRegistration[] = [],
+    usage: { automaticReferenceAvailable: boolean } = { automaticReferenceAvailable: true }): Promise<LocalKnowledgeService> {
     const value = raw as { storageRoot?: unknown } | null;
     if (!value || typeof value.storageRoot !== "string" || !isAbsolute(value.storageRoot))
       throw new Error("Knowledge storageRoot must be an explicitly configured absolute path");
@@ -84,14 +88,13 @@ export class LocalKnowledgeService {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       canonical = join(await realpath(dirname(target)), basename(target));
     }
-    const registrations = tasks.knowledgeRegistrations();
-    const roots = await Promise.all([...registrations.flatMap(row => [row.vault, row.checkout]),
-      ...reviews.knowledgeWritableRoots()].map(root => realpath(root)));
-    if (roots.some(root => inside(root, canonical) || inside(canonical, root)))
-      throw new Error("Knowledge signing storage must be separate from all Vaults, checkouts and review artifacts");
+    // The fourth argument is supplied by the trusted saved setup, never raw
+    // config/HTTP/model input. Include projects before their first Task exists.
+    const seeded = structuredClone([...registrations]);
+    tasks.validateKnowledgeDirectory(canonical);
+    await LocalKnowledgeService.vaults(canonical, [...seeded, ...tasks.knowledgeRegistrations()], reviews);
     const proofs = await HumanReviewProofStore.open(target);
-    const vaults = [...new Set(await Promise.all(registrations.map(row => realpath(row.vault))))];
-    const service = new LocalKnowledgeService(proofs.root, proofs, vaults, tasks, reviews);
+    const service = new LocalKnowledgeService(proofs.root, proofs, seeded, tasks, reviews, usage.automaticReferenceAvailable);
     // Signed pending writes can resume after a crash; conflicting hand edits remain held.
     for (const item of await service.entries()) if (!item.exact) {
       await service.python(item.vault, "apply", item.history.at(-1)!.id).catch(() => undefined);
@@ -107,6 +110,23 @@ export class LocalKnowledgeService {
     this.queue = pending;
     return pending;
   }
+  private static async vaults(proofDirectory: string, registrations: KnowledgeRegistration[], reviews: LocalReviewService): Promise<string[]> {
+    const normalize = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+    const roots = [...registrations.flatMap(row => [row.vault, row.checkout]), ...reviews.knowledgeWritableRoots()];
+    for (const root of new Set(roots)) {
+      const entry = await lstat(root), canonical = await realpath(root);
+      if (!entry.isDirectory() || entry.isSymbolicLink() || normalize(canonical) !== normalize(root))
+        throw Error("Knowledge registered source root identity changed");
+      if (inside(canonical, proofDirectory) || inside(proofDirectory, canonical))
+        throw Error("Knowledge signing storage must be separate from all Vaults, checkouts and review artifacts");
+    }
+    return [...new Map(registrations.map(row => [normalize(row.vault), row.vault])).values()];
+  }
+  private async registeredVaults(): Promise<string[]> {
+    this.tasks.validateKnowledgeDirectory(this.proofDirectory);
+    return LocalKnowledgeService.vaults(this.proofDirectory,
+      [...this.registrations, ...this.tasks.knowledgeRegistrations()], this.reviews);
+  }
   private async python(vault: string, command: "list" | "apply", requestId?: string): Promise<unknown> {
     const script = ["../../../scripts/negi_knowledge.py", "../../../../scripts/negi_knowledge.py"]
       .map(path => fileURLToPath(new URL(path, import.meta.url))).find(existsSync);
@@ -118,7 +138,7 @@ export class LocalKnowledgeService {
   }
   private async entries(): Promise<Entry[]> {
     const result: Entry[] = [];
-    for (const vault of this.vaults) result.push(...(await this.python(vault, "list") as KnowledgeView[])
+    for (const vault of await this.registeredVaults()) result.push(...(await this.python(vault, "list") as KnowledgeView[])
       .map(row => ({ ...row, vault })));
     if (new Set(result.map(row => row.id.toLowerCase())).size !== result.length)
       throw new Error("Knowledge IDs must be unique across registered Vaults");
@@ -149,12 +169,14 @@ export class LocalKnowledgeService {
   }
   async capture(caseId: string, feedbackId: string): Promise<void> {
     return this.serial(async () => {
-      const view = await this.reviews.snapshot(caseId);
+      const view = await this.reviews.snapshot(caseId, { includeRelations: false });
       const feedback = view.feedback.find(row => row.id === feedbackId);
       const requestId = feedbackId.replace(/^http-feedback:/, "").toLowerCase();
       if (!feedback?.authenticated || feedback.source !== "user" || !feedback.text ||
           !feedback.targetSha256 || !isReviewRequestId(requestId)) throw new Error("Authenticated feedback required");
       const source = await this.tasks.knowledgeSource(view.runId);
+      if (!(await this.registeredVaults()).some(vault => inside(vault, source.vault) && inside(source.vault, vault)))
+        throw Error("Knowledge source Vault is not registered");
       const existing = await this.proofs.read(requestId);
       if (existing) {
         if (existing.data.domain !== "knowledge" || existing.data.op !== "candidate" ||

@@ -8,8 +8,9 @@ import { isAbsolute, join, relative } from "node:path";
 import { promisify, isDeepStrictEqual } from "node:util";
 import { HumanReviewProofStore, isReviewRequestId } from "./humanReviewProof.ts";
 import { schedulerWorkEligible } from "./scheduler.ts";
-import { integrateVerifiedTasks, type IntegrationSource } from "./taskIntegration.ts";
+import { integrateVerifiedTasks, readIntegrationSource, type IntegrationSource } from "./taskIntegration.ts";
 import { LocalIntegrationReviewService } from "./integrationReviewService.ts";
+import { IntegrationReviewCapacityError, MAX_INTEGRATION_REVIEW_FILES } from "./integrationReviewContent.ts";
 import { verifyConfiguredCheckout } from "./checkoutVerification.ts";
 import { changedGitPaths, pathsOutsideScope } from "./vaultTaskContract.ts";
 import type { LocalTaskService } from "./taskService.ts";
@@ -132,7 +133,7 @@ export class LocalIntegrationExecutionService {
     const scheduler = (await this.tasks.registeredScheduler(p.config.schedulerPath).read()).state;
     if (!scheduler) throw Error("Integration scheduler unavailable");
     for (const id of [...ids].sort()) {
-      const source = await this.tasks.integrationSource(id), state = await source.readState(), manifest = await source.readManifest!();
+      const source = await this.tasks.integrationSource(id, false), { state, manifest } = await readIntegrationSource(source);
       const project = await this.tasks.knowledgeSource(id), entry = scheduler.entries.find(e => e.work.id === id);
       if (project.project !== p.project || await realpath(source.config.vault)!==await realpath(p.config.vault) || await common(source.config.checkout) !== await common(p.repository) ||
         await realpath(source.config.schedulerPath) !== await realpath(p.config.schedulerPath) ||
@@ -154,6 +155,8 @@ export class LocalIntegrationExecutionService {
           }
         }
         paths.push(file.path);
+        if (paths.length > MAX_INTEGRATION_REVIEW_FILES)
+          throw new IntegrationReviewCapacityError("Integration exceeds the combined review file limit");
       }
       pins.push({ runId: id, configSha256: source.configSha256, manifestSha256: hash(manifest) }); sources.push(source);
       rows.push({ id, title: this.tasks.list().find(t => t.id === id)!.title, taskId: state.contract.vaultId,
@@ -235,16 +238,18 @@ export class LocalIntegrationExecutionService {
   private async options(setup: Setup): Promise<IntegrationReviewOptions> {
     const sources = await Promise.all(setup.selection.pins.map(p => this.tasks.integrationSource(p.runId, false)));
     for (let i = 0; i < sources.length; i++) {
-      const source = sources[i], read = source.readManifest!, pin = setup.selection.pins[i];
+      const source = sources[i], pin = setup.selection.pins[i];
       if (source.configSha256 !== pin.configSha256) throw Error("Integration source configuration changed");
-      source.readManifest = async () => { const manifest = await read(); if (hash(manifest) !== pin.manifestSha256) throw Error("Integration source version changed"); return manifest; };
-      const readState = source.readState;
-      source.readState = async () => { const state = await readState(); await source.readManifest!(); return state; };
+      const original = { ...source };
+      source.readCurrent = async () => { const current = await readIntegrationSource(original);
+        if (hash(current.manifest) !== pin.manifestSha256) throw Error("Integration source version changed"); return current; };
+      source.readManifest = async () => (await source.readCurrent!()).manifest;
+      source.readState = async () => (await source.readCurrent!()).state;
     }
     return { id: setup.id, title: this.profile(setup.selection.profileId).title + "の統合成果", checkout: this.checkout(setup),
       outputDir: join(this.dir(setup.id), "output"), baseSha: setup.selection.baseSha, scheduler: this.scheduler(setup), sources,
       limits: "固定版の変更と設定済み検証を照合しました。内容と受入条件は利用者が確認してください。worktreeはOS sandboxではありません。",
-      evidenceSha256: "" };
+      evidenceSha256: "", withSources: operation => this.tasks.withIntegrationSources(operation) };
   }
   private async result(setup: Setup) {
     const path = join(this.dir(setup.id), "result.json"); if (!await exists(path)) return null;
@@ -272,22 +277,24 @@ export class LocalIntegrationExecutionService {
       if (!isDeepStrictEqual(current.selection, setup.selection)) throw Error("Integration selection changed before dispatch");
       const options = await this.options(setup), signal = AbortSignal.any([controller.signal,
         AbortSignal.timeout(this.profile(setup.selection.profileId).timeLimitMinutes * 60_000)]);
-      const result = await integrateVerifiedTasks({ ...options, signal,
-        publish: settle => this.withDecision(setup, settle),
+      await integrateVerifiedTasks({ ...options, signal, reviewTitle: options.title,
+        publish: operation => this.reviews.withResultSource(() => this.tasks.withIntegrationSources(operation)),
+        settle: operation => this.withDecision(setup, operation),
+        onPublished: async result => {
+          const digest = hash({ requestId: setup.requestId, result: true }), resultRequestId = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
+          const record: Result = { evidenceRef: result.evidenceRef, status: result.status, resultRequestId };
+          await this.proofs.create({ id: resultRequestId, action: "operation", caseId: setup.id, runId: setup.id, artifactSha256: setup.hash,
+            verificationRef: result.evidenceRef, data: { domain: "integration-execution-result", setupSha256: hash(setup), resultSha256: hash(record) } });
+          // Preserve the signed result for restart before exposing its review.
+          await save(join(this.dir(setup.id), "result.json"), record);
+          if (record.status === "ready_for_review") await this.register(setup, record);
+        },
         checkBeforePublish: async () => { if (await this.stopRequested(setup)) controller.abort(); signal.throwIfAborted(); },
         onPhase: async phase => { if (await this.stopRequested(setup)) controller.abort(); signal.throwIfAborted();
           await save(join(this.dir(setup.id), `phase-${phase}.json`), { at: new Date().toISOString() }); },
         verify: () => verifyConfiguredCheckout({ runId: setup.id, checkout: options.checkout, outputDir: options.outputDir,
           baseSha: setup.selection.baseSha, allowedPaths: setup.selection.paths, requiredVerification: current.commands.map(c => c.requirement),
           commands: current.commands }, signal, "command-verification.json") });
-      const digest = hash({ requestId: setup.requestId, result: true }), resultRequestId = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
-      const record: Result = { evidenceRef: result.evidenceRef, status: result.status, resultRequestId };
-      await this.proofs.create({ id: resultRequestId, action: "operation", caseId: setup.id, runId: setup.id, artifactSha256: setup.hash,
-        verificationRef: result.evidenceRef, data: { domain: "integration-execution-result", setupSha256: hash(setup), resultSha256: hash(record) } });
-      // Persist the signed result before exposing it in the review registry so
-      // restart can finish registration. The link remains hidden while active.
-      await save(join(this.dir(setup.id), "result.json"), record);
-      if (record.status === "ready_for_review") await this.register(setup, record);
       this.pending.delete(setup.id);
     } catch (cause) {
       const state = (await this.scheduler(setup).read()).state, entry = state?.entries.find(e => e.work.id === setup.id);
@@ -298,7 +305,9 @@ export class LocalIntegrationExecutionService {
       if (entry?.status === "queued") await this.scheduler(setup).append({ key: `${setup.id}:preflight-held`, at: new Date().toISOString(),
         action: { type: "cancel_queued", workId: setup.id, reason: "Integration source or preflight no longer matches the approved selection" } });
       if (!await exists(join(this.dir(setup.id), "error.json"))) await save(join(this.dir(setup.id), "error.json"),
-        { error: "統合を確定できませんでした。差分を保ったまま、元Task・作業場所・実行記録を照合してください。",
+        { error: cause instanceof IntegrationReviewCapacityError ?
+          "レビュー表示の上限を超えたため、統合を完了できませんでした。差分と検証記録を保存しています。Taskを分けて統合してください。" :
+          "統合を確定できませんでした。差分を保ったまま、元Task・作業場所・実行記録を照合してください。",
           reason: cause instanceof Error ? cause.message.slice(0, 1000) : "Unknown execution failure" });
     } finally { await lock.close(); await unlink(lockPath); }
   }
@@ -318,7 +327,10 @@ export class LocalIntegrationExecutionService {
     }
   }
   async snapshot(id: string): Promise<IntegrationExecutionView> {
-    const setup = await this.setup(id), live = this.pending.has(id) || this.active.has(id);
+    return this.snapshotOnce(id, 3);
+  }
+  private async snapshotOnce(id: string, retries: number): Promise<IntegrationExecutionView> {
+    const setup = await this.setup(id), pending = this.pending.has(id), active = this.active.get(id), live = pending || Boolean(active);
     const entry = (await this.scheduler(setup).read()).state?.entries.find(e => e.work.id === id);
     let error: string | null = null, reviewId: string | null = null;
     let status: IntegrationExecutionView["status"] = !entry ? live ? "preparing" : "needs_reconciliation" :
@@ -341,6 +353,16 @@ export class LocalIntegrationExecutionService {
     if (this.profile(setup.selection.profileId).active!==false && entry?.status === "queued" && !live && !this.closing && !await exists(join(this.dir(id), "dispatch.lock"))) try {
       await this.worktree(setup, true); canResume = isDeepStrictEqual((await this.selected(setup.selection.profileId, setup.selection.pins.map(p => p.runId))).selection, setup.selection);
     } catch { error = "待機中に元Taskまたは作業場所が変わりました。開始を保留しています。"; }
+    // Indexed reads can outlive review publication. Do not combine a completed
+    // status with a live flag from before those reads, or grant resume from a
+    // generation which started while the source checks were awaiting I/O.
+    if (pending !== this.pending.has(id) || active !== this.active.get(id)) {
+      if (retries > 0) return this.snapshotOnce(id, retries - 1);
+      return { id, hash: setup.hash, projectTitle: this.profile(setup.selection.profileId).title,
+        sourceRunIds: setup.selection.pins.map(p => p.runId), baseSha: setup.selection.baseSha,
+        status: "needs_reconciliation", live: this.pending.has(id) || this.active.has(id), canStop: false, canResume: false,
+        reviewId: null, error: "統合処理の状態が更新されました。最新の成果とレビュー登録をもう一度確認してください。" };
+    }
     return { id, hash: setup.hash, projectTitle: this.profile(setup.selection.profileId).title, sourceRunIds: setup.selection.pins.map(p => p.runId),
       baseSha: setup.selection.baseSha, status, live, canStop: !this.closing && (entry?.status === "queued" || entry?.status === "running"), canResume, reviewId, error };
   }
@@ -362,6 +384,11 @@ export class LocalIntegrationExecutionService {
     return this.snapshot(id);
   }
   private async withDecision<T>(setup: Setup, fn: () => Promise<T>): Promise<T> {
+    // Publication already owns native storage. Stop must take the same order
+    // before holding decision.lock and then reading the indexed scheduler.
+    return this.tasks.withIntegrationStorage(() => this.withDecisionOnce(setup, fn));
+  }
+  private async withDecisionOnce<T>(setup: Setup, fn: () => Promise<T>): Promise<T> {
     const path = join(this.dir(setup.id), "decision.lock"), deadline = Date.now() + 2000;
     let lock: Awaited<ReturnType<typeof open>>;
     for (;;) try { lock = await open(path, "wx", 0o600); break; }

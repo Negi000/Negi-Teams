@@ -7,9 +7,11 @@ import { setup,git } from "./helpers/taskAuthoringFixture.ts";
 import { LocalTaskService } from "../src/server/orchestration/taskService.ts";
 import { LocalReviewService,ReviewDecisionBusyError } from "../src/server/orchestration/reviewService.ts";
 import { LocalIntegrationReviewService } from "../src/server/orchestration/integrationReviewService.ts";
+import { LocalIntegrationExecutionService } from "../src/server/orchestration/integrationExecution.ts";
 import { MasterConversationInventory } from "../src/server/orchestration/masterConversationInventory.ts";
 import { RuntimeJournalInventory } from "../src/server/orchestration/runtimeJournalInventory.ts";
 import { masterStorageTicket } from "../src/server/orchestration/masterStorageGuard.ts";
+import type { TaskResultSource } from "../src/server/orchestration/taskResults.ts";
 
 function gate(){let resolve!:()=>void;const promise=new Promise<void>(accept=>resolve=accept);return{promise,resolve};}
 const windows={skip:process.platform!=="win32"};
@@ -50,6 +52,69 @@ test("indexed background publication takes native storage before source; a concu
   assert.deepEqual(await completed,[[],null]);assert.equal(foregroundEntered,true);
   assert.equal(masterStorageTicket(registration.root),undefined);
   await reviews.withResultSource(()=>reviews.withResultSource(async()=>assert.ok(masterStorageTicket(registration.root))));
+}));
+
+test("indexed browser notification restoration reads saved history without reconciling Task sources", windows, async () => fixture(async (f, tasks, _reviews, _inventory, registration) => {
+  const configSha256 = tasks.dispatchCatalog().find(run => run.id === f.config.runId)!.configSha256;
+  const source: TaskResultSource = { core: { runId: f.config.runId, title: "Saved result", project: "fixture", taskId: "NT-TASK-FIXTURE",
+    version: 1, configSha256, status: "blocked", verificationOutcome: null, acceptedBy: null, reviewId: null, reason: null, origin: { kind: "browser" } },
+    sourceSha256: "a".repeat(64), facts: { resultRevision: 0, artifactSha256: null } };
+  const observer = tasks as unknown as { resultSource: (id: string) => Promise<TaskResultSource | null> };
+  let reads = 0;
+  observer.resultSource = async () => { reads++; assert.ok(masterStorageTicket(registration.root)); return source; };
+  const recovered = await tasks.resultNotifications(); assert.equal(recovered.length, 1); assert.ok(reads >= 2);
+  const resultLog = join(f.catalog.stateRoot, "task-results", "results.jsonl");
+  const before = await readFile(resultLog); const initialReads = reads;
+  observer.resultSource = async () => { reads++; throw Error("current source intentionally unavailable"); };
+  assert.deepEqual(await tasks.resultNotificationSnapshot(), recovered); assert.equal(reads, initialReads);
+  assert.deepEqual(await readFile(resultLog), before);
+  // The display snapshot does not replace fresh reconciliation for a new turn.
+  await assert.rejects(tasks.resultNotifications()); assert.equal(reads, initialReads + 1);
+  assert.deepEqual(await readFile(resultLog), before);
+}));
+
+test("indexed distinct source gates reenter an active ancestor while an unrelated operation remains excluded", windows, async () => fixture(async (f, tasks, reviews, inventory, registration) => {
+  const source = await LocalReviewService.open({ storageRoot: join(f.root, "other-reviews"), writableRoots: [], cases: [] });
+  source.bindResultSourceStorage(registration, operation => inventory.withStorage(operation));
+  const entered = gate(), release = gate(); let competing = false;
+  const publication = reviews.withResultSource(async () => {
+    const owner = JSON.parse(await readFile(join(f.root, "reviews", "result-source.lock"), "utf8"));
+    await source.withResultSource(() => reviews.withResultSource(async () => {
+      assert.ok(masterStorageTicket(registration.root));
+      assert.equal(JSON.parse(await readFile(join(f.root, "reviews", "result-source.lock"), "utf8")).id, owner.id);
+      entered.resolve(); await release.promise;
+    }));
+  });
+  await entered.promise;
+  const sibling = reviews.withResultSource(async () => { competing = true; assert.ok(masterStorageTicket(registration.root)); });
+  try { await new Promise<void>(resolve => setImmediate(resolve)); assert.equal(competing, false); }
+  finally { release.resolve(); }
+  await Promise.all([publication, sibling]); assert.equal(competing, true);
+}));
+
+test("indexed integration decisions acquire native storage before decision lock and nested scheduler access", windows, async () => fixture(async (f, tasks, reviews, inventory, registration) => {
+  const service = await LocalIntegrationExecutionService.open(f.authoring, tasks, reviews), id = "integration-" + randomUUID();
+  const directory = join(f.root, "authoring", "integrations", id); await mkdir(directory);
+  const observer = service as unknown as { withDecision<T>(setup: { id: string }, operation: () => Promise<T>): Promise<T> };
+  const entered = gate(), release = gate(); let stopEntered = false;
+  try {
+    const publication = inventory.withStorage(async () => {
+      entered.resolve(); await release.promise;
+      return observer.withDecision({ id }, async () => {
+        assert.ok(masterStorageTicket(registration.root));
+        await tasks.registeredScheduler(f.config.schedulerPath).read(); return "published";
+      });
+    });
+    await entered.promise;
+    const stop = observer.withDecision({ id }, async () => {
+      stopEntered = true; assert.ok(masterStorageTicket(registration.root));
+      await tasks.registeredScheduler(f.config.schedulerPath).read(); return "stop observed";
+    });
+    await new Promise<void>(resolve => setImmediate(resolve)); assert.equal(stopEntered, false);
+    await assert.rejects(readFile(join(directory, "decision.lock")), { code: "ENOENT" });
+    release.resolve(); assert.deepEqual(await Promise.all([publication, stop]), ["published", "stop observed"]);
+    assert.equal(stopEntered, true);
+  } finally { release.resolve(); await service.close(); }
 }));
 
 test("indexed foreground preparation leaves background publication outside the source gate until native storage releases",windows,async()=>fixture(async(f,tasks,reviews,inventory,registration)=>{
@@ -107,15 +172,20 @@ test("indexed integration rejects a foreign native root sharing the review store
   await fixture(async(other,otherTasks,otherReviews,otherInventory,otherRegistration)=>{
     assert.notEqual(registration.root,otherRegistration.root);
     const sharedReview=await LocalReviewService.open({storageRoot:join(f.root,"reviews"),writableRoots:[other.repo],cases:[]});
-    await otherTasks.connectReviews(sharedReview);
-    assert.deepEqual(otherTasks.resultSourceStorageRegistration(),otherRegistration);
-    const foreign=await otherTasks.integrationSource(other.config.runId,false),local=await tasks.integrationSource(f.config.runId,false);
+    // The existing source authority is immutable. Use a separately opened
+    // participant for the foreign registration sharing this physical root.
+    const foreignTasks=await LocalTaskService.open(other.catalog,other.runtime,{storage:"indexed"});
+    try {
+    await foreignTasks.connectReviews(sharedReview);
+    assert.deepEqual(foreignTasks.resultSourceStorageRegistration(),otherRegistration);
+    const foreign=await foreignTasks.integrationSource(other.config.runId,false),local=await tasks.integrationSource(f.config.runId,false);
     assert.ok(Object.isFrozen(foreign.resultStorage));
     const foreignHead=(await otherInventory.audit()).head,localHead=(await inventory.audit()).head;
     let reads=0;
     const guarded={...foreign,readState:async()=>{reads++;throw Error("Foreign source must not be read")},
-      readManifest:async()=>{reads++;throw Error("Foreign manifest must not be read")}};
-    const scheduler=otherTasks.registeredScheduler(other.config.schedulerPath);
+      readManifest:async()=>{reads++;throw Error("Foreign manifest must not be read")},
+      readCurrent:async()=>{reads++;throw Error("Foreign pair must not be read")}};
+    const scheduler=foreignTasks.registeredScheduler(other.config.schedulerPath);
     const options={id:"mixed-registration",title:"Rejected integration",checkout:other.repo,baseSha:git(other.repo,["rev-parse","HEAD"]),
       outputDir:other.config.outputDir,evidenceSha256:"0".repeat(64),limits:"Synthetic only",sources:[guarded,guarded],scheduler};
     await assert.rejects(LocalIntegrationReviewService.register([options],reviews),/must share the review result storage registration/);
@@ -135,5 +205,6 @@ test("indexed integration rejects a foreign native root sharing the review store
     assert.deepEqual((await inventory.audit()).head,localHead);assert.deepEqual((await otherInventory.audit()).head,foreignHead);
     await inventory.withStorage(async()=>assert.ok(masterStorageTicket(registration.root)));
     await otherInventory.withStorage(async()=>assert.ok(masterStorageTicket(otherRegistration.root)));
+    } finally { await foreignTasks.close(); }
   });
 }));

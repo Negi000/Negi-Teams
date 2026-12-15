@@ -1,0 +1,68 @@
+{
+  "schema": "negi-task3-native-source-delta/1",
+  "status": "linux-unit-verified-windows-not-installed",
+  "license": "Apache-2.0",
+  "patch": "entrypoint-scope.patch",
+  "patchSha256": "cedbce0e8977ecadd875fd98deb1c9bb5de34844007e3dd9e01ceb980f80dcdc",
+  "baseline": "v83-a8-9011-files",
+  "baselineInventorySha256": "6bbcbeabc9afcb4013b026f4976610c5433a2eba58714af0855290bb3e5d8e33",
+  "candidateInventorySha256": "617b2c59d14f594f1749ba61ea5b8c2e9fee3bb97b8d85116e63fdf708b74c71",
+  "nativeSourceFiles": 9013,
+  "changes": [
+    {
+      "path": "codex-rs/app-server/Cargo.toml",
+      "beforeSha256": "24242d98bc8f4ddd3035a646ee6bd5ebedbb2efc1f4511daa2f1b1ac44b8091e",
+      "afterSha256": "21c645952f723a8d5ffa357896832a46442a4bd4fbfc359e8f9bd555eb915660"
+    },
+    {
+      "path": "codex-rs/app-server/src/bin/negi_task3_host.rs",
+      "beforeSha256": null,
+      "afterSha256": "5a61c5be0bb82fcc54b83ea13746e1a10963f5696c2ad1c7ac03fb779850f419"
+    },
+    {
+      "path": "codex-rs/app-server/src/bin/negi_task_host.rs",
+      "beforeSha256": "af22c0eb81ac2d57c6f603b8f4fe2644b7a9c53445347941a9e52c6ee21b50f9",
+      "afterSha256": "202e609e389de9374de2b96514f0b888f21d941364ccfefc3d9cc5f4ee569270"
+    },
+    {
+      "path": "codex-rs/app-server/src/lib.rs",
+      "beforeSha256": "4551354ea0c8ec93ad515fba7b262432340b162033d6c1d10c60c4dd39993311",
+      "afterSha256": "76e65bc34cfa2c1505af7c499721188804a922e0a1de1bad7ffbece79d2cd58a"
+    },
+    {
+      "path": "codex-rs/app-server/src/message_processor.rs",
+      "beforeSha256": "c0f554cf9e30a2d65a7c1862687b7d2c89655703e5226203f1ed71e738e83b71",
+      "afterSha256": "45a8428b4461b553916045ea0dfcf70b59e2f673bec5e1284f0ca2188da2f934"
+    },
+    {
+      "path": "codex-rs/app-server/src/negi_task3_scope.rs",
+      "beforeSha256": null,
+      "afterSha256": "3a8113d408b2a70fcc600f0a6babd42ea2ae17aede6c36f7c88df48ed9ed181b"
+    },
+    {
+      "path": "codex-rs/app-server/src/negi_task_policy.rs",
+      "beforeSha256": "e2f0ee84211f9afaedea11c4673ec701a162799037fc91be3acb8935d3b35b88",
+      "afterSha256": "b0d6bada2f0e06308edbda93da74646166f2a68069287cd3b2a3c8bf00cf134f"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/thread_processor.rs",
+      "beforeSha256": "a2a8dfe572afbc173504164cf26b93d37521f1416235e2d7c3df4fe8ff3da8c3",
+      "afterSha256": "8a859a7c787c32476a098f3174a9dc185cae481a2fb12dcc7d38d0de26a6717c"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/turn_processor.rs",
+      "beforeSha256": "50bc2dd50ba86c569a81abbe527000735ae90280dcaf8502e9e8c1641864f7b7",
+      "afterSha256": "c08b52c445a0d32ba6fcf7cd2456028d938b291149224c39c9f45326d01c1b73"
+    }
+  ],
+  "verification": {
+    "platform": "linux-x64",
+    "appServerLibraryTests": 13,
+    "task3ScopeTests": 8,
+    "legacyPolicyTests": 5,
+    "distinctBinTests": 4,
+    "windowsExecution": false,
+    "productionDispatch": false,
+    "taskModelTurnsEnabled": false
+  }
+}

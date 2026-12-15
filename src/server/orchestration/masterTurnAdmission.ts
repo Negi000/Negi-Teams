@@ -13,6 +13,8 @@ export interface MasterTurnRequest {
 }
 export interface MasterTurnLease {
   readonly workId: string;
+  /** Only available after the exact provider turn has been durably bound. */
+  plannerArtifacts?(): Promise<{ requestRef: string; providerRef: string }>;
   dispatching(): Promise<void>;
   bind(turnId: string): Promise<void>;
   complete(observation: CodexTurnObservation): Promise<void>;
@@ -57,6 +59,7 @@ export function guardMasterAdmission(admission: MasterTurnAdmission, checkStorag
         // A failed check leaves durable admission evidence for reconciliation.
         // Never cancel/release an outcome automatically because the DB changed.
         return { workId: lease.workId,
+          ...(lease.plannerArtifacts ? { plannerArtifacts: () => checked(() => lease.plannerArtifacts!()) } : {}),
           dispatching: () => checked(() => lease.dispatching()),
           bind: id => checked(() => lease.bind(id)),
           complete: rawObservation => { const observation = structuredClone(rawObservation); return checked(() => lease.complete(observation)); },
@@ -174,6 +177,7 @@ export function scheduledMasterTurns(options: { root: string; masterId: string;
     }
     let dispatched = false;
     let turnId: string | null = null;
+    let providerRef: string | null = null;
     let settled = false;
     let heldUnknown = false;
     let serial = Promise.resolve();
@@ -186,6 +190,14 @@ export function scheduledMasterTurns(options: { root: string; masterId: string;
       try { await registered.onReleased?.(); } catch { /* durable outcome remains valid */ }
     };
     return { workId,
+      plannerArtifacts: async () => {
+        await serial;
+        return protectedOperation(async () => {
+          if (!dispatched || !turnId || !providerRef || settled || heldUnknown)
+            throw Error("Planner artifacts require an active durably bound Master turn");
+          return { requestRef, providerRef };
+        });
+      },
       dispatching: () => ordered(async () => {
         if (settled || dispatched) throw new Error("Master dispatch already recorded or settled");
         await publish("dispatch.json", { workId, threadId: request.threadId,
@@ -194,7 +206,7 @@ export function scheduledMasterTurns(options: { root: string; masterId: string;
       }),
       bind: (id) => ordered(async () => {
         if (!dispatched || settled || turnId || !id) throw new Error("Master provider binding invalid");
-        await publish("provider.json", { workId, threadId: request.threadId, turnId: id });
+        providerRef = await publish("provider.json", { workId, threadId: request.threadId, turnId: id });
         turnId = id;
       }),
       complete: (rawObservation) => {

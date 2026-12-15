@@ -82,9 +82,13 @@ class Bootstrap:
         allocations += [Path(runtime + suffix) for suffix in ("", "-journal", "-wal", "-shm")]
         allocations.append(Path(str(self.scheduler) + ".negi-runtime-registration.json"))
         normalized = [Path(os.path.normcase(str(path))) for path in allocations]
+        # Ancestors depend only on these local normalized path values. Compute
+        # them once per construction; every registration, native path and ready
+        # check still runs freshly, including all allocation pairs below.
+        parents = [frozenset(path.parents) for path in normalized]
         for n, left in enumerate(normalized):
-            for right in normalized[n + 1:]:
-                require(left != right and left not in right.parents and right not in left.parents, "bootstrap storage namespace collision")
+            for m, right in enumerate(normalized[n + 1:], n + 1):
+                require(left != right and left not in parents[m] and right not in parents[n], "bootstrap storage namespace collision")
 
     def parent_state(self):
         return {"parent": identity(normal(self.root.parent, True)),

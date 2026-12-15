@@ -5,6 +5,74 @@ import { test } from "node:test";
 import { captureTaskReview } from "../src/server/orchestration/taskReviewArtifact.ts";
 import { integrateVerifiedTasks } from "../src/server/orchestration/taskIntegration.ts";
 import { fixture, git, hash } from "./helpers/integrationFixture.ts";
+import { IntegrationReviewCapacityError } from "../src/server/orchestration/integrationReviewContent.ts";
+
+test("combined review capacity rejects 102 legal source files before claim and oversized command presentation before publication", async () => {
+  await fixture(false, async options => {
+    for (const source of options.sources) {
+      const state = await source.readState(), name = source.config.runId;
+      const paths = [...state.contract.scope!.allowedPaths];
+      for (let i = 0; i < 49; i++) {
+        const path = `docs/${name}-${i}.md`; paths.push(path);
+        await writeFile(join(source.config.checkout, path), "fixture\n");
+      }
+      state.contract.scope!.allowedPaths = paths;
+      const evidencePath = join(source.config.outputDir, "verification-r1.json"), bytes = Buffer.from('{"mechanicalChecksPassed":true}\n');
+      await writeFile(evidencePath, bytes);
+      state.verification = { outcome: "passed", evidenceRef: `${evidencePath}#sha256=${hash(bytes)}` };
+      const manifest = await captureTaskReview(source.config, source.configSha256, "Capacity fixture", state,
+        { revision: 1, deferLedger: true });
+      assert.equal(manifest.files.length, 51);
+      source.readState = async () => structuredClone(state);
+      source.readManifest = async () => structuredClone(manifest);
+      await options.scheduler.append({ key: `capacity:${name}`, at: new Date().toISOString(),
+        action: { type: "revalidate", workId: name, evidenceRef: state.verification.evidenceRef } });
+    }
+    await assert.rejects(integrateVerifiedTasks(options), IntegrationReviewCapacityError);
+    assert.equal((await options.scheduler.read()).state?.entries.at(-1)?.status, "queued");
+    assert.equal(git(options.checkout, ["status", "--porcelain"]), "");
+    await assert.rejects(readFile(join(options.outputDir, "integration-verification.json")), { code: "ENOENT" });
+  });
+  await fixture(false, async options => {
+    let published = false;
+    await assert.rejects(integrateVerifiedTasks({ ...options, onPublished: async () => { published = true; }, verify: async () => {
+      const path = join(options.outputDir, "command-verification.json"), bytes = Buffer.from(JSON.stringify({ mechanicalChecksPassed: true,
+        checks: [{ requirement: "x".repeat(99_500), passed: true }] }));
+      await writeFile(path, bytes);
+      return { outcome: "passed", evidenceRef: `${path}#sha256=${hash(bytes)}` };
+    } }), IntegrationReviewCapacityError);
+    assert.equal(published, false);
+    const entry = (await options.scheduler.read()).state?.entries.at(-1);
+    assert.equal(entry?.status, "failed"); assert.equal(entry?.evidenceRef, "local:integration-review-capacity");
+    assert.equal(await readFile(join(options.checkout, "docs/new-a.md"), "utf8"), "a new result\n");
+    assert.ok((await readFile(join(options.outputDir, "command-verification.json"))).length > 99_500);
+    for (const name of ["integration-verification.json", "integration-review-result.md", "integration-review-manifest.json"])
+      await assert.rejects(readFile(join(options.outputDir, name)), { code: "ENOENT" });
+  });
+});
+
+test("fresh pairs recheck manifest identity before apply and after verification without replaying work", async () => {
+  for (const changedRead of [2, 3]) await fixture(false, async options => {
+    const source = options.sources[0], state = await source.readState(),
+      manifest = JSON.parse(await readFile(join(source.config.outputDir, "review-manifest.json"), "utf8"));
+    let reads = 0;
+    const current = structuredClone({ state, manifest });
+    source.readCurrent = async () => {
+      reads++;
+      // A caller retaining/mutating its return object cannot rewrite the
+      // integration's already captured source pin through an alias.
+      if (reads === changedRead) current.manifest.review.limits += " changed metadata";
+      return current;
+    };
+    source.readState = source.readManifest = async () => { throw Error("Legacy readers must not duplicate a fresh pair"); };
+    await assert.rejects(integrateVerifiedTasks(options), /source revision changed/);
+    assert.equal(reads, changedRead);
+    const entry = (await options.scheduler.read()).state?.entries.find(e => e.work.id === options.id);
+    assert.equal(entry?.status, changedRead === 2 ? "failed" : "needs_reconciliation");
+    assert.equal(git(options.checkout, ["status", "--porcelain"]) === "", changedRead === 2);
+    await assert.rejects(readFile(join(options.outputDir, "integration-verification.json")), { code: "ENOENT" });
+  });
+});
 
 test("stop before applying preserves the clean target; source edits during verification never publish a verified result",async()=>{
  await fixture(false,async options=>{

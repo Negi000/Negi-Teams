@@ -55,7 +55,7 @@ export async function runScheduledReadOnlyTurn(options: ScheduledReadOnlyTurnOpt
   if (inside(cwd, actualArtifactDir)) throw new Error("read-only artifact output must be outside checkout");
   const entry = (await scheduler.read()).state?.entries.find((candidate) =>
     candidate.work.id === workId);
-  if (!entry || !["astra", "sol", "luna"].includes(entry.work.role) ||
+  if (!entry || "schema" in entry.work || !["astra", "sol", "luna"].includes(entry.work.role) ||
       entry.work.checkoutMode !== "read" ||
       entry.work.resources.some((resource) => resource.mode !== "read") ||
       (await realpath(entry.work.checkout)).toLowerCase() !== cwd.toLowerCase()) {

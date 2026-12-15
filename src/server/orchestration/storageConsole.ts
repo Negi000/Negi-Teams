@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { MasterConversationInventory } from "./masterConversationInventory.ts";
 import { RuntimeJournalInventory } from "./runtimeJournalInventory.ts";
 import { MasterConversationAuthority } from "./masterConversations.ts";
-import { FileScheduler } from "./scheduler.ts";
+import { FileScheduler, type SchedulerSnapshot } from "./scheduler.ts";
 import type { TaskStorageRegistration } from "./taskService.ts";
 import { StorageBootstrap } from "./storageBootstrap.ts";
+import type { TaskStartupHoldReason } from "./taskStartupHold.ts";
+import { MasterTurnReconciler, type MasterTurnInspectionRegistration } from "./masterTurnReconciliation.ts";
 
-export type StorageOperation = "authority-initialize" | "stage-adopt" | "runtime-adopt" | "database-recover";
+export type StorageOperation = "authority-initialize" | "stage-adopt" | "runtime-adopt" | "database-recover" | "scheduler-repair";
 export interface StorageDecision {
   operation: StorageOperation; decisionId: string; proofSha256: string; registrationSha256: string;
 }
@@ -16,8 +18,11 @@ export interface StorageConsoleState {
   maintenance: boolean; executionHeld: boolean; startupError: string | null;
   storageMode?: "legacy" | "indexed" | "invalid";
   indexedSetupAvailable?: boolean;
+  startupHoldReason?: TaskStartupHoldReason | null;
 }
-const operations: readonly StorageOperation[] = ["authority-initialize", "stage-adopt", "runtime-adopt", "database-recover"];
+const operations: readonly StorageOperation[] = ["authority-initialize", "stage-adopt", "runtime-adopt", "database-recover", "scheduler-repair"];
+type SchedulerRecoveryParticipants = Pick<NonNullable<ConstructorParameters<typeof FileScheduler>[1]>,
+  "versionedTasks" | "verifyResultRevision" | "verifyRevisionCandidateAbandon" | "verifyCorrectionRestore" | "task3Source">;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const sha = /^[0-9a-f]{64}$/;
 export function checkedStorageDecision(raw: unknown): StorageDecision {
@@ -39,13 +44,17 @@ export class LocalStorageConsole {
   private readonly stage: MasterConversationInventory;
   private readonly runtime: RuntimeJournalInventory;
   private readonly bootstrap: StorageBootstrap;
+  private readonly recoveryScheduler: FileScheduler;
   private applying = false;
+  private masterTurns: MasterTurnReconciler | null = null;
   private readonly registration: Readonly<TaskStorageRegistration & { masterId: string }>;
-  constructor(registration: TaskStorageRegistration & { masterId: string }, private readonly host: () => StorageConsoleState) {
+  constructor(registration: TaskStorageRegistration & { masterId: string }, private readonly host: () => StorageConsoleState,
+    schedulerParticipants: SchedulerRecoveryParticipants = {}) {
     this.registration = Object.freeze({ ...registration });
     this.stage = new MasterConversationInventory({ root: registration.root, masterId: registration.masterId,
       recoveryContext: { turnRoot: registration.turnRoot, schedulerPath: registration.schedulerPath } });
     this.runtime = new RuntimeJournalInventory(registration);
+    this.recoveryScheduler = new FileScheduler(registration.schedulerPath, { ...schedulerParticipants, journal: this.runtime.schedulerJournal() });
     this.bootstrap = new StorageBootstrap(this.registration);
     this.registrationSha256 = createHash("sha256").update(JSON.stringify(this.registration)).digest("hex");
   }
@@ -56,21 +65,64 @@ export class LocalStorageConsole {
       scheduler: new FileScheduler(this.registration.schedulerPath) }).assertStorageCompatible();
   }
   supportsMaster(id: string): boolean { return id === this.registration.masterId; }
+  /** Trusted host composition only. No HTTP/model caller selects these sources. */
+  registerMasterTurnInspection(source: Omit<MasterTurnInspectionRegistration, "masterId" | "turnRoot" | "scheduler" | "withStorage">) {
+    if (this.masterTurns) throw Error("Master inspection already registered");
+    this.masterTurns = new MasterTurnReconciler({ ...source, masterId: this.registration.masterId,
+      turnRoot: this.registration.turnRoot, scheduler: this.recoveryScheduler, withStorage: run => this.runtime.withStorage(run) });
+  }
+  async inspectMasterTurn(workId: string) {
+    const state = this.host();
+    if (!this.masterTurns || !state.maintenance || !state.executionHeld || this.applying)
+      throw Error("Master inspection requires registered maintenance");
+    const result = await this.masterTurns.inspect(workId);
+    const after = this.host();
+    if (!after.maintenance || !after.executionHeld || this.applying) throw Error("Master inspection maintenance changed");
+    return result;
+  }
+  async pendingMasterTurns() {
+    const state = this.host();
+    if (!this.masterTurns || !state.maintenance || !state.executionHeld || this.applying)
+      throw Error("Master inspection requires registered maintenance");
+    const turns = await this.masterTurns.pending(), after = this.host();
+    if (!after.maintenance || !after.executionHeld || this.applying) throw Error("Master inspection maintenance changed");
+    return { turns, schedulerSettled: false, executionStarted: false, automaticResend: false };
+  }
   async conversationStatus(requestId: string) {
-    const authority = new MasterConversationAuthority({ ...this.registration, scheduler: new FileScheduler(this.registration.schedulerPath),
+    const authority = new MasterConversationAuthority({ ...this.registration, scheduler: this.recoveryScheduler,
       stageStorage: "indexed", runtimeStorage: "indexed" });
     const result = await authority.status(requestId);
     return { result, ownerPending: !result && await authority.pendingResidentRequest(requestId) };
   }
+  /** Read the existing indexed authority while the execution service is closed.
+   * Missing/unadopted storage never means that no resident exists. */
+  async residentForModelSettings(cwd: string) {
+    const admitted = () => {
+      const state = this.host();
+      return state.maintenance && state.executionHeld && state.storageMode === "indexed" &&
+        state.indexedSetupAvailable === true && !this.applying;
+    };
+    if (!admitted()) throw Error("Model settings require indexed setup maintenance");
+    await this.requireExistingAuthority();
+    const bootstrap = await this.bootstrap.status();
+    if (!["ready", "existing"].includes(bootstrap.state)) throw Error("Storage preparation requires reconciliation");
+    const resident = await new MasterConversationAuthority({ ...this.registration, scheduler: this.recoveryScheduler,
+      stageStorage: "indexed", runtimeStorage: "indexed" }).resident(cwd);
+    if (!admitted()) throw Error("Model settings maintenance changed");
+    return resident;
+  }
   /** Validate the exact registered Master before any Task state is opened.
    * Pending/unknown work stays held; startup never adopts, repairs or resends. */
-  async assertIndexedExecutionAllowed(cwd: string) {
+  async assertIndexedExecutionAllowed(cwd: string, startup?: {
+    scheduler: FileScheduler; inspect: (state: SchedulerSnapshot | null) => void;
+  }) {
+    if (startup && startup.scheduler.path !== this.registration.schedulerPath) throw Error("Startup scheduler registration changed");
     await this.requireExistingAuthority();
     const bootstrap = await this.bootstrap.status();
     if (!["ready", "existing"].includes(bootstrap.state)) throw Error("Storage preparation requires reconciliation");
     await new MasterConversationAuthority({ ...this.registration,
-      scheduler: new FileScheduler(this.registration.schedulerPath),
-      stageStorage: "indexed", runtimeStorage: "indexed" }).assertStartupSafe(cwd);
+      scheduler: startup?.scheduler ?? this.recoveryScheduler,
+      stageStorage: "indexed", runtimeStorage: "indexed" }).assertStartupSafe(cwd, startup?.inspect);
   }
   private async requireExistingAuthority() {
     const root = await lstat(this.registration.root), key = await lstat(join(this.registration.root, "signing-key.json"));
@@ -101,6 +153,11 @@ export class LocalStorageConsole {
         registrationSha256: this.registrationSha256 }, summary: result };
     }
     await this.requireExistingAuthority();
+    if (operation === "scheduler-repair") {
+      const result = await this.recoveryScheduler.inspectJournalPrefix();
+      return { decision: { operation, decisionId: randomUUID(), proofSha256: result.previewSha256,
+        registrationSha256: this.registrationSha256 }, summary: result };
+    }
     const result = operation === "stage-adopt" ? await this.stage.previewLegacyMigration() :
       operation === "runtime-adopt" ? await this.runtime.previewBaseline() : await this.stage.previewDatabaseRecovery();
     return { decision: { operation, decisionId: randomUUID(), proofSha256: result.proofSha256,
@@ -120,6 +177,13 @@ export class LocalStorageConsole {
         return { decision, result, executionStarted: false, activation: "held" as const };
       }
       await this.requireExistingAuthority();
+      if (decision.operation === "scheduler-repair") {
+        // The native helper compares a fresh source to this opaque preview before
+        // semantic acknowledgement or any scheduler CREATE_NEW/append.
+        await this.recoveryScheduler.repairJournalPrefix(decision.proofSha256);
+        return { decision, result: { status: "saved" as const, modelTurnStarted: false as const, checksRerun: false as const },
+          executionStarted: false, activation: "held" as const };
+      }
       const result = decision.operation === "stage-adopt" ? await this.stage.migrateLegacy(proof) :
         decision.operation === "runtime-adopt" ? await this.runtime.adoptBaseline(proof) : await this.stage.recoverDatabase(proof);
       return { decision, result, executionStarted: false, activation: "held" as const };

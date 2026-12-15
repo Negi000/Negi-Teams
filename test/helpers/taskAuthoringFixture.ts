@@ -47,13 +47,16 @@ async function setup(verification?: (root: string) => VaultRunConfig["verificati
     return {config,contract,approvedPlan:await loadApprovedTaskPlan(config,contract)};};
   const runtime={prepare,submit:submitVaultRun,execute:async(prepared:PreparedVaultRun,scheduler:Parameters<typeof submitVaultRun>[1],_signal?:AbortSignal,hooks?:import("../../src/server/orchestration/vaultTaskExecution.ts").TaskExecutionHooks)=>{
     const {config}=prepared;
-    const client=(role:"astra"|"sol"):SingleTaskClient=>({async initialize(){},async discoverModels(){return[{model:config[role].model,efforts:["medium"],inputModalities:["text"]}]},
+    const configuredRole=(role:"astra"|"sol")=>{const selected=config[role];
+      assert.ok(selected&&typeof selected.model==="string"&&typeof selected.effort==="string","Synthetic fixture requires an explicit selected model and effort");
+      return {model:selected.model,effort:selected.effort};};
+    const client=(role:"astra"|"sol"):SingleTaskClient=>({async initialize(){},async discoverModels(){return[{model:configuredRole(role).model,efforts:["medium"],inputModalities:["text"]}]},
       async startThread(options){if(role==="astra")astraCalls++;else solCalls++;await fixtureHooks?.thread?.(prepared);return{threadId:`thread-${role}`,requestedModel:options.model,resolvedModel:options.model,modelProvider:"fixture",rerouted:false}},
       async startTurn(prompt){prompts.push(prompt);if(fixtureHooks?.write)await fixtureHooks.write(prepared,prompt);else{assert.match(prompt,/承認された文書を1件作る/);await writeFile(join(config.checkout,prepared.contract.scope.allowedPaths[0]),"approved fixture result\n")}return`turn-${role}`},
       async waitForTurn(turnId){return{turnId,status:"completed",finalText:"Fixture result",contextInputTokens:null,contextWindow:null,lastUsage:null}}});
     return runScheduledVaultTask({scheduler,admit:hooks?.admit,taskMode:config.taskMode,dispatchKey:`${config.runId}:dispatch`,run:{runId:config.runId,cwd:config.checkout,
       vaultDirectory:config.vault,snapshotPath:config.snapshot,artifactDir:join(config.outputDir,"artifacts"),ledger:new FileTaskLedger(join(config.outputDir,"run.jsonl")),
-      astra:{...config.astra,client:client("astra")},sol:{...config.sol,client:client("sol")},approvedPlan:prepared.approvedPlan,
+      astra:{...config.astra,...configuredRole("astra"),client:client("astra")},sol:{...config.sol,...configuredRole("sol"),client:client("sol")},approvedPlan:prepared.approvedPlan,
       turnTimeoutMs:5000,verify:()=>verifyVaultRun(prepared)},execute:runSingleTaskFromVault});
   }};
   const tasks=await LocalTaskService.open(catalog,runtime),authoring=await LocalTaskAuthoringService.open(authoringConfig,tasks);

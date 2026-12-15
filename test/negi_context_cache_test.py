@@ -70,6 +70,19 @@ class ContextCacheTest(unittest.TestCase):
         self.assertEqual(self.pack()[0], baseline)
         self.assertEqual(len(self.entries("l2")), 6)
 
+    def test_optional_task_selection_modes_do_not_share_l2_content(self):
+        self.add("80_Tasks/optional.md", note_text("TASK-CACHE", kind="Task", title="cache"))
+        ordinary, _ = self.pack()
+        filtered, stats = self.pack(exclude_optional_tasks=True)
+        self.assertEqual(stats["counts"]["l2_miss"], 1)
+        self.assertIn("TASK-CACHE", ordinary)
+        self.assertNotIn("TASK-CACHE", filtered)
+        for options, expected in (({}, ordinary), ({"exclude_optional_tasks": True}, filtered)):
+            restored, stats = self.pack(**options)
+            self.assertEqual(restored, expected)
+            self.assertEqual(stats["counts"]["l2_hit"], 1)
+        self.assertEqual(len(self.entries("l2")), 2)
+
     def test_change_rename_deprecate_delete_and_add_required(self):
         optional = self.add("30_Patterns/optional.md", note_text("PATTERN-CACHE", kind="Pattern",
             title="cache", summary="old optional summary"))

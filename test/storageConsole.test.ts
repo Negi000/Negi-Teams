@@ -13,7 +13,7 @@ import { storagePageHtml } from "../src/server/orchestration/storagePage.ts";
 import { LocalTaskService } from "../src/server/orchestration/taskService.ts";
 import { MasterConversationInventory } from "../src/server/orchestration/masterConversationInventory.ts";
 import { RuntimeJournalInventory } from "../src/server/orchestration/runtimeJournalInventory.ts";
-import { FileScheduler } from "../src/server/orchestration/scheduler.ts";
+import { FileScheduler, versionedTaskSchedulerEvent, type VersionedScheduledWork } from "../src/server/orchestration/scheduler.ts";
 import { withMasterStorageGuard } from "../src/server/orchestration/masterStorageGuard.ts";
 import { setup } from "./helpers/taskAuthoringFixture.ts";
 
@@ -34,7 +34,8 @@ test("storage HTTP requires the authenticated cookie even on loopback, keeps log
   let calls = 0;
   const fake = { status: async () => { calls++;return host(); }, preview: async () => { throw Error(); }, apply: async () => { throw Error(); } } as unknown as LocalStorageConsole;
   await http(fake, async (base, send) => {
-    const unauth = await fetch(base + "/storage", { redirect: "manual" });assert.equal(unauth.status, 302);assert.equal(unauth.headers.get("location"), "/login?returnTo=/storage");
+    const unauth = await fetch(base + "/storage", { redirect: "manual" });assert.equal(unauth.status, 302);
+    const destination = new URL(unauth.headers.get("location")!, base);assert.equal(destination.pathname, "/login");assert.equal(destination.searchParams.get("returnTo"), "/storage");
     assert.equal((await fetch(base + "/api/storage", { headers: { authorization: "Bearer fixture-token" } })).status, 401);
     assert.equal((await send("/api/storage/apply", { decision: decision(), confirmed: true }, { cookie: "ebi_auth=%GG" })).status, 401);
     assert.equal(calls, 0);
@@ -61,6 +62,8 @@ test("storage HTTP accepts exact fixed decisions only in confirmed maintenance a
       { decision: target, confirmed: true, storage: "indexed" }]) assert.equal((await send("/api/storage/apply", input)).status, 409);
     assert.equal((await send("/api/storage/preview", { operation: "stage-adopt" }, { "content-type": "text/plain" })).status, 409);
     assert.equal((await send("/api/storage/apply", { decision: target, confirmed: true, extra: "x".repeat(5000) })).status, 409);
+    assert.equal((await send("/api/storage/preview?operation=scheduler-repair", { operation: "scheduler-repair" })).status, 409);
+    assert.equal((await send("/api/storage/apply?confirmed=true", { decision: target, confirmed: true })).status, 409);
     assert.equal(values.length, 0);assert.equal(previews, 0);
     assert.equal((await send("/api/storage/preview", { operation: "stage-adopt" })).status, 200);
     assert.equal((await send("/api/storage/apply", { decision: target, confirmed: true })).status, 200);assert.deepEqual(values, [target]);
@@ -121,12 +124,97 @@ async function nativeFixture(run: (registration: { root: string; turnRoot: strin
 test("missing-root status, preview and refused decision never bootstrap authority, guard or databases", windows, async () => nativeFixture(async (registration, dir) => {
   const service = new LocalStorageConsole(registration, () => host()), before = await readdir(dir);
   const state = await service.status();assert.equal(state.stage.state, "held");assert.equal(state.runtime.state, "held");
-  for (const operation of ["stage-adopt", "runtime-adopt", "database-recover"] as const) {
+  await assert.rejects(new LocalStorageConsole(registration, () => ({ ...host(), storageMode: "indexed", indexedSetupAvailable: true }))
+    .residentForModelSettings(dir));
+  assert.deepEqual(await readdir(dir), before);
+  for (const operation of ["stage-adopt", "runtime-adopt", "database-recover", "scheduler-repair"] as const) {
     await assert.rejects(service.preview(operation));
     await assert.rejects(service.apply({ ...decision(), operation, registrationSha256: service.registrationSha256 }));
     assert.deepEqual(await readdir(dir), before);
   }
 }, true));
+
+test("authenticated scheduler recovery inspects a pending signed prefix without activation, requires unchanged confirmation and maintenance, and keeps saved ACK recovery read-only", windows, async () => nativeFixture(async registration => {
+  let maintenance = false, executionHeld = true;
+  const service = new LocalStorageConsole(registration, () => ({ ...host(maintenance), executionHeld }));
+  const inventory = new RuntimeJournalInventory(registration), baseline = await inventory.previewBaseline();
+  await inventory.adoptBaseline({ decisionId: randomUUID(), expectedProofSha256: baseline.proofSha256 });
+  const scheduler = new FileScheduler(registration.schedulerPath, { journal: inventory.schedulerJournal() });
+  await scheduler.ensureSubscriptionConfiguration();
+  const original = await readFile(registration.schedulerPath), event = { key: "console-repair-capacity", at: "2026-10-10T00:00:00.000Z",
+    action: { type: "set_capacity" as const, capacity: { maxConcurrent: 2, planners: 1, workers: 1 }, sourceRef: "private-native-fixture" } };
+  const appended = Buffer.from(JSON.stringify(event) + "\n");
+  await inventory.schedulerJournal().appendIntent({ path: registration.schedulerPath, previousBytes: original.toString(), bytes: appended.toString(), event });
+  const head = (await inventory.audit()).head, database = await readFile(inventory.databasePath), key = await readFile(join(registration.root, "signing-key.json"));
+  await assert.rejects(scheduler.read(), /pending|differs/);
+  let decision: StorageDecision | undefined;
+  await http(service, async (_base, send) => {
+    const response = await send("/api/storage/preview", { operation: "scheduler-repair" }); assert.equal(response.status, 200);
+    const preview = await response.json(); decision = preview.decision;
+    assert.equal(preview.summary.status, "repairable"); assert.equal(preview.summary.missingBytes, appended.length);
+    assert.doesNotMatch(JSON.stringify(preview), /schedulerPath|turnRoot|authorityIdentity|fileIdentity|sourceRef|private-native-fixture/);
+    assert.equal((await send("/api/storage/apply", { decision, confirmed: true })).status, 409);
+  }, false);
+  assert.deepEqual(await readFile(registration.schedulerPath), original); assert.deepEqual(await readFile(inventory.databasePath), database);
+  maintenance = true; executionHeld = false; await assert.rejects(service.apply(decision!)); executionHeld = true;
+  await assert.rejects(service.apply({ ...decision!, registrationSha256: "0".repeat(64) }));
+  await writeFile(registration.schedulerPath, Buffer.concat([original, appended.subarray(0, 1)]));
+  await assert.rejects(service.apply(decision!), /observation changed/);
+  assert.deepEqual(await readFile(registration.schedulerPath), Buffer.concat([original, appended.subarray(0, 1)]));
+  const fresh = await service.preview("scheduler-repair");
+  await http(service, async (_base, send) => {
+    assert.equal((await send("/api/storage/apply", { decision: fresh.decision, confirmed: true }, { cookie: "" })).status, 401);
+    assert.equal((await send("/api/storage/apply", { decision: fresh.decision, confirmed: true }, { origin: "https://outside.example" })).status, 403);
+    const response = await send("/api/storage/apply", { decision: fresh.decision, confirmed: true }); assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { decision: fresh.decision,
+      result: { status: "saved", modelTurnStarted: false, checksRerun: false }, executionStarted: false, activation: "held" });
+    assert.equal((await send("/api/storage/apply", { decision: fresh.decision, confirmed: true })).status, 409);
+  });
+  const saved = await service.preview("scheduler-repair"); assert.equal(saved.summary.status, "saved");
+  assert.notEqual(saved.decision.decisionId, fresh.decision.decisionId); assert.notEqual(saved.decision.proofSha256, fresh.decision.proofSha256);
+  const reopened = new LocalStorageConsole(registration, () => host()); assert.equal((await reopened.preview("scheduler-repair")).summary.status, "saved");
+  assert.deepEqual(await readFile(registration.schedulerPath), Buffer.concat([original, appended]));
+  assert.deepEqual((await inventory.audit()).head, head); assert.deepEqual(await readFile(inventory.databasePath), database);
+  assert.deepEqual(await readFile(join(registration.root, "signing-key.json")), key); assert.equal((await scheduler.read()).state!.maxConcurrent, 2);
+}));
+
+test("initial model settings read only adopted indexed storage and reject orphan history or a changed maintenance gate", windows, async () => nativeFixture(async (registration, dir) => {
+  const checkout = join(dir, "checkout");await mkdir(checkout);
+  let maintenance = true;
+  const state = () => ({ ...host(maintenance), storageMode: "indexed" as const, indexedSetupAvailable: true });
+  const service = new LocalStorageConsole(registration, state);
+  await assert.rejects(service.residentForModelSettings(checkout));
+  await service.apply((await service.preview("stage-adopt")).decision);
+  await assert.rejects(service.residentForModelSettings(checkout));
+  await service.apply((await service.preview("runtime-adopt")).decision);
+  const files = [join(registration.root, "signing-key.json"), registration.root + ".inventory.sqlite3", new RuntimeJournalInventory(registration).databasePath];
+  const before = await Promise.all(files.map(path => readFile(path)));
+  assert.deepEqual(await service.residentForModelSettings(checkout), { current: null, turns: [] });
+  assert.deepEqual(await Promise.all(files.map(path => readFile(path))), before);
+  maintenance = false;await assert.rejects(service.residentForModelSettings(checkout));maintenance = true;
+  const orphan = join(registration.turnRoot, "orphan");await mkdir(orphan);
+  await writeFile(join(orphan, "request.json"), JSON.stringify({ masterId: registration.masterId, threadId: "unknown" }));
+  await assert.rejects(service.residentForModelSettings(checkout));
+}));
+
+test("scheduler recovery console holds V2 bytes by default and accepts only a trusted V2 participant registration", windows, async () => nativeFixture(async (registration, dir) => {
+  const inventory = new RuntimeJournalInventory(registration), baseline = await inventory.previewBaseline();
+  await inventory.adoptBaseline({ decisionId: randomUUID(), expectedProofSha256: baseline.proofSha256 });
+  const scheduler = new FileScheduler(registration.schedulerPath, { versionedTasks: true, journal: inventory.schedulerJournal() });
+  await scheduler.ensureSubscriptionConfiguration();
+  const original = await readFile(registration.schedulerPath), work: VersionedScheduledWork = {
+    schema: "negi-scheduled-task/2", id: "console-v2", parentId: null, dependencies: [], checkout: dir, resources: [], reserveUsd: 0,
+    logicalRole: "implementer", slotClass: "worker", permissionPolicy: { id: "fixture", sha256: "a".repeat(64), checkoutMode: "write" },
+    configSha256: "b".repeat(64), bindingHash: "c".repeat(64), accountRef: "account-" + "d".repeat(64) };
+  const event = versionedTaskSchedulerEvent(work, "v2-console-submit", "2026-10-10T00:00:00.000Z", { type: "submit", work }), bytes = Buffer.from(JSON.stringify(event) + "\n");
+  await inventory.schedulerJournal().appendIntent({ path: registration.schedulerPath, previousBytes: original.toString(), bytes: bytes.toString(), event });
+  await assert.rejects(new LocalStorageConsole(registration, () => host()).preview("scheduler-repair"), /V2 scheduler writer requires versionedTasks:true/);
+  assert.deepEqual(await readFile(registration.schedulerPath), original);
+  const participating = new LocalStorageConsole(registration, () => host(), { versionedTasks: true });
+  const preview = await participating.preview("scheduler-repair"); assert.equal(preview.summary.status, "repairable");
+  await participating.apply(preview.decision); assert.deepEqual(await readFile(registration.schedulerPath), Buffer.concat([original, bytes]));
+  assert.equal((await scheduler.read()).state!.entries[0].status, "queued");
+}));
 
 test("authenticated maintenance adopts actual stage/runtime stores, rechecks the same decision after progress and keeps default execution held", windows, async () => nativeFixture(async registration => {
   let maintenance = true;

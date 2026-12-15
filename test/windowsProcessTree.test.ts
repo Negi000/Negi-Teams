@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WindowsProcessTree } from "../src/server/master/windowsProcessTree.ts";
+import { captureWindowsProcessIdentity, captureWindowsProcessRecoveryIdentity, inspectWindowsProcessIdentity, isWindowsProcessProbeIdentity, processTreeExitEvidencePath, readProcessTreeExitEvidence, WindowsProcessTree, type WindowsProcessProbeIdentity } from "../src/server/master/windowsProcessTree.ts";
 import { AppServerProcess } from "../src/server/master/appServerProcess.ts";
 
 const exec=promisify(execFile),windows=process.platform==="win32",dead=(pid:number)=>{try{process.kill(pid,0);return false}catch(e){return (e as NodeJS.ErrnoException).code==="ESRCH"}};
@@ -15,14 +16,42 @@ async function eventually(check:()=>boolean){const until=Date.now()+6000;while(!
 async function fixture(operation:(root:string)=>Promise<void>){const root=await mkdtemp(join(tmpdir(),"negi-job-test-"));try{await operation(root)}finally{await rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:100})}}
 const descendant=String.raw`const {spawn}=require('node:child_process');const {writeFileSync}=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});child.unref();writeFileSync(process.argv[1],String(child.pid));setInterval(()=>{},1000);`;
 
+test("process probe versions retain exact legacy and compact paths",()=>{
+  const sha256="a".repeat(64),legacy={schema:"negi-windows-process-probe/1",relativePath:"job-supervisor-ABC123/Supervisor.exe",sha256};
+  const compact={schema:"negi-windows-process-probe/2",relativePath:"job-ABC123/Supervisor.exe",sha256};
+  assert.equal(isWindowsProcessProbeIdentity(legacy),true);assert.equal(isWindowsProcessProbeIdentity(compact),true);
+  for(const probe of [{...legacy,relativePath:compact.relativePath},{...compact,relativePath:legacy.relativePath},
+    {...compact,schema:"negi-windows-process-probe/3"},{...compact,relativePath:"../job-ABC123/Supervisor.exe"},
+    {...compact,relativePath:"job-ABC123/other.exe"},{...compact,sha256:"invalid"}])assert.equal(isWindowsProcessProbeIdentity(probe),false);
+});
+
+test("deep correction paths compile a contained helper and retain pinned recovery evidence",{skip:!windows},async()=>fixture(async root=>{
+  // Cover both the actual correction root207 and the deeper verification root,
+  // including the compiler's formerly oversized generated Win32 resource.
+  const trusted=join(root,"x".repeat(220-root.length-1));assert.equal(trusted.length,220);
+  const recovered=await captureWindowsProcessRecoveryIdentity(trusted);
+  assert.equal(recovered.processProbe.schema,"negi-windows-process-probe/2");
+  assert.equal(await inspectWindowsProcessIdentity(trusted,recovered.processIdentity,recovered.processProbe),"live");
+  const tree=await WindowsProcessTree.launch({executable:process.execPath,args:["-e","setInterval(()=>{},1000)"],cwd:root,env:process.env,trustedRoot:trusted});
+  try{
+    const receipt=await tree.stop(),proof=await readProcessTreeExitEvidence(trusted,tree.identity);
+    assert.equal(receipt.activeProcesses,0);assert.ok(proof);assert.deepEqual(proof.receipt,receipt);
+    const path=join(trusted,...recovered.processProbe.relativePath.split("/")),bytes=await readFile(path);
+    await writeFile(path,Buffer.concat([bytes,Buffer.from("tampered")]));
+    assert.equal(await inspectWindowsProcessIdentity(trusted,recovered.processIdentity,recovered.processProbe),"unknown");
+  }finally{await tree.stop()}
+}));
+
 test("Windows Job Object stops root and detached descendants, retaining an unrelated process",{skip:!windows},async()=>fixture(async root=>{
   const foreign=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore",windowsHide:true});
   const childPath=join(root,"child.txt");
   let tree:WindowsProcessTree|null=null;
   try{tree=await WindowsProcessTree.launch({executable:process.execPath,args:["-e",descendant,childPath],cwd:root,env:process.env,trustedRoot:join(root,"trusted")});let childPid=0;const until=Date.now()+5000;
     while(!childPid){try{childPid=Number(await readFile(childPath,"utf8"))}catch{}if(Date.now()>until)throw Error("Descendant not launched");await pause(20)}
-    assert.equal(dead(childPid),false);const receipt=await tree.stop();
-    assert.equal(receipt.activeProcesses,0);assert.equal(receipt.rootPid,tree.identity.rootPid);
+    assert.equal(dead(childPid),false);
+    await assert.rejects(rename(join(root,"trusted"),join(root,"trusted-moved")),"native supervisor must pin the original root against rename");
+    const receipt=await tree.stop();
+    assert.equal(receipt.activeProcesses,0);assert.equal(receipt.rootPid,tree.identity.rootPid);const proof=await readProcessTreeExitEvidence(join(root,"trusted"),tree.identity);assert.ok(proof);assert.deepEqual(proof.receipt,receipt);assert.match(proof.sha256,/^[0-9a-f]{64}$/);assert.match(proof.sourceSha256,/^[0-9a-f]{64}$/);
     await eventually(()=>dead(childPid)&&dead(tree!.identity.rootPid));assert.equal(dead(foreign.pid!),false);
   }finally{try{await tree?.stop()}finally{foreign.kill();await new Promise(r=>foreign.once("close",r))}}
 }));
@@ -30,15 +59,51 @@ test("Windows Job Object stops root and detached descendants, retaining an unrel
 test("normal root exit cleans surviving descendants before emitting the empty-job receipt",{skip:!windows},async()=>fixture(async root=>{
   const childPath=join(root,"child.txt"),code=descendant.replace("setInterval(()=>{},1000);","process.exit(7);");
   const tree=await WindowsProcessTree.launch({executable:process.execPath,args:["-e",code,childPath],cwd:root,env:process.env,trustedRoot:join(root,"trusted")});
-  const result=await tree.exited;assert.equal(result.receipt?.rootCode,7);assert.equal(result.receipt?.activeProcesses,0);
+  const result=await tree.exited;assert.equal(result.receipt?.rootCode,7);assert.equal(result.receipt?.activeProcesses,0);const proof=await readProcessTreeExitEvidence(join(root,"trusted"),tree.identity);assert.ok(proof);assert.deepEqual(proof.receipt,result.receipt);
   const childPid=requireNumber(await readFile(childPath,"utf8"));await eventually(()=>dead(childPid));
 }));
+
+test("durable evidence rejects tampering, partial publication and hardlinks",{skip:!windows},async()=>fixture(async root=>{
+  const trusted=join(root,"trusted"),tree=await WindowsProcessTree.launch({executable:process.execPath,args:["-e","process.exit(3)"],cwd:root,env:process.env,trustedRoot:trusted});
+  const result=await tree.exited;assert.ok(result.receipt);const path=processTreeExitEvidencePath(trusted,tree.identity),original=await readFile(path),first=await readProcessTreeExitEvidence(trusted,tree.identity),envelope=JSON.parse(original.toString("utf8")) as {receipt:string;signature:string};assert.ok(first);
+  const tamperedSignature={...envelope,signature:(envelope.signature[0]==="A"?"B":"A")+envelope.signature.slice(1)};await writeFile(path,JSON.stringify(tamperedSignature));assert.equal(await readProcessTreeExitEvidence(trusted,tree.identity),null);await writeFile(path,original);const restored=await readProcessTreeExitEvidence(trusted,tree.identity);assert.ok(restored);assert.notEqual(restored.sourceSha256,first.sourceSha256);
+  await writeFile(`${path}.pending`,"partial");assert.equal(await readProcessTreeExitEvidence(trusted,tree.identity),null);await rm(`${path}.pending`,{force:true});
+  const hardlink=join(trusted,"evidence-alias.json");try{await link(path,hardlink);assert.equal(await readProcessTreeExitEvidence(trusted,tree.identity),null)}finally{await rm(hardlink,{force:true})}
+  const backup=`${path}.backup`;await rename(path,backup);try{try{await symlink(backup,path,"file");assert.equal(await readProcessTreeExitEvidence(trusted,tree.identity),null)}catch(e){const code=(e as NodeJS.ErrnoException).code;assert.ok(code==="EPERM"||code==="EACCES"||code==="ENOTSUP")}}finally{await rm(path,{force:true});await rename(backup,path)}
+}));
+
+test("native process identity uses a start token and detects a changed token as reused",{skip:!windows},async()=>fixture(async root=>{
+  const trusted=join(root,"trusted"),identity=await captureWindowsProcessIdentity(trusted);assert.equal(identity.platform,"windows");assert.match(identity.startToken,/^[1-9][0-9]{0,19}$/);assert.equal(await inspectWindowsProcessIdentity(trusted,identity),"live");assert.equal(await inspectWindowsProcessIdentity(trusted,{...identity,startToken:"1"}),"reused");assert.equal(await inspectWindowsProcessIdentity(trusted,{platform:"windows",pid:4294967294,startToken:"1"}),"dead");
+}));
+
+test("process probe denies file writes and file/parent rename through native query completion",{skip:!windows},async()=>fixture(async root=>{
+  const trusted=join(root,"trusted"),identity=await captureWindowsProcessIdentity(trusted);
+  const directory=join(trusted,"job-supervisor-locktest"),source=join(directory,"Probe.cs"),executable=join(directory,"Supervisor.exe"),marker=join(root,"probe-ready.txt");
+  await mkdir(directory);
+  await writeFile(source,`using System;using System.IO;using System.Threading;class Probe { static void Main() {
+File.WriteAllText(${JSON.stringify(marker)},"ready");Thread.Sleep(1500);
+Console.WriteLine("{\\\"state\\\":\\\"ok\\\",\\\"pid\\\":${identity.pid},\\\"startToken\\\":\\\"${identity.startToken}\\\"}");} }`);
+  await exec(join(process.env.WINDIR??"C:/Windows","Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
+    ["/nologo","/target:exe","/platform:x64","/out:"+executable,source],{windowsHide:true});
+  const probe:WindowsProcessProbeIdentity={schema:"negi-windows-process-probe/1",relativePath:"job-supervisor-locktest/Supervisor.exe",
+    sha256:createHash("sha256").update(await readFile(executable)).digest("hex")};
+  const checking=inspectWindowsProcessIdentity(trusted,identity,probe);
+  try{
+    const until=Date.now()+10_000;while(true){try{await readFile(marker);break}catch{if(Date.now()>until)throw Error("Pinned probe did not start");await pause(20)}}
+    await assert.rejects(writeFile(executable,"replacement"),"the hashed executable must reject writers");
+    await assert.rejects(rename(executable,join(directory,"moved.exe")),"the hashed executable must reject rename");
+    await assert.rejects(rename(directory,join(trusted,"job-supervisor-moved")),"the executable's parent must reject rename");
+    await assert.rejects(rename(trusted,join(root,"trusted-moved")),"the executable's root must reject rename");
+    assert.equal(await checking,"live");
+  }finally{await checking}
+}));
+
 function requireNumber(value:string){assert.match(value,/^\d+$/);return Number(value)}
 
 test("supervisor kill cannot leave contained descendants and supplies no false termination receipt",{skip:!windows},async()=>fixture(async root=>{
   const childPath=join(root,"child.txt");const tree=await WindowsProcessTree.launch({executable:process.execPath,args:["-e",descendant,childPath],cwd:root,env:process.env,trustedRoot:join(root,"trusted")});
   let pid=0;const until=Date.now()+5000;while(!pid){try{pid=Number(await readFile(childPath,"utf8"))}catch{}if(Date.now()>until)throw Error("Child not ready");await pause(20)}
-  tree.child.kill();const result=await tree.exited;assert.equal(result.receipt,null);await eventually(()=>dead(pid)&&dead(tree.identity.rootPid));
+  tree.child.kill();const result=await tree.exited;assert.equal(result.receipt,null);assert.equal(await readProcessTreeExitEvidence(join(root,"trusted"),tree.identity),null);await eventually(()=>dead(pid)&&dead(tree.identity.rootPid));
 }));
 
 test("contained App Server preserves JSON RPC pipes and sanitized child environment",{skip:!windows},async()=>fixture(async root=>{
@@ -62,7 +127,7 @@ test("parent death closes the control channel and stops supervisor, root and det
   const closed=new Promise<void>(resolve=>parent.once("close",()=>resolve()));
   try{let identity:{rootPid:number;supervisorPid:number}|null=null,childPid=0;const until=Date.now()+10_000;
     while(!identity||!childPid){try{identity=JSON.parse(await readFile(identityPath,"utf8"));childPid=Number(await readFile(childPath,"utf8"))}catch{}if(Date.now()>until)throw Error("Disposable parent failed to launch tree");await pause(20)}
-    parent.kill();await closed;await eventually(()=>dead(identity!.rootPid)&&dead(identity!.supervisorPid)&&dead(childPid));
+    parent.kill();await closed;await eventually(()=>dead(identity!.rootPid)&&dead(identity!.supervisorPid)&&dead(childPid));const proof=await readProcessTreeExitEvidence(join(root,"trusted"),identity);assert.ok(proof);assert.equal(proof.receipt.activeProcesses,0);
   }finally{parent.kill();await closed}
 }));
 

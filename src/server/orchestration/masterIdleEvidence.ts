@@ -4,7 +4,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readMasterTurnArtifact as artifact, verifyMasterTurnDirectory as directory } from "./masterTurnRecords.ts";
-import type { FileScheduler } from "./scheduler.ts";
+import type { FileScheduler, SchedulerSnapshot } from "./scheduler.ts";
 
 const workId = /^master-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const hash = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
@@ -21,12 +21,20 @@ async function schedulerIdentity(path: string) {
 }
 
 /** A server-owned Master ID must have no unresolved claims, including pre-submit orphans. */
-export async function assertMasterIdleEvidence(root: string, masterId: string, scheduler: FileScheduler): Promise<void> {
+export async function assertMasterIdleEvidence(root: string, masterId: string, scheduler: FileScheduler,
+  inspect?: (state: SchedulerSnapshot | null) => void): Promise<void> {
   const schedulerBefore = await schedulerIdentity(scheduler.path);
-  const before = await scheduler.read();
+  await scheduler.inspectStableState(async state => {
+    await verifyMasterTurns(root, masterId, state);
+    inspect?.(state);
+  });
+  check(isDeepStrictEqual(schedulerBefore, await schedulerIdentity(scheduler.path)), "scheduler changed");
+}
+
+async function verifyMasterTurns(root: string, masterId: string, state: SchedulerSnapshot | null): Promise<void> {
   // Legacy resident Masters were always Astra/read. Valid Sol Tasks can have the
   // same ID shape; their registration must not invent a missing Master journal.
-  const entries = before.state?.entries.filter(e => e.work.masterOwner !== undefined ||
+  const entries = state?.entries.filter(e => e.work.masterOwner !== undefined ||
     (workId.test(e.work.id) && e.work.role === "astra" && e.work.checkoutMode === "read")) ?? [];
   let rootIdentity: string | null = null;
   try { rootIdentity = await directory(root); }
@@ -99,5 +107,4 @@ export async function assertMasterIdleEvidence(root: string, masterId: string, s
     try { await lstat(root); throw Error("Master idle evidence: turn root appeared"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
-  check(isDeepStrictEqual(before, await scheduler.read()) && isDeepStrictEqual(schedulerBefore, await schedulerIdentity(scheduler.path)), "scheduler changed");
 }

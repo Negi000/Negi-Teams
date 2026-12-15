@@ -5,6 +5,7 @@ export interface ConversationSource {
   title: string;
   taskHref: string | null;
   planHref: string | null;
+  correctionHref: string | null;
   origin: MasterOrigin | null;
   source: "requested" | "created";
   state: "available" | "waiting" | "missing" | "attention" | "browser";

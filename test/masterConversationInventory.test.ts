@@ -439,6 +439,46 @@ test("partial existing stage is held without overwriting it or appending a cance
   assert.equal(await readFile(join(f.master, first.relativePath), "utf8"), first.bytes.slice(0, 100)); assert.deepEqual(await readFile(f.inventory.databasePath), db);
 }));
 
+test("a latest-stage observation releases its Windows handles before inspection and rejects a changed closing stage", { skip: process.platform !== "win32" }, async () => fixture(async f => {
+  const { head, records } = await completed(f), final = records[4]!;
+  const path = join(f.master, final.relativePath), db = await readFile(f.inventory.databasePath);
+  let inspected = false;
+  await assert.rejects(f.inventory.observeLatestStage(f.request.requestId, async opening => {
+    assert.deepEqual(opening.head, head);
+    assert.equal(opening.latest?.bytes, final.bytes);
+    await writeFile(path, final.bytes.slice(0, 100));
+    inspected = true;
+  }), /incomplete stage observation/);
+  assert.ok(inspected, "the opening audit closed its handles before calling the reader");
+  assert.deepEqual(await readFile(f.inventory.databasePath), db);
+  await writeFile(path, final.bytes);
+  const restored = await f.inventory.observeLatestStage(f.request.requestId, async opening => opening.latest?.artifactSha256);
+  assert.deepEqual(restored.opening, restored.closing);
+  assert.equal(restored.value, hash(final.bytes));
+}));
+
+test("a full audit observation rereads missing and changed stage bytes and drains inspection failure", async () => fixture(async f => {
+  const { head, records } = await completed(f), final = records[4]!;
+  const path = join(f.master, final.relativePath), db = await readFile(f.inventory.databasePath);
+  const pending = await f.inventory.observeAudit(async opening => {
+    assert.deepEqual(opening.head, head); assert.equal(opening.state, "clean");
+    await unlink(path);
+    return "read before closing";
+  });
+  assert.equal(pending.value, "read before closing");
+  assert.equal(pending.closing.state, "pending");
+  assert.deepEqual(pending.closing.missing, [final.relativePath]);
+  await writeFile(path, final.bytes);
+  await assert.rejects(f.inventory.observeAudit(async () => { await writeFile(path, final.bytes.slice(0, 100)); }),
+    /incomplete stage observation/);
+  await writeFile(path, final.bytes);
+  await assert.rejects(f.inventory.observeAudit(async () => { throw Error("reader rejected"); }), /reader rejected/);
+  const restored = await f.inventory.observeAudit(async opening => opening.head);
+  assert.deepEqual(restored.opening, restored.closing);
+  assert.deepEqual(restored.value, head);
+  assert.deepEqual(await readFile(f.inventory.databasePath), db);
+}));
+
 test("stage suffix rollback and whole operation deletion remain visible at the retained head", async () => fixture(async f => {
   const { head, records } = await completed(f), final = records[4]!;
   await unlink(join(f.master, final.relativePath)); let audit = await f.inventory.audit();

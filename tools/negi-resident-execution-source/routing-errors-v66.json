@@ -1,0 +1,251 @@
+{
+  "schema": "negi-resident-routing-denial-source/1",
+  "packageState": "source-candidate-accepted",
+  "deployment": "source-only",
+  "createdAtUtc": "2026-10-22T14:04:03.242020+00:00",
+  "baseSourcePackage": {
+    "repositoryPath": "tools/negi-resident-execution-source/integration-v65.json",
+    "sha256": "5e5322f21bb65875ea7debf533d010c57a33daa1562a49952bdaea292a126bc8"
+  },
+  "patch": {
+    "file": "resident-routing-errors-v66.patch",
+    "sha256": "2bd00cf1a681317a5c2c4b97b604499681aca336b5f18166d1ff1cd8765666d8",
+    "size": 4378
+  },
+  "sourceFileCounts": {
+    "base": 9020,
+    "result": 9020,
+    "modified": 2,
+    "unchanged": 9018,
+    "added": 0,
+    "removed": 0
+  },
+  "baseManifest": {
+    "path": "D:\\NegiTeamsBuild\\resident-routing-errors-v66-20261022\\source-before-v66.json",
+    "sha256": "627c4a20882c2fa7fa535ed48a38ffd4effb5f624529c82af7d1158933af3176"
+  },
+  "resultManifest": {
+    "path": "D:\\NegiTeamsBuild\\docker-build-budget-v45-20261016\\v66-native-inputs\\native-a1-source.json",
+    "sha256": "076ece7a5c8525da3addf6ce17ffa64e961069bc8bfed78c70633a0b49fc5481"
+  },
+  "changedFiles": [
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs",
+      "base": {
+        "path": "codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs",
+        "size": 24618,
+        "sha256": "17ee8a32a4200ea1121691ced88a3e7cb5a4fe327d5277f7bff9d960846aa852"
+      },
+      "result": {
+        "path": "codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs",
+        "size": 25789,
+        "sha256": "9c4c5987532af5fe52663ac0a97975872607cad4eeacc17004bf532860fed3ae"
+      }
+    },
+    {
+      "path": "codex-rs/model-provider/src/provider.rs",
+      "base": {
+        "path": "codex-rs/model-provider/src/provider.rs",
+        "size": 73896,
+        "sha256": "5359344cceece55baef7fd98045e3c9ee88fb8ff6cd935d5ff06180f39813992"
+      },
+      "result": {
+        "path": "codex-rs/model-provider/src/provider.rs",
+        "size": 74486,
+        "sha256": "13aa894cf7b4015de919e799ef111acf69813d2a61338c6a3534385db3b33ae2"
+      }
+    }
+  ],
+  "cargoLocksUnchanged": [
+    {
+      "path": "codex-rs/Cargo.lock",
+      "size": 410124,
+      "sha256": "5b11bc0ebc63fbb19d3337c6df4958d9efa5484fbce037aaafea29056a7f5e9f"
+    },
+    {
+      "path": "tools/argument-comment-lint/Cargo.lock",
+      "size": 34448,
+      "sha256": "b69da8fa04e96cb07560e5540256952f15d258a6c1e26e32b801feaaa014eed1"
+    }
+  ],
+  "validation": {
+    "patchForwardReverseReproduction": true,
+    "sparseFiles": 2,
+    "repositoryCreated": false,
+    "nativeBuild": {
+      "exitCode": 0,
+      "sourceFullTreeUnchanged": true,
+      "sourceFiles": 9020,
+      "terminal": {
+        "path": "D:\\NegiTeamsBuild\\resident-routing-errors-v66-20261022\\native-a1-terminal.json",
+        "sha256": "24281ac85682c626c73512d5201a9fff2ea62ed11756bc280e6e9044006be6cd"
+      }
+    },
+    "syntheticE2e": {
+      "transport": "synthetic HTTP/SSE only",
+      "freshScenariosPassed": 14,
+      "naturalTerminalRecords": 15,
+      "allOwnedJobsEmpty": true,
+      "result": {
+        "path": "D:\\NegiTeamsBuild\\resident-routing-errors-v66-20261022\\synthetic-a1\\result.json",
+        "sha256": "0a015662d4d35363956639fce26ea4c3beb217e9b34465e5a806d972d1913d3d"
+      }
+    },
+    "primaryAcceptance": "source-only",
+    "nativeVerification": {
+      "path": "D:\\NegiTeamsBuild\\resident-routing-errors-v66-20261022\\native-verification-v66\\result.json",
+      "sha256": "efdb3b301b0bb74f9f8100d9a1d160451cf30c8a79a980dce9049a889df97edc"
+    },
+    "deterministicDenialCases": 4,
+    "deterministicDiscoveryGetsPerCase": 1,
+    "deterministicReconnectNotifications": 0,
+    "modelPostsAfterDenial": 0,
+    "transientDiscoveryRecoveryVerified": true,
+    "carriedHttpUnitCases": 5,
+    "newNativeUnitCasesExecuted": 0,
+    "carriedUnitEvidence": [
+      {
+        "test": "negi_synthetic_transport::tests::accepts_only_the_official_https_origins_on_port_443",
+        "passed": true,
+        "carriedForward": true,
+        "stage": "native-a1",
+        "artifact": "codex_http_client-synthetic-v63.exe",
+        "artifactSha256": "731583f33be93aec45949d0c59b6f6cb5f9b0dab782b759c9762c4426f5a77e2",
+        "log": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1-tests\\synthetic-test-0.stdout.log",
+        "logSha256": "3e7f5e889f4fd6041ac21aa06efd155dac902914032d57ca16a8885715422b24",
+        "originalCarriedForward": true,
+        "carriedFromVerification": {
+          "path": "D:\\NegiTeamsBuild\\resident-tool-advertisement-v65-20261022\\native-verification-v65\\result.json",
+          "sha256": "915034dab6755a8123329887a980ab012832a2b43e7d001875c5f976f99324ea"
+        },
+        "artifactAbsolutePath": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1\\codex_http_client-synthetic-v63.exe"
+      },
+      {
+        "test": "negi_synthetic_transport::tests::rejects_non_certificate_der",
+        "passed": true,
+        "carriedForward": true,
+        "stage": "native-a1",
+        "artifact": "codex_http_client-synthetic-v63.exe",
+        "artifactSha256": "731583f33be93aec45949d0c59b6f6cb5f9b0dab782b759c9762c4426f5a77e2",
+        "log": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1-tests\\synthetic-test-1.stdout.log",
+        "logSha256": "255d1fd2c97dcc87c4b55d383012873604be8e1ed2c5fe47634638dbcdaf9aa6",
+        "originalCarriedForward": true,
+        "carriedFromVerification": {
+          "path": "D:\\NegiTeamsBuild\\resident-tool-advertisement-v65-20261022\\native-verification-v65\\result.json",
+          "sha256": "915034dab6755a8123329887a980ab012832a2b43e7d001875c5f976f99324ea"
+        },
+        "artifactAbsolutePath": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1\\codex_http_client-synthetic-v63.exe"
+      },
+      {
+        "test": "negi_synthetic_transport::tests::requires_loopback_port_443_for_the_fixture_socket",
+        "passed": true,
+        "carriedForward": true,
+        "stage": "native-a1",
+        "artifact": "codex_http_client-synthetic-v63.exe",
+        "artifactSha256": "731583f33be93aec45949d0c59b6f6cb5f9b0dab782b759c9762c4426f5a77e2",
+        "log": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1-tests\\synthetic-test-2.stdout.log",
+        "logSha256": "dfb0f6baeac4a4d25c544e268a2c4813ca1ecaaea10eae778f47dcd7358b4122",
+        "originalCarriedForward": true,
+        "carriedFromVerification": {
+          "path": "D:\\NegiTeamsBuild\\resident-tool-advertisement-v65-20261022\\native-verification-v65\\result.json",
+          "sha256": "915034dab6755a8123329887a980ab012832a2b43e7d001875c5f976f99324ea"
+        },
+        "artifactAbsolutePath": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1\\codex_http_client-synthetic-v63.exe"
+      },
+      {
+        "test": "client_builder::tests::synthetic_legacy_builders_route_loopback_tls_and_reject_unmarked_clients",
+        "passed": true,
+        "carriedForward": true,
+        "stage": "native-a2",
+        "artifact": "codex_http_client-synthetic-v63-repaired.exe",
+        "artifactSha256": "fabeed303e55f944576a87c6a46856ae5b250b2834fde11c6c07e13ea38b2bee",
+        "logs": {
+          "stdout": {
+            "path": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-verification-v63\\repaired-legacy-tls.stdout.log",
+            "sha256": "aa11c556a046db42cfb588feb11258a2a7e936d9a73207743d5830f6cd7e7410"
+          },
+          "stderr": {
+            "path": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-verification-v63\\repaired-legacy-tls.stderr.log",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "originalCarriedForward": true,
+        "carriedFromVerification": {
+          "path": "D:\\NegiTeamsBuild\\resident-tool-advertisement-v65-20261022\\native-verification-v65\\result.json",
+          "sha256": "915034dab6755a8123329887a980ab012832a2b43e7d001875c5f976f99324ea"
+        },
+        "artifactAbsolutePath": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a2\\codex_http_client-synthetic-v63-repaired.exe"
+      },
+      {
+        "test": "client_builder::tests::custom_ca_fallback_preserves_builder_configuration",
+        "passed": true,
+        "carriedForward": true,
+        "feature": "default-off",
+        "stage": "native-a1",
+        "artifact": "codex_http_client-default-v63.exe",
+        "artifactSha256": "fa38d455ecf7fb2bef66faaf722bdb00b3e42878c9da8bc4268604836735e676",
+        "logs": {
+          "stdout": {
+            "path": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-verification-v63\\default-custom-ca-fallback.stdout.log",
+            "sha256": "1dd841bdbb4092a0787fe24e6e4802e4d1f1e3a55b627863e3a178802417f60e"
+          },
+          "stderr": {
+            "path": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-verification-v63\\default-custom-ca-fallback.stderr.log",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "originalCarriedForward": true,
+        "carriedFromVerification": {
+          "path": "D:\\NegiTeamsBuild\\resident-tool-advertisement-v65-20261022\\native-verification-v65\\result.json",
+          "sha256": "915034dab6755a8123329887a980ab012832a2b43e7d001875c5f976f99324ea"
+        },
+        "artifactAbsolutePath": "D:\\NegiTeamsBuild\\resident-legacy-transport-v63-20261022\\native-a1\\codex_http_client-default-v63.exe"
+      }
+    ],
+    "productionFeatureGuardsPassed": 6,
+    "descriptorCliCompatibility": true,
+    "independentPrelaunchReview": {
+      "path": "D:\\NegiTeamsBuild\\resident-routing-errors-v66-20261022\\independent-routing-denial-review-v66.md",
+      "sha256": "b9443befc7028a6db4bac329a22709cb282316c427cc708ef2531dae4a6257f5"
+    },
+    "foreignConnectionIdE2eVerified": false,
+    "managedRequiredOriginConflictE2eVerified": false,
+    "normalWebSocketE2eVerified": false,
+    "realAccountValidated": false,
+    "userDeviceAcceptance": false,
+    "performanceReadiness": false,
+    "generalReadiness": false,
+    "executedFixtureCodeSha256": {
+      "run-synthetic.py": "b158ebab38807690e03e089603ab030017d9af4c458febea935276750cd40ec9",
+      "fixture_support.py": "523dea3ddccfba8348a2e4921723acd46641d06b30626e10027f05318b202cbb",
+      "source/codex-rs/models-manager/models.json": "943ca7fe1d19ed019054158303f0dbbd80b3bef43b3aa425a71aa7cb3fb52c2b",
+      "source/codex-rs/model-provider-info/src/lib.rs": "93ce6cd0a65477dff89545b8b48853455da0654c4bcc5a1092596d88d9dfe25c"
+    }
+  },
+  "runtimeInstalled": false,
+  "normalMasterEnabled": false,
+  "realAccountChecksHeld": true,
+  "backendRequestCount": null,
+  "backendEgressMeasured": false,
+  "candidateArtifactsDirectory": "D:\\NegiTeamsBuild\\resident-routing-errors-v66-20261022\\native-a1",
+  "candidateArtifacts": [
+    {
+      "file": "negi-resident-master-app-server-v66.exe",
+      "size": 275411968,
+      "sha256": "37c6c68465d940cbf21bf48157b5ac7ba2445a8dc5ca214799ccf1b5e3f8e8ac",
+      "syntheticE2eOnly": false
+    },
+    {
+      "file": "negi-resident-master-synthetic-e2e-app-server-v66.exe",
+      "size": 275459072,
+      "sha256": "4cc7de458eeea52a94913ec9d9d60388d44523b4ef27da75d9ab5d0e3ac99737",
+      "syntheticE2eOnly": true
+    }
+  ],
+  "residualLimits": [
+    "Finite four deterministic categories and one503 recovery are exercised; timeout/load/cancel and nonresident parity are source-reviewed, not fresh native tests.",
+    "Foreign ConnectionId and managed-required-origin need actual dedicated test routes; see BOUNDARY-GAPS.md.",
+    "Normal WebSocket, global egress, real accounts/repositories/Tasks, full roadmap and user/device/performance gates remain unproved."
+  ],
+  "goalStatus": "ACTIVE"
+}

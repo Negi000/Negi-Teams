@@ -9,6 +9,7 @@ import { WebSocket } from "ws";
 import { CODEX_RESIDENT_HISTORY_BOOTSTRAP, CodexAppServerClient, type CodexThreadOptions } from "../src/server/master/appServerClient.ts";
 import { LocalTaskService } from "../src/server/orchestration/taskService.ts";
 import { RuntimeJournalInventory } from "../src/server/orchestration/runtimeJournalInventory.ts";
+import { MasterConversationInventory } from "../src/server/orchestration/masterConversationInventory.ts";
 import { FileScheduler } from "../src/server/orchestration/scheduler.ts";
 import { indexedStartupFixture } from "./helpers/indexedStartupFixture.ts";
 import { masterStorageTicket } from "../src/server/orchestration/masterStorageGuard.ts";
@@ -180,7 +181,18 @@ test("resident provider wait releases the shared storage guard while retaining t
         capacity: { maxConcurrent: 3, planners: 1, workers: 2 }, sourceRef: "user:independent-fixture" } });
       await assert.rejects(authority.admitTurn({ requestId: randomUUID(), cwd: f.repo, model: request.model, effort: request.effort, threadId: "detached-thread", text: "not admitted" }));
     } finally { release(); await pending; }
-    assert.equal((await pending).stage, "completed"); assert.equal((await authority.resident(f.repo)).current!.identity!.threadId, "detached-thread");
+    assert.equal((await pending).stage, "completed");
+    const stages = new MasterConversationInventory({ root: f.registration.root, masterId: "negi-master",
+      recoveryContext: { turnRoot: f.registration.turnRoot, schedulerPath: f.registration.schedulerPath } });
+    const headsBefore = await Promise.all([stages.audit(), inventory.audit()]);
+    const databasePaths = [stages.databasePath, inventory.databasePath];
+    const bytesBefore = await Promise.all(databasePaths.map(path => readFile(path)));
+    const restored = await authority.resident(f.repo);
+    assert.deepEqual(restored, { current: await pending, turns: [] });
+    assert.equal(restored.current!.identity!.threadId, "detached-thread");
+    assert.deepEqual(await Promise.all([stages.audit(), inventory.audit()]), headsBefore);
+    assert.deepEqual(await Promise.all(databasePaths.map(path => readFile(path))), bytesBefore);
+    await assert.rejects(readFile(join(f.registration.root, "masters", "negi-master", "owner.lock")), { code: "ENOENT" });
     await assert.rejects(authority.admitTurn({ requestId: randomUUID(), cwd: f.repo, model: request.model,
       effort: request.effort, threadId: "stale-thread", text: "not admitted" }, { resident: true }));
     assert.equal((await inventory.audit()).state, "clean");

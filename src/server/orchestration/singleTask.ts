@@ -1,8 +1,6 @@
 // Phase 3 single-task ledger. No model or shell is launched here.
 // Events are append-only; provider uncertainty requires explicit reconciliation.
-import { open, readFile, unlink } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { mkdir } from "node:fs/promises";
+import { FileTaskJournal, type TaskJournalReview } from "./taskJournal.ts";
 import { validTaskWorkerProfileSelection, type TaskWorkerProfileSelection } from "./taskProfileSelection.ts";
 
 export type TaskStatus = "queued" | "planning" | "ready_for_worker" | "working" |
@@ -144,6 +142,7 @@ function validUsage(usage: AttemptUsage): boolean {
 }
 
 export function reduceTask(state: TaskSnapshot | null, event: TaskEvent): TaskSnapshot {
+  assertLegacyTaskEvent(event);
   const a = event.action;
   requireState(Boolean(event.key) && !Number.isNaN(Date.parse(event.at)), "event key/time missing");
   if (a.type === "create") {
@@ -359,114 +358,58 @@ export function reduceTask(state: TaskSnapshot | null, event: TaskEvent): TaskSn
   }
 }
 
+/** Historical participants must never ignore a newer event's fixed binding. */
+export function assertLegacyTaskEvent(value: unknown): void {
+  requireState(Boolean(value) && typeof value === "object" && !Array.isArray(value) &&
+    !("schema" in value!) && !("taskBinding" in value!), "versioned Task ledger requires its matching participant");
+}
+
 /** One local JSONL run. This class never reads task output or Vault contents. */
 export class FileTaskLedger {
-  private readonly path: string;
+  private readonly journal: FileTaskJournal<TaskSnapshot, TaskEvent>;
   constructor(path: string, private readonly now: () => number = Date.now,
               private readonly verifyReconciliation?: ReconciliationVerifier,
               private readonly verifyAcceptance?: AcceptanceVerifier,
               private readonly verifyOperationApproval?: ReconciliationVerifier,
               private readonly verifyResultRevision?: ReconciliationVerifier,
               private readonly verifyReconciliationOnRead = false) {
-    this.path = resolve(path);
+    this.journal = new FileTaskJournal(path, {
+      assertEvent: assertLegacyTaskEvent,
+      reduce: reduceTask,
+      duplicateMatches: (saved, incoming) => same(saved.action, incoming.action),
+      check: (review, phase) => this.check(review, phase),
+    });
   }
 
-  async read(): Promise<{ state: TaskSnapshot | null; events: TaskEvent[] }> {
-    let data: string;
-    try { data = await readFile(this.path, "utf8"); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: null, events: [] };
-      throw error;
-    }
-    if (data && !data.endsWith("\n")) throw new Error("Incomplete ledger tail; no automatic repair");
-    let state: TaskSnapshot | null = null;
-    const events: TaskEvent[] = [];
-    const keys = new Set<string>();
-    for (const line of data.split("\n")) {
-      if (!line) continue;
-      const event = JSON.parse(line) as TaskEvent;
-      requireState(!keys.has(event.key), "duplicate event key in ledger");
-      keys.add(event.key);
-      const next = reduceTask(state, event);
-      if (event.action.type === "close_uncertain_attempt" ||
-          (event.action.type === "reconcile" && this.verifyReconciliationOnRead)) {
-        requireState(Boolean(this.verifyReconciliation) && state !== null, "trusted reconciliation review unavailable");
-        requireState(await this.verifyReconciliation!({event, state:structuredClone(state!),events:structuredClone(events)}),
-          "trusted reconciliation review rejected");
-      }
-      if (event.action.type === "accept" || event.action.type === "revoke_acceptance") {
-        requireState(Boolean(this.verifyAcceptance) && state !== null,
-          "trusted human acceptance unavailable");
-        requireState(await this.verifyAcceptance!({ event,
-          state: structuredClone(state!) }), "trusted human acceptance rejected");
-      }
-      if (event.action.type === "decide_approval") {
-        requireState(Boolean(this.verifyOperationApproval) && state !== null,
-          "trusted operation approval unavailable");
-        requireState(await this.verifyOperationApproval!({ event, state: structuredClone(state!) }),
-          "trusted operation approval rejected");
-      }
-      if (event.action.type === "reverify_result") {
-        requireState(Boolean(this.verifyResultRevision) && state !== null, "trusted result revision unavailable");
-        requireState(await this.verifyResultRevision!({ event, state: structuredClone(state!) }), "trusted result revision rejected");
-      }
-      state = next;
-      events.push(event);
-    }
-    return { state, events };
-  }
+  read(): Promise<{ state: TaskSnapshot | null; events: TaskEvent[] }> { return this.journal.read(); }
+  append(event: TaskEvent): Promise<TaskSnapshot> { return this.journal.append(event); }
 
-  async append(event: TaskEvent): Promise<TaskSnapshot> {
-    // A verifier is asynchronous. Pin the caller's data before any await so a
-    // later mutation cannot make the persisted event differ from what passed review.
-    const entry = structuredClone(event);
-    await mkdir(dirname(this.path), { recursive: true });
-    const lockPath = this.path + ".lock";
-    const lock = await open(lockPath, "wx");
-    try {
-      const current = await this.read();
-      const duplicate = current.events.find((x) => x.key === entry.key);
-      if (duplicate) {
-        requireState(same(duplicate.action, entry.action), "idempotency key reused for different action");
-        return current.state!;
-      }
-      if (entry.action.type === "request_approval") {
-        requireState(Date.parse(entry.action.approval.expiresAt) > this.now(), "approval already expired");
-      }
-      if (entry.action.type === "decide_approval") {
-        const approvalId = entry.action.approvalId;
-        const approval = current.state?.approvals.find((x) => x.id === approvalId);
-        requireState(Boolean(approval) && this.now() <= Date.parse(approval!.expiresAt), "approval expired");
-      }
-      const next = reduceTask(current.state, entry);
-      if (entry.action.type === "reconcile" || entry.action.type === "close_uncertain_attempt") {
-        requireState(Boolean(this.verifyReconciliation), "trusted reconciliation review unavailable");
-        const approved = await this.verifyReconciliation!({ event: structuredClone(entry),
-          state: structuredClone(current.state!),events:structuredClone(current.events) });
-        requireState(approved === true, "trusted reconciliation review rejected");
-      }
-      if (entry.action.type === "accept" || entry.action.type === "revoke_acceptance") {
-        requireState(Boolean(this.verifyAcceptance), "trusted human acceptance unavailable");
-        requireState(await this.verifyAcceptance!({ event: structuredClone(entry),
-          state: structuredClone(current.state!) }), "trusted human acceptance rejected");
-      }
-      if (entry.action.type === "decide_approval") {
-        requireState(Boolean(this.verifyOperationApproval), "trusted operation approval unavailable");
-        requireState(await this.verifyOperationApproval!({ event: structuredClone(entry),
-          state: structuredClone(current.state!) }), "trusted operation approval rejected");
-      }
-      if (entry.action.type === "reverify_result") {
-        requireState(Boolean(this.verifyResultRevision), "trusted result revision unavailable");
-        requireState(await this.verifyResultRevision!({ event: structuredClone(entry),
-          state: structuredClone(current.state!) }), "trusted result revision rejected");
-      }
-      const file = await open(this.path, "a");
-      try { await file.writeFile(JSON.stringify(entry) + "\n", "utf8"); await file.sync(); }
-      finally { await file.close(); }
-      return next;
-    } finally {
-      await lock.close();
-      await unlink(lockPath);
+  private async check(review: TaskJournalReview<TaskSnapshot, TaskEvent>, phase: "read" | "append"): Promise<void> {
+    const { event, state, events } = review;
+    if (phase === "append" && event.action.type === "request_approval")
+      requireState(Date.parse(event.action.approval.expiresAt) > this.now(), "approval already expired");
+    if (phase === "append" && event.action.type === "decide_approval") {
+      const approvalId = event.action.approvalId, approval = state?.approvals.find(x => x.id === approvalId);
+      requireState(Boolean(approval) && this.now() <= Date.parse(approval!.expiresAt), "approval expired");
+    }
+    if (event.action.type === "close_uncertain_attempt" ||
+        event.action.type === "reconcile" && (phase === "append" || this.verifyReconciliationOnRead)) {
+      requireState(Boolean(this.verifyReconciliation) && state !== null, "trusted reconciliation review unavailable");
+      const approved = await this.verifyReconciliation!(structuredClone({ event, state: state!, events }));
+      requireState(phase === "append" ? approved === true : approved,
+        "trusted reconciliation review rejected");
+    }
+    if (event.action.type === "accept" || event.action.type === "revoke_acceptance") {
+      requireState(Boolean(this.verifyAcceptance) && state !== null, "trusted human acceptance unavailable");
+      requireState(await this.verifyAcceptance!(structuredClone({ event, state: state! })), "trusted human acceptance rejected");
+    }
+    if (event.action.type === "decide_approval") {
+      requireState(Boolean(this.verifyOperationApproval) && state !== null, "trusted operation approval unavailable");
+      requireState(await this.verifyOperationApproval!(structuredClone({ event, state: state! })), "trusted operation approval rejected");
+    }
+    if (event.action.type === "reverify_result") {
+      requireState(Boolean(this.verifyResultRevision) && state !== null, "trusted result revision unavailable");
+      requireState(await this.verifyResultRevision!(structuredClone({ event, state: state! })), "trusted result revision rejected");
     }
   }
 }

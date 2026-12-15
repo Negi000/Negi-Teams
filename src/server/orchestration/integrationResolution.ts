@@ -10,6 +10,7 @@ import type { TaskExecutionProfile } from "./taskAuthoring.ts";
 import type { LocalTaskService } from "./taskService.ts";
 import { parseVaultRunConfig, type VerificationCommand } from "./vaultRunConfig.ts";
 import { pathsOutsideScope } from "./vaultTaskContract.ts";
+import { readIntegrationSource } from "./taskIntegration.ts";
 
 const exec = promisify(execFile);
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -50,7 +51,7 @@ export async function captureIntegrationResolution(profile: TaskExecutionProfile
   profile.config.verification.forEach(addCommand);
   const sources: IntegrationResolution["sources"] = []; let baseSha: string | undefined;
   for (const id of [...ids].sort()) {
-    const source = await tasks.integrationSource(id), state = await source.readState(), manifest = await source.readManifest!();
+    const source = await tasks.integrationSource(id, false), { state, manifest } = await readIntegrationSource(source);
     const project = await tasks.knowledgeSource(id), entry = scheduler.entries.find(e => e.work.id === id);
     if (project.project !== profile.project || await realpath(source.config.vault) !== await realpath(profile.config.vault) ||
       await common(source.config.checkout) !== await common(profile.repository) ||

@@ -3,6 +3,8 @@
 import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -58,6 +60,129 @@ class VaultTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return path
+
+    def test_loaded_code_fingerprint_ignores_reference_sharing_but_binds_code_constants_and_filename(self):
+        import marshal
+        code = compile("result = 'bound advice'", "original.py", "exec")
+        shared = "bound advice"
+        distinct = bytearray(shared, "utf-8").decode("utf-8")
+        self.assertIsNot(shared, distinct)
+        first = code.replace(co_consts=(shared, shared))
+        second = code.replace(co_consts=(shared, distinct))
+        self.assertEqual(first, second)
+        self.assertNotEqual(marshal.dumps(first), marshal.dumps(second))
+        self.assertEqual(vault._code_fingerprint(first), vault._code_fingerprint(second))
+        for changed in (first.replace(co_consts=(shared, "altered advice")),
+                        first.replace(co_filename="substituted.py"),
+                        compile("result = 42", "original.py", "exec")):
+            self.assertNotEqual(vault._code_fingerprint(first), vault._code_fingerprint(changed))
+
+    def test_overlay_staging_keeps_source_and_compiler_fences_without_mutating_vault(self):
+        required = self.add("10_Projects/spec.md", note_text("SPEC", required=True))
+        relative = "80_Tasks/virtual.md"
+        desired = vault.parse_note(note_text("VIRTUAL", kind="Task", depends_on=("SPEC",)).encode(),
+                                   self.vault / relative, relative)
+        def compile_overlay():
+            return vault.compile_current_pack(self.vault, "negi", "sol", "Essential", [desired.id], 14000,
+                task_class="code", overlay_note=desired, snapshot_export=lambda notes: sorted(notes))
+        content, metadata = compile_overlay()
+        self.assertIn("VIRTUAL", content)
+        self.assertEqual(metadata["snapshot"], ["spec", "virtual"])
+        self.assertFalse((self.vault / relative).exists())
+        build = vault.build_pack
+        def change_source(*args, **kwargs):
+            required.write_text(note_text("SPEC", required=True, body="changed concurrently"), encoding="utf-8")
+            return build(*args, **kwargs)
+        with patch.object(vault, "build_pack", side_effect=change_source):
+            with self.assertRaisesRegex(vault.VaultError, "作成中"):
+                compile_overlay()
+        with patch.object(vault, "compiler_fingerprint", side_effect=["old compiler", "changed compiler"]):
+            with self.assertRaisesRegex(vault.VaultError, "作成中"):
+                compile_overlay()
+
+    def test_v2_staging_keeps_original_pack_after_sibling_publication(self):
+        import negi_task_authoring_v2 as authoring
+        spec = self.add("10_Projects/spec.md", note_text("SPEC", required=True))
+        optional = []
+        for kind in ("Spec", "Lesson", "Policy"):
+            original = note_text("OPTIONAL-" + kind.upper(), kind=kind,
+                                 title="Shared task objective", summary="Selected original context")
+            optional.append((self.add("10_Projects/optional-" + kind + ".md", original), original))
+        contract = dict(objective="Shared task objective", in_scope=["one docs change"],
+            out_of_scope=["no publishing"], allowed_paths=["docs"], invariants=["Keep files"],
+            acceptance=["document exists"], verification=["runtime available"],
+            escalation=["stop on scope change"], base_sha="1" * 40, max_attempts=1, time_limit_minutes=5)
+        requests = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+        def source(request):
+            task_id = "NT-TASK-" + request
+            content = note_text(task_id, kind="Task", title="Shared task objective",
+                approval_ref="user:http-task-plan:" + request, depends_on=("SPEC",),
+                body="```negi-task-contract\n" + json.dumps(contract) + "\n```").replace(
+                    "id: " + task_id, 'id: "' + task_id + '"')
+            path = self.root / (request + ".md")
+            path.write_bytes(content.encode("utf-8"))
+            return path, content
+        def publish(request, content):
+            path = self.vault / "80_Tasks" / ("NT-TASK-" + request + ".md")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content.encode("utf-8"))
+        first, first_content = source(requests[0])
+        initial = authoring.stage(self.vault, first, "negi", requests[0])
+        for kind in ("Spec", "Lesson", "Policy"):
+            self.assertIn("OPTIONAL-" + kind.upper(), initial["context"])
+        publish(requests[0], first_content)
+        self.assertEqual(authoring.stage(self.vault, first, "negi", requests[0]), initial)
+        second, second_content = source(requests[1])
+        authoring.stage(self.vault, second, "negi", requests[1])
+        publish(requests[1], second_content)
+        restored = authoring.stage(self.vault, first, "negi", requests[0])
+        self.assertEqual(restored, initial, "sibling publication must not rewrite original staging authority")
+        self.assertNotIn("NT-TASK-" + requests[1], restored["context"])
+        for path, original in optional:
+            path.write_text(original.replace("Selected original context", "Changed selected context"), encoding="utf-8")
+            changed = authoring.stage(self.vault, first, "negi", requests[0])
+            self.assertNotEqual(changed["authority"], initial["authority"])
+            self.assertEqual(changed["source"], initial["source"], "optional drift still changes context authority")
+            path.write_text(original, encoding="utf-8")
+        spec.write_text(note_text("SPEC", required=True, body="Changed mandatory rule"), encoding="utf-8")
+        self.assertNotEqual(authoring.stage(self.vault, first, "negi", requests[0])["authority"], initial["authority"])
+
+    def test_optional_task_filter_keeps_required_and_referenced_tasks_and_legacy_selection(self):
+        self.add("10_Projects/spec.md", note_text("SPEC", required=True, depends_on=("MANDATORY-TASK",)))
+        for task_id in ("MANDATORY-TASK", "EXPLICIT-TASK", "DEPENDENCY-TASK", "SIBLING-TASK"):
+            self.add("80_Tasks/" + task_id + ".md", note_text(task_id, kind="Task",
+                title="Shared objective", approval_ref="user:approved"))
+        self.add("10_Projects/optional.md", note_text("OPTIONAL-SPEC", title="Shared objective",
+            depends_on=("DEPENDENCY-TASK",)))
+        notes = vault.load_notes(self.vault)
+        args = (notes, "negi", "sol", "Shared objective", ["EXPLICIT-TASK"], 16000)
+        selected = vault.build_pack(*args, exclude_optional_tasks=True)
+        for task_id in ("MANDATORY-TASK", "EXPLICIT-TASK", "DEPENDENCY-TASK"):
+            self.assertIn(task_id, selected)
+        self.assertNotIn("SIBLING-TASK", selected)
+        self.assertIn("SIBLING-TASK", vault.build_pack(*args), "normal/legacy selection keeps its semantics")
+
+    def test_unselected_task_changes_during_compilation_still_fail_source_fence(self):
+        self.add("10_Projects/spec.md", note_text("SPEC", required=True))
+        sibling = self.add("80_Tasks/sibling.md", note_text("SIBLING-TASK", kind="Task", title="Shared objective"))
+        build = vault.build_pack
+        def change_unselected(*args, **kwargs):
+            result = build(*args, **kwargs)
+            sibling.write_text(note_text("SIBLING-TASK", kind="Task", title="Changed concurrently"), encoding="utf-8")
+            return result
+        with patch.object(vault, "build_pack", side_effect=change_unselected):
+            with self.assertRaisesRegex(vault.VaultError, "作成中"):
+                vault.compile_current_pack(self.vault, "negi", "sol", "Shared objective", [], 14000,
+                                           exclude_optional_tasks=True)
+
+    def test_writer_preserves_a_replacement_lock(self):
+        lock = self.vault / ".negi-writer.lock"
+        with self.assertRaisesRegex(vault.VaultError, "置換"):
+            with vault._writer_lock(self.vault):
+                moved = self.root / "original-lock"
+                os.replace(lock, moved)  # retain the original inode, avoiding reuse
+                lock.write_text("another writer", encoding="utf-8")
+        self.assertEqual(lock.read_text(encoding="utf-8"), "another writer")
 
     def test_candidate_creation_and_deprecation_preserve_authority_boundary(self):
         source = self.root / "candidate.md"

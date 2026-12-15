@@ -1,0 +1,2138 @@
+--- a/codex-rs/app-server/src/negi_task3_scope.rs
++++ b/codex-rs/app-server/src/negi_task3_scope.rs
+@@ -55,17 +55,18 @@
+         state.interrupt_attempted = true; Ok(())
+     }
+     fn disconnect(&self, connection: u64) {
+-        if let Ok(mut state) = self.0.lock() {
+-            if state.connection.is_none() || state.connection == Some(connection) {
+-                state.connection = Some(connection); state.phase = Phase::Poisoned;
+-            }
+-        }
++        let owned = self.0.lock().is_ok_and(|mut state| {
++            if state.connection == Some(connection) { state.phase = Phase::Poisoned; true } else { false }
++        });
++        if owned { codex_core::negi_isolation::task3_sampling_connection_closed(connection); }
+     }
+ }
+ pub(crate) struct Claim<'a> { scope: &'a Scope, connection: u64, pending: Phase, bound: bool }
+ impl Claim<'_> {
+     pub(crate) fn reserve_thread(&self, native_id: &str) -> Result<(), JSONRPCErrorError> {
+-        self.ensure_live()?; self.reserve(native_id)
++        self.ensure_live()?;
++        codex_core::negi_isolation::task3_sampling_reserve_thread(self.connection, native_id).map_err(|_| rejected())?;
++        self.reserve(native_id)
+     }
+     fn reserve(&self, native_id: &str) -> Result<(), JSONRPCErrorError> {
+         let mut state = self.scope.0.lock().map_err(|_| rejected())?;
+@@ -157,10 +158,14 @@
+     let value = serde_json::to_value(params).map_err(|_| rejected())?;
+     let thread = scope.thread(connection).ok_or_else(rejected)?;
+     if !policy().ok_or_else(rejected)?.allows_turn(&value, &thread, now()?) { return Err(rejected()); }
+-    scope.claim(connection, Some(&params.thread_id)).map(Some)
++    let claim = scope.claim(connection, Some(&params.thread_id))?;
++    codex_core::negi_isolation::task3_sampling_reserve_turn(connection, &params.thread_id).map_err(|_| rejected())?;
++    Ok(Some(claim))
+ }
+ pub(crate) fn begin_interrupt(connection: u64, thread: &str, turn: &str) -> Result<(), JSONRPCErrorError> {
+-    match scope() { Some(scope) => scope.interrupt(connection, thread, turn), None => Ok(()) }
++    let result = match scope() { Some(scope) => scope.interrupt(connection, thread, turn), None => Ok(()) };
++    if result.is_ok() { codex_core::negi_isolation::task3_sampling_connection_closed(connection); }
++    result
+ }
+ pub(crate) fn connection_closed(connection: u64) {
+     codex_core::negi_isolation::task3_admission_connection_closed(connection);
+--- a/codex-rs/codex-api/Cargo.toml
++++ b/codex-rs/codex-api/Cargo.toml
+@@ -26,7 +26,7 @@
+ tracing = { workspace = true }
+ eventsource-stream = { workspace = true }
+ regex-lite = { workspace = true }
+-tokio-util = { workspace = true, features = ["codec", "io"] }
++tokio-util = { workspace = true, features = ["codec", "io", "rt"] }
+ url = { workspace = true }
+ uuid = { workspace = true }
+ 
+--- a/codex-rs/codex-api/src/endpoint/responses_websocket.rs
++++ b/codex-rs/codex-api/src/endpoint/responses_websocket.rs
+@@ -32,6 +32,7 @@
+ use tokio::sync::mpsc;
+ use tokio::sync::oneshot;
+ use tokio::time::Instant;
++use tokio_util::sync::CancellationToken;
+ use tokio_tungstenite::tungstenite::Error as WsError;
+ use tokio_tungstenite::tungstenite::Message;
+ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+@@ -53,15 +54,43 @@
+     pump_task: tokio::task::JoinHandle<()>,
+ }
+ 
++#[derive(Clone)]
++struct SendCancellation {
++    token: CancellationToken,
++    deadline: Instant,
++}
++impl SendCancellation {
++    fn is_cancelled(&self) -> bool {
++        self.token.is_cancelled() || Instant::now() >= self.deadline
++    }
++}
++async fn send_cancelled(cancellation: &Option<SendCancellation>) {
++    if let Some(cancellation) = cancellation {
++        tokio::select! {
++            biased;
++            _ = cancellation.token.cancelled() => {},
++            _ = tokio::time::sleep_until(cancellation.deadline) => {},
++        }
++    } else {
++        std::future::pending::<()>().await;
++    }
++}
++
+ enum WsCommand {
+     Send {
+         message: Message,
++        cancellation: Option<SendCancellation>,
+         tx_result: oneshot::Sender<Result<(), WsError>>,
+     },
+ }
+ 
+ impl WsStream {
+-    fn new(inner: WebSocketConnection) -> Self {
++    fn new(inner: WebSocketConnection) -> Self { Self::from_stream(inner) }
++
++    fn from_stream<S>(inner: S) -> Self
++    where S: futures::Sink<Message, Error = WsError>
++        + futures::Stream<Item = Result<Message, WsError>> + Unpin + Send + 'static,
++    {
+         let (tx_command, mut rx_command) = mpsc::channel::<WsCommand>(32);
+         let (tx_message, rx_message) = mpsc::unbounded_channel::<Result<Message, WsError>>();
+ 
+@@ -74,8 +103,21 @@
+                             break;
+                         };
+                         match command {
+-                            WsCommand::Send { message, tx_result } => {
+-                                let result = inner.send(message).await;
++                            WsCommand::Send { message, mut tx_result, cancellation } => {
++                                // A native create may wait behind another response or a
++                                // socket write. Recheck at the actual pump, not only at enqueue.
++                                let result = if cancellation.is_some() {
++                                    if tx_result.is_closed() || cancellation.as_ref().is_some_and(SendCancellation::is_cancelled) {
++                                        Err(WsError::ConnectionClosed)
++                                    } else {
++                                        tokio::select! {
++                                            biased;
++                                            _ = send_cancelled(&cancellation) => Err(WsError::ConnectionClosed),
++                                            _ = tx_result.closed() => Err(WsError::ConnectionClosed),
++                                            result = inner.send(message) => result,
++                                        }
++                                    }
++                                } else { inner.send(message).await };
+                                 let should_break = result.is_err();
+                                 let _ = tx_result.send(result);
+                                 if should_break {
+@@ -141,8 +183,8 @@
+         Err(WsError::ConnectionClosed)
+     }
+ 
+-    async fn send(&mut self, message: Message) -> Result<(), WsError> {
+-        self.request(|tx_result| WsCommand::Send { message, tx_result })
++    async fn send(&mut self, message: Message, cancellation: Option<SendCancellation>) -> Result<(), WsError> {
++        self.request(|tx_result| WsCommand::Send { message, tx_result, cancellation })
+             .await
+     }
+ 
+@@ -243,6 +285,24 @@
+         connection_reused: bool,
+         turn_state: Option<Arc<OnceLock<String>>>,
+     ) -> Result<ResponseStream, ApiError> {
++        self.stream_request_with_cancellation(request, connection_reused, turn_state, None).await
++    }
++
++    /// Original Core request cancellation is retained through the worker and
++    /// socket queue. This conveys liveness, not an inference authority.
++    pub async fn stream_request_with_cancellation(
++        &self,
++        request: ResponsesWsRequest<'_>,
++        connection_reused: bool,
++        turn_state: Option<Arc<OnceLock<String>>>,
++        cancellation: Option<(CancellationToken, std::time::Instant)>,
++    ) -> Result<ResponseStream, ApiError> {
++        let cancellation = cancellation.map(|(token, deadline)| SendCancellation {
++            token, deadline: Instant::from_std(deadline),
++        });
++        if cancellation.as_ref().is_some_and(SendCancellation::is_cancelled) {
++            return Err(ApiError::Stream("original request cancelled".to_string()));
++        }
+         let (tx_event, rx_event) =
+             mpsc::channel::<std::result::Result<ResponseEvent, ApiError>>(1600);
+         let (tx_interrupt, rx_interrupt) = oneshot::channel();
+@@ -295,10 +355,11 @@
+                 }
+                 let mut guard = tokio::select! {
+                     biased;
++                    _ = send_cancelled(&cancellation) => return,
+                     _ = tx_event.closed() => return,
+                     guard = stream.lock() => guard,
+                 };
+-                if tx_event.is_closed() {
++                if tx_event.is_closed() || cancellation.as_ref().is_some_and(SendCancellation::is_cancelled) {
+                     return;
+                 }
+                 let result = {
+@@ -313,6 +374,7 @@
+ 
+                     tokio::select! {
+                         biased;
++                        _ = send_cancelled(&cancellation) => Err(ApiError::Stream("original request cancelled".to_string())),
+                         result = run_websocket_response_stream(
+                             ws_stream,
+                             tx_event.clone(),
+@@ -322,6 +384,7 @@
+                             turn_state.as_deref(),
+                             &timing_log_context,
+                             rx_interrupt,
++                            cancellation.clone(),
+                         ) => result,
+                         _ = tx_event.closed() => Err(ApiError::Stream(
+                             "response event consumer dropped".to_string(),
+@@ -660,6 +723,7 @@
+     turn_state: Option<&OnceLock<String>>,
+     timing_log_context: &ResponsesWebsocketTimingLogContext,
+     interrupt: oneshot::Receiver<()>,
++    cancellation: Option<SendCancellation>,
+ ) -> Result<(), ApiError> {
+     let mut last_server_model: Option<String> = None;
+     let mut safety_buffering_treatment = SafetyBufferingTreatment::default();
+@@ -669,6 +733,7 @@
+         idle_timeout,
+         telemetry.as_ref(),
+         timing_log_context.connection_reused,
++        cancellation,
+     )
+     .await?;
+ 
+@@ -692,6 +757,7 @@
+                     idle_timeout,
+                     /*telemetry*/ None,
+                     timing_log_context.connection_reused,
++                    None,
+                 )
+                 .await?;
+                 continue;
+@@ -885,11 +951,12 @@
+     idle_timeout: Duration,
+     telemetry: Option<&Arc<dyn WebsocketTelemetry>>,
+     connection_reused: bool,
++    cancellation: Option<SendCancellation>,
+ ) -> Result<(), ApiError> {
+     let request_start = Instant::now();
+     let result = tokio::time::timeout(
+         idle_timeout,
+-        ws_stream.send(Message::Text(request_text.into())),
++        ws_stream.send(Message::Text(request_text.into()), cancellation),
+     )
+     .await
+     .map_err(|_| ApiError::Stream("idle timeout sending websocket request".into()))
+@@ -928,6 +995,109 @@
+     use serde_json::value::to_raw_value;
+     use std::collections::HashMap;
+     use std::sync::Arc;
++
++    // The same pump as production, with a deterministic socket that can hold
++    // poll_ready before any frame enters start_send. No network or timing race.
++    struct HeldSocket {
++        permit: Option<oneshot::Receiver<()>>,
++        ready: Arc<tokio::sync::Notify>,
++        frames: Arc<std::sync::atomic::AtomicUsize>,
++    }
++    impl futures::Stream for HeldSocket {
++        type Item = Result<Message, WsError>;
++        fn poll_next(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
++            std::task::Poll::Pending
++        }
++    }
++    impl futures::Sink<Message> for HeldSocket {
++        type Error = WsError;
++        fn poll_ready(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), WsError>> {
++            self.ready.notify_one();
++            if let Some(permit) = self.permit.as_mut() {
++                if std::future::Future::poll(std::pin::Pin::new(permit), cx).is_pending() { return std::task::Poll::Pending; }
++                self.permit = None;
++            }
++            std::task::Poll::Ready(Ok(()))
++        }
++        fn start_send(self: std::pin::Pin<&mut Self>, _: Message) -> Result<(), WsError> {
++            self.frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Ok(())
++        }
++        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), WsError>> {
++            std::task::Poll::Ready(Ok(()))
++        }
++        fn poll_close(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), WsError>> {
++            std::task::Poll::Ready(Ok(()))
++        }
++    }
++    fn held_socket() -> (WsStream, oneshot::Sender<()>, Arc<tokio::sync::Notify>, Arc<std::sync::atomic::AtomicUsize>) {
++        let (tx, rx) = oneshot::channel();
++        let ready = Arc::new(tokio::sync::Notify::new());
++        let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
++        let stream = WsStream::from_stream(HeldSocket { permit: Some(rx), ready: ready.clone(), frames: frames.clone() });
++        (stream, tx, ready, frames)
++    }
++
++    #[tokio::test]
++    async fn negi_cancelled_native_create_never_reaches_a_waiting_socket() {
++        let (mut stream, release, ready, frames) = held_socket();
++        let token = CancellationToken::new();
++        let cancellation = Some(SendCancellation { token: token.clone(), deadline: Instant::now() + Duration::from_secs(30) });
++        let task = tokio::spawn(async move { stream.send(Message::Text("response.create".into()), cancellation).await });
++        tokio::time::timeout(Duration::from_secs(2), ready.notified()).await.unwrap();
++        token.cancel();
++        let _ = release.send(());
++        assert!(tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap().is_err());
++        assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 0);
++    }
++
++    #[tokio::test]
++    async fn negi_expired_or_abandoned_native_queue_is_not_sent() {
++        for expired in [false, true] {
++            let (stream, release, _, frames) = held_socket();
++            let (tx_result, rx_result) = oneshot::channel();
++            let deadline = if expired { Instant::now() - Duration::from_secs(1) } else { Instant::now() + Duration::from_secs(30) };
++            stream.tx_command.send(WsCommand::Send {
++                message: Message::Text("response.create".into()), tx_result,
++                cancellation: Some(SendCancellation { token: CancellationToken::new(), deadline }),
++            }).await.unwrap();
++            // On the current-thread test runtime the pump has not run yet.
++            if !expired { drop(rx_result); } else { assert!(rx_result.await.unwrap().is_err()); }
++            let _ = release.send(());
++            tokio::time::timeout(Duration::from_secs(2), async {
++                while !stream.pump_task.is_finished() { tokio::task::yield_now().await; }
++            }).await.unwrap();
++            assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 0);
++        }
++    }
++
++    #[tokio::test]
++    async fn negi_native_worker_cancellation_while_stream_locked_sends_no_create() {
++        let (stream, release, _, frames) = held_socket();
++        let connection = ResponsesWebsocketConnection::new(stream, Duration::from_secs(30), false, None, None);
++        let held = connection.stream.lock().await;
++        let token = CancellationToken::new();
++        let request = ResponsesWsRequest::ResponseCreate(ResponseCreateWsRequest {
++            model: "test", stream: true, service_tier: None, previous_response_id: None,
++            input: &[], tools: None, tool_choice: "auto", parallel_tool_calls: false,
++            reasoning: None, store: false, stream_options: None, include: &[],
++            prompt_cache_key: None, text: None, generate: None, client_metadata: None, access_programs: None,
++        });
++        let mut response = connection.stream_request_with_cancellation(request, false, None,
++            Some((token.clone(), std::time::Instant::now() + Duration::from_secs(30)))).await.unwrap();
++        token.cancel(); drop(held); let _ = release.send(());
++        // Await the worker's terminal receiver, rather than assuming one yield
++        // scheduled it. Keep the lower receiver alive throughout cancellation.
++        assert!(tokio::time::timeout(Duration::from_secs(2), response.next()).await.unwrap().is_none());
++        assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 0);
++    }
++
++    #[tokio::test]
++    async fn negi_ordinary_socket_send_remains_available() {
++        let (mut stream, release, _, frames) = held_socket();
++        release.send(()).unwrap();
++        stream.send(Message::Text("ordinary".into()), None).await.unwrap();
++        assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 1);
++    }
+ 
+     #[test]
+     fn direct_serialization_preserves_websocket_request_payload() {
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -131,6 +131,10 @@
+ use crate::context::ContextualUserFragment;
+ use crate::cyber_access_program;
+ use crate::feedback_tags;
++use crate::negi_task3_sampling::SamplingClient;
++use crate::negi_task3_sampling::SamplingRequest;
++use crate::negi_task3_sampling::SamplingSession;
++use crate::negi_task3_sampling::SamplingTurn;
+ use crate::responses_metadata::CodexResponsesMetadata;
+ use crate::responses_metadata::subagent_header_value;
+ use crate::util::emit_feedback_auth_recovery_tags;
+@@ -201,6 +205,7 @@
+ #[derive(Debug)]
+ struct ModelClientState {
+     thread_id: ThreadId,
++    native_sampling_session: Option<SamplingSession>,
+     provider: SharedModelProvider,
+     workspace_routing: WorkspaceRoutingContext,
+     auth_env_telemetry: AuthEnvTelemetry,
+@@ -262,6 +267,20 @@
+     redirect_policy: ClientRedirectPolicy,
+     api_auth: SharedAuthProvider,
+     agent_identity_telemetry: Option<AgentIdentityTelemetry>,
++}
++
++/// Prevent SDK retries from consuming another native Task3 sampling attempt.
++///
++/// codex-client iterates over 0..=max_attempts, so zero allows only the initial send.
++fn apply_negi_task3_retry_pin(api_provider: &mut ApiProvider, native_task3_sampling: bool) {
++    if !native_task3_sampling {
++        return;
++    }
++
++    api_provider.retry.max_attempts = 0;
++    api_provider.retry.retry_429 = false;
++    api_provider.retry.retry_5xx = false;
++    api_provider.retry.retry_transport = false;
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -329,6 +348,10 @@
+     /// appends, or continuation requests), and must not send it between different turns.
+     /// An auth ownership change clears it so the new owner gets fresh routing state.
+     turn_state: Arc<OnceLock<String>>,
++    native_sampling_owner: Option<SamplingTurn>,
++    native_sampling_client: Option<SamplingClient>,
++    native_sampling_expiry: Option<tokio::task::JoinHandle<()>>,
++    native_auth_owner_generation: Option<u64>,
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -539,6 +562,7 @@
+         Self {
+             state: Arc::new(ModelClientState {
+                 thread_id,
++                native_sampling_session: None,
+                 provider: model_provider,
+                 workspace_routing,
+                 auth_env_telemetry,
+@@ -571,6 +595,65 @@
+         }
+     }
+ 
++    pub(crate) fn with_negi_task3_session(mut self) -> Result<Self> {
++        let state = Arc::get_mut(&mut self.state).ok_or_else(|| {
++            CodexErr::Fatal("Native Task3 client binding unavailable".to_string())
++        })?;
++        if state.native_sampling_session.is_some() {
++            return Err(CodexErr::Fatal(
++                "Native Task3 client binding unavailable".to_string(),
++            ));
++        }
++        let native_thread = state.thread_id.to_string();
++        state.native_sampling_session =
++            crate::negi_isolation::bind_task3_sampling_session(&native_thread)
++                .map_err(|_| {
++                    CodexErr::Fatal("Native Task3 client binding unavailable".to_string())
++                })?;
++        Ok(self)
++    }
++
++    pub(crate) fn native_sampling_session(&self) -> Option<&SamplingSession> {
++        self.state.native_sampling_session.as_ref()
++    }
++
++    fn assert_task3_sampling_request(
++        &self,
++        sampling_request: Option<&SamplingRequest>,
++    ) -> Result<()> {
++        crate::negi_isolation::assert_task3_sampling_request(
++            self.native_sampling_session(),
++            sampling_request,
++        )
++        .map_err(|_| {
++            CodexErr::Fatal("Native Task3 sampling request unavailable".to_string())
++        })
++    }
++
++    fn assert_negi_task3_responses_request(
++        &self,
++        request: &ResponsesApiRequest,
++        sampling_request: Option<&SamplingRequest>,
++    ) -> Result<()> {
++        assert_negi_task3_request(request)?;
++        self.assert_task3_sampling_request(sampling_request)
++    }
++
++    fn mark_task3_sampling_request_sent(
++        &self,
++        sampling_request: Option<&SamplingRequest>,
++    ) -> Result<()> {
++        match (self.native_sampling_session(), sampling_request) {
++            (Some(session), Some(request)) => request.mark_sent(session).map_err(|_| {
++                CodexErr::Fatal("Native Task3 sampling request unavailable".to_string())
++            }),
++            (None, None) => Ok(()),
++            _ => Err(CodexErr::Fatal(
++                "Native Task3 sampling request unavailable".to_string(),
++            )),
++        }
++    }
++
+     pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
+         self.executed_tool_calls = Some(recorder);
+         self
+@@ -641,6 +724,10 @@
+             client: self.clone(),
+             websocket_session,
+             turn_state: Arc::new(OnceLock::new()),
++            native_sampling_owner: None,
++            native_sampling_client: None,
++            native_sampling_expiry: None,
++            native_auth_owner_generation: None,
+         }
+     }
+ 
+@@ -760,6 +847,7 @@
+         effort: Option<ReasoningEffortConfig>,
+         session_telemetry: &SessionTelemetry,
+     ) -> Result<Vec<ApiMemorySummarizeOutput>> {
++        self.assert_task3_sampling_request(None)?;
+         if raw_memories.is_empty() {
+             return Ok(Vec::new());
+         }
+@@ -920,6 +1008,30 @@
+         service_tier: Option<String>,
+         responses_metadata: &CodexResponsesMetadata,
+         include_internal: bool,
++    ) -> Result<ResponsesApiRequest> {
++        self.build_responses_request_with_native_ticket(
++            prompt,
++            model_info,
++            effort,
++            summary,
++            service_tier,
++            responses_metadata,
++            include_internal,
++            None,
++        )
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn build_responses_request_with_native_ticket(
++        &self,
++        prompt: &Prompt,
++        model_info: &ModelInfo,
++        effort: Option<ReasoningEffortConfig>,
++        summary: ReasoningSummaryConfig,
++        service_tier: Option<String>,
++        responses_metadata: &CodexResponsesMetadata,
++        include_internal: bool,
++        sampling_request: Option<&SamplingRequest>,
+     ) -> Result<ResponsesApiRequest> {
+         let mut input = prompt.get_formatted_input_for_request(model_info);
+         if !self.reasoning_effort_override_enabled(model_info) {
+@@ -1033,7 +1145,7 @@
+             client_metadata: Some(client_metadata),
+             access_programs: None,
+         };
+-        assert_negi_task3_request(&request)?;
++        self.assert_negi_task3_responses_request(&request, sampling_request)?;
+         Ok(request)
+     }
+ 
+@@ -1077,7 +1189,7 @@
+         loop {
+             let revision = auth_changes.as_ref().map(|changes| *changes.borrow());
+             let auth = self.state.provider.auth().await;
+-            let (api_provider, redirect_policy) = match routing {
++            let (mut api_provider, redirect_policy) = match routing {
+                 ClientRouting::Workspace => {
+                     let resolved = self
+                         .state
+@@ -1091,6 +1203,10 @@
+                     ClientRedirectPolicy::Default,
+                 ),
+             };
++            apply_negi_task3_retry_pin(
++                &mut api_provider,
++                self.state.native_sampling_session.is_some(),
++            );
+             let resolved_auth = self
+                 .state
+                 .provider
+@@ -1364,6 +1480,7 @@
+ 
+ impl Drop for ModelClientSession {
+     fn drop(&mut self) {
++        self.finish_native_sampling();
+         let websocket_session = std::mem::take(&mut self.websocket_session);
+         self.client
+             .store_cached_websocket_session(websocket_session);
+@@ -1371,6 +1488,112 @@
+ }
+ 
+ impl ModelClientSession {
++    pub(crate) fn bind_native_sampling(
++        &mut self,
++        owner: Option<&SamplingTurn>,
++        sub_id: &str,
++        cancellation: CancellationToken,
++    ) -> Result<()> {
++        match (self.client.native_sampling_session(), owner) {
++            (None, None) => Ok(()),
++            (Some(session), Some(owner)) => {
++                if self.native_sampling_owner.is_some() || self.native_sampling_client.is_some() {
++                    if let Some(bound_owner) = &self.native_sampling_owner {
++                        bound_owner.revoke();
++                    } else if let Some(bound_client) = &self.native_sampling_client {
++                        bound_client.revoke();
++                    }
++                    return Err(CodexErr::Fatal(
++                        "Native Task3 client binding unavailable".to_string(),
++                    ));
++                }
++                let auth_owner_generation = self.client.auth_owner_generation().ok_or_else(|| {
++                    CodexErr::Fatal("Native Task3 client binding unavailable".to_string())
++                })?;
++                let deadline = crate::negi_isolation::task3_sampling_deadline().ok_or_else(|| {
++                    CodexErr::Fatal("Native Task3 client binding unavailable".to_string())
++                })?;
++                let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
++                    CodexErr::Fatal("Native Task3 client binding unavailable".to_string())
++                })?;
++                let client = owner
++                    .bind_client(session, sub_id, cancellation)
++                    .map_err(|_| {
++                        CodexErr::Fatal("Native Task3 client binding unavailable".to_string())
++                    })?;
++                let expiry_owner = owner.clone();
++                let expiry = runtime.spawn(async move {
++                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
++                    expiry_owner.revoke();
++                });
++                self.native_sampling_owner = Some(owner.clone());
++                self.native_sampling_client = Some(client);
++                self.native_sampling_expiry = Some(expiry);
++                self.native_auth_owner_generation = Some(auth_owner_generation);
++                Ok(())
++            }
++            _ => Err(CodexErr::Fatal(
++                "Native Task3 client binding unavailable".to_string(),
++            )),
++        }
++    }
++
++    pub(crate) fn finish_native_sampling(&mut self) {
++        if let Some(expiry) = self.native_sampling_expiry.take() {
++            expiry.abort();
++        }
++        if let Some(owner) = self.native_sampling_owner.take() {
++            owner.revoke();
++        }
++        self.native_sampling_client.take();
++        self.native_auth_owner_generation = None;
++    }
++
++    fn assert_native_sampling_request(
++        &self,
++        sampling_request: Option<&SamplingRequest>,
++    ) -> Result<()> {
++        self.client.assert_task3_sampling_request(sampling_request)?;
++        if crate::negi_isolation::task3_sampling_deadline()
++            .is_some_and(|deadline| Instant::now() >= deadline)
++        {
++            return Err(CodexErr::Fatal(
++                "Native Task3 sampling request unavailable".to_string(),
++            ));
++        }
++        if self.client.native_sampling_session().is_some() {
++            let expected = self.native_auth_owner_generation.ok_or_else(|| {
++                CodexErr::Fatal("Native Task3 sampling request unavailable".to_string())
++            })?;
++            if self.client.auth_owner_generation() != Some(expected) {
++                return Err(CodexErr::Fatal(
++                    "Native Task3 sampling request unavailable".to_string(),
++                ));
++            }
++        } else if self.native_auth_owner_generation.is_some() {
++            return Err(CodexErr::Fatal(
++                "Native Task3 sampling request unavailable".to_string(),
++            ));
++        }
++        Ok(())
++    }
++
++    fn assert_native_sampling_setup(
++        &self,
++        sampling_request: Option<&SamplingRequest>,
++        setup_auth_owner_generation: Option<u64>,
++    ) -> Result<()> {
++        self.assert_native_sampling_request(sampling_request)?;
++        if self.client.native_sampling_session().is_some()
++            && self.native_auth_owner_generation != setup_auth_owner_generation
++        {
++            return Err(CodexErr::Fatal(
++                "Native Task3 sampling request unavailable".to_string(),
++            ));
++        }
++        Ok(())
++    }
++
+     pub(crate) fn inference_tools_changed(&self, tools: &Arc<[ToolSpec]>) -> bool {
+         let previous = self
+             .client
+@@ -1496,7 +1719,10 @@
+         session_telemetry: &SessionTelemetry,
+         responses_metadata: &CodexResponsesMetadata,
+     ) -> Result<()> {
+-        if !self.client.responses_websocket_enabled() {
++        if self.client.native_sampling_session().is_some()
++            || crate::negi_isolation::task3_sampling_deadline().is_some()
++            || !self.client.responses_websocket_enabled()
++        {
+             return Ok(());
+         }
+         let provider = Arc::clone(&self.client.state.provider);
+@@ -1693,6 +1919,7 @@
+         service_tier: Option<String>,
+         responses_metadata: &CodexResponsesMetadata,
+         inference_trace: &InferenceTraceContext,
++        sampling_request: Option<&SamplingRequest>,
+     ) -> Result<ResponseStream> {
+         let auth_manager = self.client.state.provider.auth_manager();
+         let mut auth_recovery = auth_manager
+@@ -1701,10 +1928,13 @@
+         let mut provider_auth_recovery_attempted = false;
+         let mut pending_retry = PendingUnauthorizedRetry::default();
+         loop {
++            self.assert_native_sampling_request(sampling_request)?;
+             let client_setup = self
+                 .client
+                 .current_client_setup(ClientRouting::Workspace)
+                 .await?;
++            self.assert_native_sampling_setup(sampling_request, client_setup.auth_owner_generation)?;
++            let setup_auth_owner_generation = client_setup.auth_owner_generation;
+             let include_internal = self
+                 .client
+                 .state
+@@ -1739,8 +1969,9 @@
+                     model_info.use_responses_lite,
+                 )
+                 .await;
+-
+-            let mut request = self.client.build_responses_request(
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
++
++            let mut request = self.client.build_responses_request_with_native_ticket(
+                 prompt,
+                 model_info,
+                 effort.clone(),
+@@ -1748,7 +1979,9 @@
+                 service_tier.clone(),
+                 responses_metadata,
+                 include_internal,
++                sampling_request,
+             )?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+             self.client.set_guardian_metadata(
+                 &mut request.client_metadata,
+                 responses_metadata.parent_response_id.as_deref(),
+@@ -1788,6 +2021,9 @@
+                 codex_extension_api::ModelRequestKind::Generation,
+                 &mut request.client_metadata,
+             );
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+             let inference_trace_attempt = inference_trace.start_attempt();
+             inference_trace_attempt.add_request_headers(&mut options.extra_headers);
+             if let Some(input) = tool_metadata::bounded_input(&request, &request.input) {
+@@ -1796,6 +2032,8 @@
+                 }
+                 request.input = input;
+             }
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
+             inference_trace_attempt.record_started(&request);
+             let client = ApiResponsesClient::new(
+                 transport,
+@@ -1803,8 +2041,12 @@
+                 client_setup.api_auth,
+             )
+             .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
+-            assert_negi_task3_request(&request)?;
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
++            self.client
++                .mark_task3_sampling_request_sent(sampling_request)?;
+             let stream_result = client.stream_request(request, options).await;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+ 
+             match stream_result {
+                 Ok(stream) => {
+@@ -1831,6 +2073,13 @@
+                         response_debug_context.request_id.as_deref(),
+                         /*output_items*/ &[],
+                     );
++                    if sampling_request.is_some() {
++                        return Err(self
++                            .client
++                            .state
++                            .provider
++                            .map_api_error(ApiError::Transport(unauthorized_transport)));
++                    }
+                     pending_retry = PendingUnauthorizedRetry::from_recovery(
+                         handle_unauthorized(
+                             unauthorized_transport,
+@@ -1887,6 +2136,7 @@
+         warmup: bool,
+         request_trace: Option<W3cTraceContext>,
+         inference_trace: &InferenceTraceContext,
++        sampling_request: Option<&SamplingRequest>,
+     ) -> Result<WebsocketStreamOutcome> {
+         let after_prewarm = !warmup && self.websocket_session.last_response_from_untraced_warmup;
+         let provider = Arc::clone(&self.client.state.provider);
+@@ -1898,10 +2148,13 @@
+         let mut provider_auth_recovery_attempted = false;
+         let mut pending_retry = PendingUnauthorizedRetry::default();
+         loop {
++            self.assert_native_sampling_request(sampling_request)?;
+             let client_setup = self
+                 .client
+                 .current_client_setup(ClientRouting::Workspace)
+                 .await?;
++            self.assert_native_sampling_setup(sampling_request, client_setup.auth_owner_generation)?;
++            let setup_auth_owner_generation = client_setup.auth_owner_generation;
+             let include_internal = self
+                 .client
+                 .state
+@@ -1917,7 +2170,7 @@
+                 client_setup.agent_identity_telemetry.clone(),
+                 pending_retry,
+             );
+-            let mut request = self.client.build_responses_request(
++            let mut request = self.client.build_responses_request_with_native_ticket(
+                 prompt,
+                 model_info,
+                 effort.clone(),
+@@ -1925,7 +2178,9 @@
+                 service_tier.clone(),
+                 responses_metadata,
+                 include_internal,
++                sampling_request,
+             )?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+             if is_guardian_reviewer(&responses_headers) {
+                 request.service_tier = None;
+             }
+@@ -1947,8 +2202,10 @@
+             } else {
+                 session_telemetry_for_request(session_telemetry, &request)
+             };
+-            assert_negi_task3_request(&request)?;
+-            match self
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
++            let connection_result = self
+                 .websocket_connection(WebsocketConnectParams {
+                     session_telemetry,
+                     api_provider: client_setup.api_provider,
+@@ -1961,7 +2218,9 @@
+                     responses_headers: &responses_headers,
+                 })
+                 .await
+-            {
++                .map(|_| ());
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
++            match connection_result {
+                 Ok(_) => {}
+                 Err(ApiError::Transport(TransportError::Http { status, .. }))
+                     if status == StatusCode::UPGRADE_REQUIRED =>
+@@ -1971,18 +2230,18 @@
+                 Err(ApiError::Transport(unauthorized_transport))
+                     if provider.is_recoverable_auth_error(&unauthorized_transport) =>
+                 {
+-                    pending_retry = PendingUnauthorizedRetry::from_recovery(
+-                        handle_unauthorized(
+-                            unauthorized_transport,
+-                            &mut auth_recovery,
+-                            &mut provider_auth_recovery_attempted,
+-                            session_telemetry,
+-                            &provider,
+-                            self.client.event_sender.as_ref(),
+-                            responses_metadata.turn_id.as_deref(),
+-                        )
+-                        .await?,
+-                    );
++                    let recovery = handle_unauthorized(
++                        unauthorized_transport,
++                        &mut auth_recovery,
++                        &mut provider_auth_recovery_attempted,
++                        session_telemetry,
++                        &provider,
++                        self.client.event_sender.as_ref(),
++                        responses_metadata.turn_id.as_deref(),
++                    )
++                    .await?;
++                    self.assert_native_sampling_request(sampling_request)?;
++                    pending_retry = PendingUnauthorizedRetry::from_recovery(recovery);
+                     continue;
+                 }
+                 Err(err) => return Err(provider.map_api_error(err)),
+@@ -2081,6 +2340,9 @@
+                 },
+                 &mut ws_payload.client_metadata,
+             );
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+             let mut ws_request = ResponsesWsRequest::ResponseCreate(ws_payload);
+             stamp_ws_stream_request_start_ms(&mut ws_request);
+             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
+@@ -2095,6 +2357,9 @@
+             if !previous_response_id_from_untraced_warmup {
+                 inference_trace_attempt.record_started(&ws_request);
+             }
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+ 
+             let websocket_connection =
+                 self.websocket_session.connection.as_ref().ok_or_else(|| {
+@@ -2115,14 +2380,29 @@
+                     ),
+                 ],
+             );
+-            assert_negi_task3_request(&request)?;
++            self.client
++                .assert_negi_task3_responses_request(&request, sampling_request)?;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
++            self.client
++                .mark_task3_sampling_request_sent(sampling_request)?;
++            let native_cancellation = if let Some(request) = sampling_request {
++                let cancellation = request.cancellation().map_err(|_| {
++                    CodexErr::Fatal("Native Task3 sampling request unavailable".to_string())
++                })?;
++                let deadline = crate::negi_isolation::task3_sampling_deadline().ok_or_else(|| {
++                    CodexErr::Fatal("Native Task3 sampling request unavailable".to_string())
++                })?;
++                Some((cancellation, deadline))
++            } else { None };
+             let stream_result = websocket_connection
+-                .stream_request(
++                .stream_request_with_cancellation(
+                     ws_request,
+                     self.websocket_session.connection_reused(),
+                     Some(Arc::clone(&self.turn_state)),
++                    native_cancellation,
+                 )
+                 .await;
++            self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+             if let Some(original_item_ids) = original_item_ids {
+                 for (item, original_item_id) in request.input.iter_mut().zip(original_item_ids) {
+                     item.set_id(original_item_id);
+@@ -2210,7 +2490,10 @@
+         service_tier: Option<String>,
+         responses_metadata: &CodexResponsesMetadata,
+     ) -> Result<()> {
+-        if !self.client.responses_websocket_enabled() {
++        if self.client.native_sampling_session().is_some()
++            || crate::negi_isolation::task3_sampling_deadline().is_some()
++            || !self.client.responses_websocket_enabled()
++        {
+             return Ok(());
+         }
+         if self.is_websocket_prewarmed().await {
+@@ -2230,6 +2513,7 @@
+                 /*warmup*/ true,
+                 current_span_w3c_trace_context(),
+                 &disabled_trace,
++                None,
+             )
+             .await
+         {
+@@ -2272,6 +2556,92 @@
+         responses_metadata: &CodexResponsesMetadata,
+         inference_trace: &InferenceTraceContext,
+     ) -> Result<ResponseStream> {
++        self.stream_with_task3_owner(
++            None,
++            prompt,
++            model_info,
++            session_telemetry,
++            effort,
++            summary,
++            service_tier,
++            responses_metadata,
++            inference_trace,
++        )
++        .await
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) async fn stream_with_task3_owner(
++        &mut self,
++        owner: Option<&SamplingTurn>,
++        prompt: &Prompt,
++        model_info: &ModelInfo,
++        session_telemetry: &SessionTelemetry,
++        effort: Option<ReasoningEffortConfig>,
++        summary: ReasoningSummaryConfig,
++        service_tier: Option<String>,
++        responses_metadata: &CodexResponsesMetadata,
++        inference_trace: &InferenceTraceContext,
++    ) -> Result<ResponseStream> {
++        let sampling_request = self.begin_task3_sampling_request(owner)?;
++        let mut stream = self
++            .stream_with_sampling_request(
++                prompt,
++                model_info,
++                session_telemetry,
++                effort,
++                summary,
++                service_tier,
++                responses_metadata,
++                inference_trace,
++                sampling_request.as_ref(),
++            )
++            .await?;
++        stream.task3_sampling_request = sampling_request;
++        stream.task3_sampling_completed = false;
++        Ok(stream)
++    }
++
++    fn begin_task3_sampling_request(
++        &self,
++        owner: Option<&SamplingTurn>,
++    ) -> Result<Option<SamplingRequest>> {
++        if owner.is_none() {
++            self.client.assert_task3_sampling_request(None)?;
++        }
++        match (
++            self.client.native_sampling_session(),
++            self.native_sampling_client.as_ref(),
++            self.native_sampling_owner.as_ref(),
++            owner,
++        ) {
++            (None, None, None, None) => Ok(None),
++            (Some(_), Some(client), Some(_), Some(owner)) => {
++                let request = client.begin_request(owner).map_err(|_| {
++                    CodexErr::Fatal("Native Task3 sampling request unavailable".to_string())
++                })?;
++                self.assert_native_sampling_request(Some(&request))?;
++                Ok(Some(request))
++            }
++            _ => Err(CodexErr::Fatal(
++                "Native Task3 sampling request unavailable".to_string(),
++            )),
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    async fn stream_with_sampling_request(
++        &mut self,
++        prompt: &Prompt,
++        model_info: &ModelInfo,
++        session_telemetry: &SessionTelemetry,
++        effort: Option<ReasoningEffortConfig>,
++        summary: ReasoningSummaryConfig,
++        service_tier: Option<String>,
++        responses_metadata: &CodexResponsesMetadata,
++        inference_trace: &InferenceTraceContext,
++        sampling_request: Option<&SamplingRequest>,
++    ) -> Result<ResponseStream> {
+         let wire_api = self.client.state.provider.info().wire_api;
+         match wire_api {
+             WireApi::Responses => {
+@@ -2289,6 +2659,7 @@
+                             /*warmup*/ false,
+                             request_trace,
+                             inference_trace,
++                            sampling_request,
+                         )
+                         .await?
+                     {
+@@ -2308,6 +2679,7 @@
+                     service_tier,
+                     responses_metadata,
+                     inference_trace,
++                    sampling_request,
+                 )
+                 .await
+             }
+@@ -2558,6 +2930,8 @@
+             rx_event,
+             interrupt: None,
+             consumer_dropped: consumer_dropped_for_stream,
++            task3_sampling_request: None,
++            task3_sampling_completed: false,
+         },
+         rx_last_response,
+     )
+--- a/codex-rs/core/src/client_common.rs
++++ b/codex-rs/core/src/client_common.rs
+@@ -1,4 +1,6 @@
+ pub use codex_api::ResponseEvent;
++use crate::negi_task3_sampling::SamplingRequest;
++use codex_protocol::error::CodexErr;
+ use codex_protocol::error::Result;
+ use codex_protocol::models::BaseInstructions;
+ use codex_protocol::models::ContentItem;
+@@ -121,18 +123,49 @@
+     /// Signals the mapper task that the consumer stopped polling before the
+     /// provider stream reached its own terminal event.
+     pub(crate) consumer_dropped: CancellationToken,
++    /// Opaque native ownership retained for the lifetime of a sampling request.
++    pub(crate) task3_sampling_request: Option<SamplingRequest>,
++    /// A native response stream is terminal after its first completed event.
++    pub(crate) task3_sampling_completed: bool,
+ }
+ 
+ impl Stream for ResponseStream {
+     type Item = Result<ResponseEvent>;
+ 
+     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+-        self.rx_event.poll_recv(cx)
++        let this = self.as_mut().get_mut();
++        if this.task3_sampling_completed {
++            return Poll::Ready(None);
++        }
++        let event = this.rx_event.poll_recv(cx);
++        match &event {
++            Poll::Ready(Some(Ok(ResponseEvent::Completed { .. }))) => {
++                if let Some(request) = this.task3_sampling_request.as_mut() {
++                    if request.complete().is_err() {
++                        this.task3_sampling_request.take();
++                        this.task3_sampling_completed = true;
++                        return Poll::Ready(Some(Err(CodexErr::Fatal(
++                            "Native Task3 sampling request unavailable".to_string(),
++                        ))));
++                    }
++                    this.task3_sampling_completed = true;
++                }
++            }
++            Poll::Ready(Some(Err(_))) | Poll::Ready(None) => {
++                if this.task3_sampling_request.is_some() {
++                    this.task3_sampling_request.take();
++                    this.task3_sampling_completed = true;
++                }
++            }
++            Poll::Pending | Poll::Ready(Some(Ok(_))) => {}
++        }
++        event
+     }
+ }
+ 
+ impl Drop for ResponseStream {
+     fn drop(&mut self) {
++        self.task3_sampling_request.take();
+         self.consumer_dropped.cancel();
+     }
+ }
+--- a/codex-rs/core/src/client_common_tests.rs
++++ b/codex-rs/core/src/client_common_tests.rs
+@@ -7,11 +7,89 @@
+ use codex_protocol::models::FunctionCallOutputPayload;
+ use codex_protocol::models::ImageDetail;
+ use codex_protocol::models::ImageReference;
++use futures::StreamExt;
+ use pretty_assertions::assert_eq;
+ use serde_json::value::RawValue;
+ use std::sync::Arc;
+ 
+ use super::*;
++
++fn native_sampling_fixture() -> (
++    crate::negi_task3_sampling::SamplingSession,
++    crate::negi_task3_sampling::SamplingTurn,
++    crate::negi_task3_sampling::SamplingClient,
++) {
++    use crate::negi_task3_sampling::SamplingRegistry;
++    use tokio_util::sync::CancellationToken;
++
++    let registry = Arc::new(SamplingRegistry::default());
++    registry.reserve_thread(7, "native-thread").unwrap();
++    let session = registry.bind_session("native-thread").unwrap();
++    registry.reserve_turn(7, "native-thread").unwrap();
++    let turn = session
++        .queue_turn("native-turn")
++        .unwrap()
++        .accept(&session, "native-turn")
++        .unwrap();
++    let client = turn
++        .bind_client(&session, "native-turn", CancellationToken::new())
++        .unwrap();
++    (session, turn, client)
++}
++
++#[tokio::test]
++async fn negi_response_stream_releases_native_request_after_completed_event() {
++    let (session, turn, client) = native_sampling_fixture();
++    let request = client.begin_request(&turn).unwrap();
++    request.mark_sent(&session).unwrap();
++    let (tx_event, rx_event) = tokio::sync::mpsc::channel(1);
++    let mut stream = ResponseStream {
++        rx_event,
++        interrupt: None,
++        consumer_dropped: tokio_util::sync::CancellationToken::new(),
++        task3_sampling_request: Some(request),
++        task3_sampling_completed: false,
++    };
++    tx_event
++        .send(Ok(ResponseEvent::Completed {
++            response_id: "resp".to_string(),
++            token_usage: None,
++            usage_metadata: None,
++            end_turn: None,
++        }))
++        .await
++        .unwrap();
++
++    assert!(matches!(
++        stream.next().await,
++        Some(Ok(ResponseEvent::Completed { .. }))
++    ));
++    let mut next_request = client.begin_request(&turn).unwrap();
++    next_request.mark_sent(&session).unwrap();
++    next_request.complete().unwrap();
++
++    tx_event
++        .send(Ok(ResponseEvent::OutputTextDelta("late".to_string())))
++        .await
++        .unwrap();
++    assert!(stream.next().await.is_none());
++}
++
++#[test]
++fn negi_dropping_incomplete_response_stream_revokes_native_request() {
++    let (_session, turn, client) = native_sampling_fixture();
++    let request = client.begin_request(&turn).unwrap();
++    let (_tx_event, rx_event) = tokio::sync::mpsc::channel(1);
++    drop(ResponseStream {
++        rx_event,
++        interrupt: None,
++        consumer_dropped: tokio_util::sync::CancellationToken::new(),
++        task3_sampling_request: Some(request),
++        task3_sampling_completed: false,
++    });
++
++    assert!(client.begin_request(&turn).is_err());
++}
+ 
+ fn empty_tools() -> Arc<RawValue> {
+     Arc::from(RawValue::from_string("[]".to_string()).expect("valid tool JSON"))
+--- a/codex-rs/core/src/client_tests.rs
++++ b/codex-rs/core/src/client_tests.rs
+@@ -1325,6 +1325,44 @@
+ }
+ 
+ #[test]
++fn negi_task3_provider_retry_pin_disables_sdk_retries_only_when_active() {
++    let provider_info = test_model_provider();
++    let configured_provider = provider_info
++        .info()
++        .to_api_provider(None)
++        .expect("test provider configuration");
++    assert!(configured_provider.retry.max_attempts > 0);
++    assert!(configured_provider.retry.retry_5xx);
++    assert!(configured_provider.retry.retry_transport);
++
++    let mut task3_provider = configured_provider.clone();
++    super::apply_negi_task3_retry_pin(&mut task3_provider, true);
++    assert_eq!(task3_provider.retry.max_attempts, 0);
++    assert!(!task3_provider.retry.retry_429);
++    assert!(!task3_provider.retry.retry_5xx);
++    assert!(!task3_provider.retry.retry_transport);
++
++    let mut regular_provider = configured_provider.clone();
++    super::apply_negi_task3_retry_pin(&mut regular_provider, false);
++    assert_eq!(
++        regular_provider.retry.max_attempts,
++        configured_provider.retry.max_attempts,
++    );
++    assert_eq!(
++        regular_provider.retry.retry_429,
++        configured_provider.retry.retry_429,
++    );
++    assert_eq!(
++        regular_provider.retry.retry_5xx,
++        configured_provider.retry.retry_5xx,
++    );
++    assert_eq!(
++        regular_provider.retry.retry_transport,
++        configured_provider.retry.retry_transport,
++    );
++}
++
++#[test]
+ fn task3_final_request_guard_accepts_exact_effort_and_legacy_policy() -> anyhow::Result<()> {
+     let model_info = task3_test_model_info();
+     let request = build_task3_responses_request(&model_info, Some(ReasoningEffort::Medium))?;
+--- a/codex-rs/core/src/codex_delegate.rs
++++ b/codex-rs/core/src/codex_delegate.rs
+@@ -195,6 +195,7 @@
+ 
+     // Forward public events from the sub-agent to the consumer.
+     let caller_io = SessionIo {
++        native_sampling: io.native_sampling.clone(),
+         tx_sub: tx_ops,
+         rx_event: rx_sub,
+         agent_status: io.agent_status.clone(),
+@@ -289,6 +290,7 @@
+             if should_shutdown {
+                 let _ = ops_tx
+                     .send(Submission {
++                        native_sampling: None,
+                         id: "shutdown".to_string(),
+                         op: Op::Shutdown {},
+                         turn_extension_init: None,
+@@ -309,10 +311,12 @@
+     // receiver to close it immediately.
+     let (tx_closed, rx_closed) = async_channel::bounded(SUBMISSION_CHANNEL_CAPACITY);
+     drop(rx_closed);
++    let native_sampling = session.services.model_client.native_sampling_session().cloned();
+ 
+     Ok((
+         session,
+         SessionIo {
++            native_sampling,
+             rx_event: rx_bridge,
+             tx_sub: tx_closed,
+             agent_status,
+--- a/codex-rs/core/src/codex_delegate_tests.rs
++++ b/codex-rs/core/src/codex_delegate_tests.rs
+@@ -40,6 +40,7 @@
+     let (tx_sub, rx_sub) = bounded(SUBMISSION_CHANNEL_CAPACITY);
+     let (_agent_status_tx, agent_status) = watch::channel(AgentStatus::PendingInit);
+     let io = Arc::new(SessionIo {
++        native_sampling: None,
+         tx_sub,
+         rx_event: rx_events,
+         agent_status,
+@@ -137,6 +138,7 @@
+     let (_tx_events, rx_events) = bounded(SUBMISSION_CHANNEL_CAPACITY);
+     let (_agent_status_tx, agent_status) = watch::channel(AgentStatus::PendingInit);
+     let io = Arc::new(SessionIo {
++        native_sampling: None,
+         tx_sub,
+         rx_event: rx_events,
+         agent_status,
+@@ -147,6 +149,7 @@
+     let forward = tokio::spawn(forward_ops(Arc::clone(&io), rx_ops, cancel));
+ 
+     let submission = Submission {
++        native_sampling: None,
+         id: "sub-1".to_string(),
+         op: Op::Interrupt,
+         turn_extension_init: None,
+--- a/codex-rs/core/src/codex_thread.rs
++++ b/codex-rs/core/src/codex_thread.rs
+@@ -534,6 +534,7 @@
+         self.io
+             .tx_sub
+             .send(Submission {
++                native_sampling: None,
+                 id: new_submission_id(),
+                 op: Op::SuspendTurnAndShutdown { reply },
+                 turn_extension_init: None,
+--- a/codex-rs/core/src/compact_remote_v2.rs
++++ b/codex-rs/core/src/compact_remote_v2.rs
+@@ -837,6 +837,8 @@
+             rx_event,
+             interrupt: None,
+             consumer_dropped: CancellationToken::new(),
++            task3_sampling_request: None,
++            task3_sampling_completed: false,
+         }
+     }
+ 
+--- a/codex-rs/core/src/guardian/review_session_setup.rs
++++ b/codex-rs/core/src/guardian/review_session_setup.rs
+@@ -174,6 +174,7 @@
+     ) -> GuardianReviewSession {
+         let session = Arc::clone(&thread.session);
+         let io = SessionIo {
++        native_sampling: thread.io.native_sampling.clone(),
+             tx_sub: thread.io.tx_sub.clone(),
+             rx_event: thread.io.rx_event.clone(),
+             agent_status: thread.io.agent_status.clone(),
+--- a/codex-rs/core/src/guardian/review_session_tests.rs
++++ b/codex-rs/core/src/guardian/review_session_tests.rs
+@@ -151,6 +151,7 @@
+         GuardianReviewSession {
+             session,
+             io: SessionIo {
++                native_sampling: None,
+                 tx_sub,
+                 rx_event,
+                 agent_status,
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -86,6 +86,7 @@
+ pub mod negi_task3;
+ pub mod negi_task3_startup;
+ pub mod negi_task3_admission;
++pub(crate) mod negi_task3_sampling;
+ pub mod connectors;
+ pub mod context;
+ mod context_manager;
+--- a/codex-rs/core/src/model_request_tests.rs
++++ b/codex-rs/core/src/model_request_tests.rs
+@@ -33,6 +33,8 @@
+                 rx_event,
+                 interrupt: None,
+                 consumer_dropped,
++                task3_sampling_request: None,
++                task3_sampling_completed: false,
+             }
+             .map(|event| {
+                 event.map_err(|error| {
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -39,6 +39,7 @@
+     deadline: Instant,
+     signed_startup: Option<crate::negi_task3_startup::VerifiedTask3Startup>,
+     admission: Option<crate::negi_task3_admission::NativeTask3Admission>,
++    sampling: Arc<crate::negi_task3_sampling::SamplingRegistry>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -191,6 +192,7 @@
+                 deadline,
+                 signed_startup: None,
+                 admission: None,
++                sampling: Arc::new(crate::negi_task3_sampling::SamplingRegistry::default()),
+             })),
+         };
+         isolation.assert_live()?;
+@@ -707,6 +709,46 @@
+     Ok(())
+ }
+ 
++
++// Original process-only bridges. No wire request can install a registry/handle.
++fn task3_sampling_registry() -> io::Result<&'static Arc<crate::negi_task3_sampling::SamplingRegistry>> {
++    let host = get().ok_or_else(|| io::Error::other("Task3 native host absent"))?;
++    host.assert_live()?;
++    let task = host.task3.as_ref().ok_or_else(|| io::Error::other("Task3 native host absent"))?;
++    if task.signed_startup.is_none() || task.admission.is_none() { return Err(io::Error::other("Task3 original admission absent")); }
++    Ok(&task.sampling)
++}
++pub fn task3_sampling_reserve_thread(connection: u64, native_thread: &str) -> io::Result<()> {
++    assert_task3_admission_recorded(connection)?;
++    task3_sampling_registry()?.reserve_thread(connection, native_thread)
++}
++pub fn task3_sampling_reserve_turn(connection: u64, native_thread: &str) -> io::Result<()> {
++    assert_task3_admission_recorded(connection)?;
++    task3_sampling_registry()?.reserve_turn(connection, native_thread)
++}
++pub fn task3_sampling_connection_closed(connection: u64) {
++    if let Some(task) = get().and_then(|host| host.task3.as_ref()) { task.sampling.revoke_connection(connection); }
++}
++pub(crate) fn bind_task3_sampling_session(native_thread: &str) -> io::Result<Option<crate::negi_task3_sampling::SamplingSession>> {
++    if get().and_then(HostIsolation::task3_policy).is_none() { return Ok(None); }
++    task3_sampling_registry()?.bind_session(native_thread).map(Some)
++}
++pub(crate) fn assert_task3_sampling_request(session: Option<&crate::negi_task3_sampling::SamplingSession>,
++    request: Option<&crate::negi_task3_sampling::SamplingRequest>) -> io::Result<()> {
++    if get().and_then(HostIsolation::task3_policy).is_none() { return Ok(()); }
++    let session = session.ok_or_else(|| io::Error::other("Original Task3 sampler session required"))?;
++    session.assert_registry(task3_sampling_registry()?)?;
++    request.ok_or_else(|| io::Error::other("Original Task3 sampler request required"))?.assert_live(session)
++}
++pub(crate) fn assert_task3_turn_context(session: Option<&crate::negi_task3_sampling::SamplingSession>,
++    owner: Option<&crate::negi_task3_sampling::SamplingTurn>, thread: &str, turn: &str) -> io::Result<()> {
++    if get().and_then(HostIsolation::task3_policy).is_none() { return Ok(()); }
++    let session = session.ok_or_else(|| io::Error::other("Original Task3 session required"))?;
++    session.assert_registry(task3_sampling_registry()?)?; session.assert_thread(thread)?;
++    owner.ok_or_else(|| io::Error::other("Original Task3 turn required"))?.assert_context(session, turn)
++}
++pub(crate) fn task3_sampling_deadline() -> Option<Instant> { Some(get()?.task3.as_ref()?.deadline) }
++
+ pub(crate) fn assert_sampling_allowed_for(
+     isolation: Option<&HostIsolation>,
+     model: &str,
+@@ -898,6 +940,7 @@
+             task_checkout: Some(checkout), task_read_profile: Some(profile),
+             task3: Some(Arc::new(Task3Isolation {
+                 policy, raw_sha256, deadline: Instant::now() + Duration::from_secs(60), signed_startup: None, admission: None,
++                sampling: Arc::new(crate::negi_task3_sampling::SamplingRegistry::default()),
+             })),
+         }
+     }
+--- /dev/null
++++ b/codex-rs/core/src/negi_task3_sampling.rs
+@@ -0,0 +1,290 @@
++//! Native-only ownership from the original RPC through Core's queue and sampler.
++//! These handles have no wire representation. IDs in JSON cannot recreate them.
++use std::io;
++use std::sync::{Arc, Mutex, OnceLock, Weak};
++use std::sync::atomic::{AtomicBool, Ordering};
++use tokio_util::sync::CancellationToken;
++
++fn invalid() -> io::Error { io::Error::other("Original native Task3 sampling unavailable") }
++fn identifier(value: &str) -> bool {
++    !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
++}
++
++#[derive(Default)]
++struct State {
++    revoked: bool,
++    connection: Option<u64>,
++    thread: Option<String>,
++    session: Option<Weak<SessionIdentity>>,
++    turn_reserved: bool,
++    turn: Option<Weak<TurnIdentity>>,
++}
++#[derive(Default)]
++pub(crate) struct SamplingRegistry(Mutex<State>);
++struct SessionIdentity {
++    registry: Arc<SamplingRegistry>,
++    thread: String,
++    generation: [u8; 32],
++}
++#[derive(Clone)]
++pub(crate) struct SamplingSession(Arc<SessionIdentity>);
++struct TurnIdentity {
++    session: SamplingSession,
++    id: String,
++    generation: [u8; 32],
++    accepted: AtomicBool,
++    cancellation: OnceLock<CancellationToken>,
++    client: OnceLock<[u8; 32]>,
++    requests: Mutex<RequestState>,
++}
++#[derive(Default)]
++struct RequestState { generation: u64, active: Option<(u64, [u8; 32])> }
++/// Queue sideband, owned by exactly one Core-generated submission.
++pub(crate) struct QueuedSamplingTurn(Option<Arc<TurnIdentity>>);
++#[derive(Clone)]
++pub(crate) struct SamplingTurn(Arc<TurnIdentity>);
++pub(crate) struct SamplingClient { turn: SamplingTurn, generation: [u8; 32] }
++pub(crate) struct SamplingRequest {
++    turn: SamplingTurn,
++    client: [u8; 32],
++    generation: u64,
++    nonce: [u8; 32],
++    sent: AtomicBool,
++    completed: bool,
++}
++macro_rules! opaque_debug {
++    ($($name:ty),+ $(,)?) => { $(impl std::fmt::Debug for $name {
++        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            f.debug_struct(stringify!($name)).finish_non_exhaustive()
++        }
++    })+ };
++}
++opaque_debug!(SamplingRegistry, SamplingSession, QueuedSamplingTurn, SamplingTurn, SamplingClient, SamplingRequest);
++
++impl SamplingRegistry {
++    fn checked<T>(&self, operation: impl FnOnce(&mut State) -> io::Result<T>) -> io::Result<T> {
++        let result = {
++            let mut state = self.0.lock().map_err(|_| invalid())?;
++            if state.revoked { return Err(invalid()); }
++            operation(&mut state)
++        };
++        if result.is_err() { self.revoke(); }
++        result
++    }
++    pub(crate) fn reserve_thread(&self, connection: u64, thread: &str) -> io::Result<()> {
++        self.checked(|state| {
++            if state.connection.is_some() || !identifier(thread) { return Err(invalid()); }
++            state.connection = Some(connection); state.thread = Some(thread.to_owned()); Ok(())
++        })
++    }
++    pub(crate) fn bind_session(self: &Arc<Self>, thread: &str) -> io::Result<SamplingSession> {
++        self.checked(|state| {
++            if state.thread.as_deref() != Some(thread) || state.session.is_some() { return Err(invalid()); }
++            let session = SamplingSession(Arc::new(SessionIdentity {
++                registry: Arc::clone(self), thread: thread.to_owned(), generation: rand::random(),
++            }));
++            state.session = Some(Arc::downgrade(&session.0)); Ok(session)
++        })
++    }
++    pub(crate) fn reserve_turn(&self, connection: u64, thread: &str) -> io::Result<()> {
++        self.checked(|state| {
++            if state.connection != Some(connection) || state.thread.as_deref() != Some(thread) ||
++                state.session.as_ref().and_then(Weak::upgrade).is_none() || state.turn_reserved || state.turn.is_some() {
++                return Err(invalid());
++            }
++            state.turn_reserved = true; Ok(())
++        })
++    }
++    pub(crate) fn revoke_connection(&self, connection: u64) {
++        let matches = self.0.lock().is_ok_and(|state| state.connection == Some(connection));
++        if matches { self.revoke(); }
++    }
++    fn revoke(&self) {
++        let turn = {
++            let Ok(mut state) = self.0.lock() else { return; };
++            state.revoked = true; state.turn.as_ref().and_then(Weak::upgrade)
++        };
++        if let Some(turn) = turn && let Some(token) = turn.cancellation.get() { token.cancel(); }
++    }
++}
++impl SamplingSession {
++    fn same(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.0, &other.0) && self.0.generation == other.0.generation
++    }
++    pub(crate) fn assert_registry(&self, registry: &Arc<SamplingRegistry>) -> io::Result<()> {
++        if !Arc::ptr_eq(&self.0.registry, registry) { return Err(invalid()); }
++        self.assert_thread(&self.0.thread)
++    }
++    pub(crate) fn assert_thread(&self, thread: &str) -> io::Result<()> {
++        self.0.registry.checked(|state| {
++            let original = state.session.as_ref().and_then(Weak::upgrade).ok_or_else(invalid)?;
++            if !Arc::ptr_eq(&original, &self.0) || self.0.thread != thread { return Err(invalid()); }
++            Ok(())
++        })
++    }
++    pub(crate) fn queue_turn(&self, id: &str) -> io::Result<QueuedSamplingTurn> {
++        self.assert_thread(&self.0.thread)?;
++        self.0.registry.checked(|state| {
++            if !state.turn_reserved || state.turn.is_some() || !identifier(id) { return Err(invalid()); }
++            let turn = Arc::new(TurnIdentity { session: self.clone(), id: id.to_owned(), generation: rand::random(),
++                accepted: AtomicBool::new(false), cancellation: OnceLock::new(), client: OnceLock::new(), requests: Mutex::default() });
++            state.turn = Some(Arc::downgrade(&turn)); Ok(QueuedSamplingTurn(Some(turn)))
++        })
++    }
++    pub(crate) fn revoke(&self) { self.0.registry.revoke(); }
++}
++impl QueuedSamplingTurn {
++    pub(crate) fn assert_context(&self, session: &SamplingSession, id: &str) -> io::Result<()> {
++        let turn = self.0.as_ref().ok_or_else(invalid)?;
++        if !turn.session.same(session) || turn.id != id || turn.accepted.load(Ordering::Acquire) { return Err(invalid()); }
++        turn.session.assert_thread(&session.0.thread)
++    }
++    pub(crate) fn accept(mut self, session: &SamplingSession, id: &str) -> io::Result<SamplingTurn> {
++        let turn = self.0.as_ref().ok_or_else(invalid)?;
++        if !turn.session.same(session) || turn.id != id { return Err(invalid()); }
++        turn.session.assert_thread(&session.0.thread)?;
++        turn.session.0.registry.checked(|state| {
++            let original = state.turn.as_ref().and_then(Weak::upgrade).ok_or_else(invalid)?;
++            if !Arc::ptr_eq(&original, turn) || turn.accepted.swap(true, Ordering::AcqRel) { return Err(invalid()); }
++            Ok(())
++        })?;
++        Ok(SamplingTurn(self.0.take().ok_or_else(invalid)?))
++    }
++}
++impl Drop for QueuedSamplingTurn {
++    fn drop(&mut self) { if let Some(turn) = &self.0 { turn.session.revoke(); } }
++}
++impl SamplingTurn {
++    pub(crate) fn assert_subject(&self, thread: &str, id: &str) -> io::Result<()> {
++        self.0.session.assert_thread(thread)?;
++        self.assert_context(&self.0.session, id)
++    }
++    pub(crate) fn assert_context(&self, session: &SamplingSession, id: &str) -> io::Result<()> {
++        if !self.0.session.same(session) || self.0.id != id || !self.0.accepted.load(Ordering::Acquire) { return Err(invalid()); }
++        self.0.session.0.registry.checked(|state| {
++            let original = state.turn.as_ref().and_then(Weak::upgrade).ok_or_else(invalid)?;
++            if !Arc::ptr_eq(&original, &self.0) || original.generation != self.0.generation ||
++                self.0.cancellation.get().is_some_and(CancellationToken::is_cancelled) { return Err(invalid()); }
++            Ok(())
++        })
++    }
++    pub(crate) fn bind_client(&self, session: &SamplingSession, id: &str, cancellation: CancellationToken) -> io::Result<SamplingClient> {
++        self.assert_context(session, id)?;
++        let generation = rand::random();
++        if self.0.client.set(generation).is_err() || self.0.cancellation.set(cancellation).is_err() { self.revoke(); return Err(invalid()); }
++        self.assert_context(session, id)?;
++        Ok(SamplingClient { turn: self.clone(), generation })
++    }
++    pub(crate) fn revoke(&self) { self.0.session.revoke(); }
++    pub(crate) fn scope_guard(&self) -> SamplingTurnGuard { SamplingTurnGuard(self.clone()) }
++}
++pub(crate) struct SamplingTurnGuard(SamplingTurn);
++impl Drop for SamplingTurnGuard { fn drop(&mut self) { self.0.revoke(); } }
++impl Drop for TurnIdentity { fn drop(&mut self) { self.session.revoke(); } }
++impl SamplingClient {
++    pub(crate) fn begin_request(&self, original: &SamplingTurn) -> io::Result<SamplingRequest> {
++        self.turn.assert_context(&self.turn.0.session, &self.turn.0.id)?;
++        if !Arc::ptr_eq(&self.turn.0, &original.0) || self.turn.0.client.get() != Some(&self.generation) ||
++            self.turn.0.cancellation.get().is_none() { self.turn.revoke(); return Err(invalid()); }
++        let mut requests = self.turn.0.requests.lock().map_err(|_| invalid())?;
++        if requests.active.is_some() { drop(requests); self.turn.revoke(); return Err(invalid()); }
++        requests.generation = requests.generation.checked_add(1).ok_or_else(invalid)?;
++        let nonce = rand::random(); requests.active = Some((requests.generation, nonce));
++        Ok(SamplingRequest { turn: self.turn.clone(), client: self.generation, generation: requests.generation, nonce, sent: AtomicBool::new(false), completed: false })
++    }
++    pub(crate) fn revoke(&self) { self.turn.revoke(); }
++}
++impl SamplingRequest {
++    pub(crate) fn cancellation(&self) -> io::Result<CancellationToken> {
++        self.assert_live(&self.turn.0.session)?;
++        self.turn.0.cancellation.get().cloned().ok_or_else(invalid)
++    }
++    pub(crate) fn assert_live(&self, session: &SamplingSession) -> io::Result<()> {
++        self.turn.assert_context(session, &self.turn.0.id)?;
++        let requests = self.turn.0.requests.lock().map_err(|_| invalid())?;
++        if self.completed || self.turn.0.client.get() != Some(&self.client) || requests.active != Some((self.generation, self.nonce)) { return Err(invalid()); }
++        Ok(())
++    }
++    pub(crate) fn mark_sent(&self, session: &SamplingSession) -> io::Result<()> {
++        self.assert_live(session)?;
++        if self.sent.swap(true, Ordering::AcqRel) { self.turn.revoke(); return Err(invalid()); }
++        // The attempt is consumed even if cancellation races with admission.
++        // Recheck immediately before handing it to the transport.
++        self.assert_live(session)
++    }
++    pub(crate) fn complete(&mut self) -> io::Result<()> {
++        self.assert_live(&self.turn.0.session)?;
++        if !self.sent.load(Ordering::Acquire) { self.turn.revoke(); return Err(invalid()); }
++        {
++            let mut requests = self.turn.0.requests.lock().map_err(|_| invalid())?;
++            if requests.active != Some((self.generation, self.nonce)) { return Err(invalid()); }
++            requests.active = None;
++        }
++        self.turn.assert_context(&self.turn.0.session, &self.turn.0.id)?;
++        self.completed = true; Ok(())
++    }
++}
++impl Drop for SamplingRequest { fn drop(&mut self) { if !self.completed { self.turn.revoke(); } } }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn fixture() -> (Arc<SamplingRegistry>, SamplingSession, SamplingTurn, SamplingClient, CancellationToken) {
++        let registry = Arc::new(SamplingRegistry::default()); registry.reserve_thread(7, "native-thread").unwrap();
++        let session = registry.bind_session("native-thread").unwrap(); registry.reserve_turn(7, "native-thread").unwrap();
++        let turn = session.queue_turn("native-turn").unwrap().accept(&session, "native-turn").unwrap();
++        let cancellation = CancellationToken::new(); let client = turn.bind_client(&session, "native-turn", cancellation.clone()).unwrap();
++        (registry, session, turn, client, cancellation)
++    }
++    #[test]
++    fn original_native_generations_continue_only_after_a_known_completed_response() {
++        let (_registry, session, turn, client, _cancellation) = fixture();
++        for generation in 1..=3 {
++            let mut request = client.begin_request(&turn).unwrap(); assert_eq!(request.generation, generation);
++            request.assert_live(&session).unwrap(); request.mark_sent(&session).unwrap(); request.complete().unwrap();
++        }
++    }
++    #[test]
++    fn request_attempt_cannot_resend_or_rearm_after_unknown_response() {
++        let (_registry, session, turn, client, _) = fixture(); let mut request = client.begin_request(&turn).unwrap();
++        request.mark_sent(&session).unwrap(); assert!(request.mark_sent(&session).is_err());
++        assert!(client.begin_request(&turn).is_err());
++    }
++    #[test]
++    fn queued_drop_cannot_be_replayed_as_another_native_turn() {
++        let registry = Arc::new(SamplingRegistry::default()); registry.reserve_thread(7, "native-thread").unwrap();
++        let session = registry.bind_session("native-thread").unwrap(); registry.reserve_turn(7, "native-thread").unwrap();
++        drop(session.queue_turn("native-turn").unwrap());
++        assert!(registry.reserve_turn(7, "native-thread").is_err()); assert!(session.queue_turn("another-turn").is_err());
++    }
++    #[test]
++    fn foreign_session_and_turn_cannot_borrow_the_original_request() {
++        let (_, session, turn, client, _) = fixture(); let (_, foreign, other, _, _) = fixture();
++        let request = client.begin_request(&turn).unwrap(); assert!(request.assert_live(&foreign).is_err());
++        assert!(other.assert_context(&session, "native-turn").is_err());
++    }
++    #[test]
++    fn cancellation_and_connection_close_revoke_before_a_queued_send() {
++        for direct in [false, true] {
++            let (registry, session, turn, client, cancellation) = fixture(); let mut request = client.begin_request(&turn).unwrap();
++            if direct { cancellation.cancel(); } else { registry.revoke_connection(7); }
++            assert!(request.mark_sent(&session).is_err()); assert!(client.begin_request(&turn).is_err());
++        }
++    }
++    #[test]
++    fn dropped_request_and_turn_guard_never_release_a_retry() {
++        let (_, _, turn, client, cancellation) = fixture();
++        let request = client.begin_request(&turn).unwrap();
++        let lower_cancellation = request.cancellation().unwrap();
++        drop(request);
++        assert!(cancellation.is_cancelled() && lower_cancellation.is_cancelled());
++        assert!(client.begin_request(&turn).is_err());
++        let (_, _, turn, client, _) = fixture(); drop(turn.scope_guard()); assert!(client.begin_request(&turn).is_err());
++    }
++    #[test]
++    fn original_client_binds_once_and_debug_cannot_export_tokens() {
++        let (_, session, turn, client, _) = fixture();
++        assert!(!format!("{session:?}{turn:?}{client:?}").contains("native-thread"));
++        assert!(turn.bind_client(&session, "native-turn", CancellationToken::new()).is_err());
++    }
++}
+--- a/codex-rs/core/src/session/extension_interruption_tests.rs
++++ b/codex-rs/core/src/session/extension_interruption_tests.rs
+@@ -45,6 +45,7 @@
+     let thread = CodexThread::new(
+         Arc::clone(&session),
+         SessionIo {
++            native_sampling: None,
+             tx_sub,
+             rx_event,
+             agent_status: watch::channel(AgentStatus::PendingInit).1,
+--- a/codex-rs/core/src/session/handlers.rs
++++ b/codex-rs/core/src/session/handlers.rs
+@@ -461,6 +461,17 @@
+                 continue;
+             }
+         };
++        if let Some(native) = sess.services.model_client.native_sampling_session() {
++            let permitted = matches!(&sub.op, Op::Interrupt | Op::Shutdown) ||
++                matches!(&sub.op, Op::TurnInput { mode: codex_protocol::turn_input::TurnInputMode::StartIfIdle, .. }) && sub.native_sampling.is_some();
++            if !permitted {
++                native.revoke();
++                if let Op::TurnInput { reply, .. } = sub.op {
++                    let _ = reply.send(Err(CodexErr::Fatal("Original Task3 queue sideband required".to_owned())));
++                }
++                continue;
++            }
++        }
+         if matches!(sub.op, Op::ResolveElicitation { .. }) {
+             debug!(submission_id = %sub.id, operation = sub.op.kind(), "Submission");
+         } else {
+@@ -527,7 +538,11 @@
+                         request: *request,
+                         turn_extension_init: sub.turn_extension_init,
+                     };
+-                    let result = turn_input::handle(&sess, request, mode, sub.id.clone()).await;
++                    let result = if let Some(native) = sub.native_sampling {
++                        turn_input::handle_native(&sess, request, mode, sub.id.clone(), native).await
++                    } else {
++                        turn_input::handle(&sess, request, mode, sub.id.clone()).await
++                    };
+                     let _ = reply.send(result);
+                     false
+                 }
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -414,6 +414,7 @@
+ #[derive(Clone)]
+ pub(crate) struct SessionIo {
+     pub(crate) tx_sub: Sender<Submission>,
++    pub(crate) native_sampling: Option<crate::negi_task3_sampling::SamplingSession>,
+     pub(crate) rx_event: Receiver<Event>,
+     // Last known status of the agent.
+     pub(crate) agent_status: watch::Receiver<AgentStatus>,
+@@ -965,6 +966,7 @@
+             }
+         }));
+         let io = SessionIo {
++            native_sampling: session.services.model_client.native_sampling_session().cloned(),
+             tx_sub,
+             rx_event,
+             agent_status: agent_status_rx,
+@@ -1006,6 +1008,7 @@
+             turn_extension_init,
+         } = op.into();
+         let sub = Submission {
++            native_sampling: None,
+             id: id.clone(),
+             op,
+             turn_extension_init,
+@@ -1019,7 +1022,17 @@
+     }
+ 
+     /// Use sparingly: prefer `submit()` so submission IDs are generated consistently.
+-    pub(crate) async fn submit_with_id(&self, mut sub: Submission) -> CodexResult<()> {
++    pub(crate) async fn submit_with_id(&self, sub: Submission) -> CodexResult<()> {
++        if let Some(native) = &self.native_sampling {
++            match &sub.op {
++                Op::Interrupt | Op::Shutdown => native.revoke(),
++                _ => return Err(CodexErr::Fatal("Original Task3 queue sideband required".to_owned())),
++            }
++        }
++        self.enqueue_submission(sub).await
++    }
++
++    async fn enqueue_submission(&self, mut sub: Submission) -> CodexResult<()> {
+         if sub.trace.is_none() {
+             sub.trace = current_span_w3c_trace_context();
+         }
+@@ -1046,7 +1059,16 @@
+             turn_extension_init,
+         } = request.into();
+         let trace = request.trace.take();
+-        self.submit_with_id(Submission {
++        let native_sampling = if let Some(native) = &self.native_sampling {
++            crate::negi_isolation::get().ok_or_else(|| CodexErr::Fatal("Original Task3 host required".to_owned()))?
++                .assert_live().map_err(|e| CodexErr::Fatal(e.to_string()))?;
++            Some(native.queue_turn(&id).map_err(|e| CodexErr::Fatal(e.to_string()))?)
++        } else { None };
++        // Native Task3 consumes one start-only reservation. It may never inject
++        // input into an existing turn before the app-server checks the reply.
++        let mode = if native_sampling.is_some() { TurnInputMode::StartIfIdle } else { mode };
++        self.enqueue_submission(Submission {
++            native_sampling,
+             id,
+             op: Op::TurnInput {
+                 request: Box::new(request),
+@@ -1073,6 +1095,7 @@
+     ) -> CodexResult<TurnInputSubmission> {
+         let (reply_tx, reply_rx) = oneshot::channel();
+         self.submit_with_id(Submission {
++            native_sampling: None,
+             id: turn_id,
+             op: Op::RecoverTurn {
+                 thread_settings,
+@@ -5033,6 +5056,7 @@
+     }
+ 
+     pub async fn interrupt_task(self: &Arc<Self>) {
++        if let Some(native) = self.services.model_client.native_sampling_session() { native.revoke(); }
+         info!("interrupt received: abort current task, if any");
+         let had_active_turn = self.active_turn.lock().await.is_some();
+         self.abort_all_tasks(TurnAbortReason::Interrupted).await;
+--- a/codex-rs/core/src/session/session.rs
++++ b/codex-rs/core/src/session/session.rs
+@@ -1803,6 +1803,7 @@
+                     workspace_routing.as_ref().clone(),
+                     extensions.model_request_contributors().to_vec(),
+                 )
++                .with_negi_task3_session()?
+                 .with_executed_tool_calls(executed_tool_calls.clone())
+                 .with_restored_history(matches!(
+                     &initial_history,
+--- a/codex-rs/core/src/session/step_activation_tests.rs
++++ b/codex-rs/core/src/session/step_activation_tests.rs
+@@ -488,6 +488,7 @@
+     let (reply, receiver) = oneshot::channel();
+     (
+         Submission {
++            native_sampling: None,
+             id: id.to_string(),
+             turn_extension_init: None,
+             op: Op::TurnSettings {
+--- a/codex-rs/core/src/session/submission.rs
++++ b/codex-rs/core/src/session/submission.rs
+@@ -9,6 +9,7 @@
+ #[expect(dead_code, reason = "Turn ancestry is retained in Debug diagnostics.")]
+ pub(crate) struct Submission {
+     pub id: String,
++    pub native_sampling: Option<crate::negi_task3_sampling::QueuedSamplingTurn>,
+     pub op: Op,
+     /// Accepted with settings, never separately from the request that supplied them.
+     pub turn_extension_init: Option<ExtensionDataInit>,
+--- a/codex-rs/core/src/session/tests.rs
++++ b/codex-rs/core/src/session/tests.rs
+@@ -6096,6 +6096,7 @@
+     let (tx_sub, rx_sub) = async_channel::bounded(1);
+     tx_sub
+         .send(Submission {
++            native_sampling: None,
+             id: "settings".into(),
+             turn_extension_init: None,
+             op: Op::ThreadSettings {
+@@ -8173,6 +8174,7 @@
+     let (tx_sub, rx_sub) = async_channel::bounded(1);
+     let (_tx_event, rx_event) = async_channel::unbounded();
+     let io = SessionIo {
++        native_sampling: None,
+         tx_sub,
+         rx_event,
+         agent_status: watch::channel(AgentStatus::PendingInit).1,
+@@ -8268,6 +8270,7 @@
+     };
+     let dispatch_span = ambient_span.in_scope(|| {
+         submission_dispatch_span(&Submission {
++            native_sampling: None,
+             turn_extension_init: None,
+             id: "sub-1".into(),
+             op: Op::Interrupt,
+@@ -8290,6 +8293,7 @@
+     let _trace_test_context = install_test_tracing("codex-core-tests");
+ 
+     let dispatch_span = submission_dispatch_span(&Submission {
++        native_sampling: None,
+         turn_extension_init: None,
+         id: "sub-1".into(),
+         op: Op::RealtimeConversationAudio(ConversationAudioParams {
+@@ -8657,6 +8661,7 @@
+             .await;
+ 
+     let dispatch_span = submission_dispatch_span(&Submission {
++        native_sampling: None,
+         turn_extension_init: None,
+         id: "sub-1".into(),
+         op: Op::Interrupt,
+@@ -9004,6 +9009,7 @@
+         tokio::time::sleep(StdDuration::from_millis(50)).await;
+     });
+     let io = Arc::new(SessionIo {
++        native_sampling: None,
+         tx_sub,
+         rx_event,
+         agent_status: watch::channel(AgentStatus::PendingInit).1,
+@@ -9040,6 +9046,7 @@
+         let _ = shutdown_complete_rx.await;
+     });
+     let io = Arc::new(SessionIo {
++        native_sampling: None,
+         tx_sub,
+         rx_event,
+         agent_status: watch::channel(AgentStatus::PendingInit).1,
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -169,6 +169,8 @@
+     prewarmed_client_session: Option<ModelClientSession>,
+     cancellation_token: CancellationToken,
+ ) -> CodexResult<Option<String>> {
++    let native_owner = turn_context.turn_metadata_state.native_sampling();
++    let _native_scope = native_owner.map(crate::negi_task3_sampling::SamplingTurn::scope_guard);
+     if crate::guardian::is_basic_session_source(&turn_context.session_source) {
+         crate::guardian::check_pending_guardian_input(&sess, &turn_context).await?;
+     }
+@@ -177,6 +179,7 @@
+ 
+     let mut client_session =
+         prewarmed_client_session.unwrap_or_else(|| sess.services.model_client.new_session());
++    client_session.bind_native_sampling(native_owner, &turn_context.sub_id, cancellation_token.clone())?;
+     // TODO(ccunningham): Pre-turn compaction runs before context updates and the
+     // new user message are recorded. Estimate pending incoming items (context
+     // diffs/full reinjection + user input) and trigger compaction preemptively
+@@ -2575,7 +2578,8 @@
+     )
+     .map_err(|error| CodexErr::Fatal(error.to_string()))?;
+     let mut stream = client_session
+-        .stream(
++        .stream_with_task3_owner(
++            turn_context.turn_metadata_state.native_sampling(),
+             prompt,
+             &step_context.settings.model_info,
+             &step_context.session_telemetry,
+--- a/codex-rs/core/src/session/turn_input.rs
++++ b/codex-rs/core/src/session/turn_input.rs
+@@ -225,6 +225,9 @@
+     mode: TurnInputMode,
+     submission_id: String,
+ ) -> CodexResult<TurnInputSubmission> {
++    if session.services.model_client.native_sampling_session().is_some() {
++        return Err(CodexErr::Fatal("Original Task3 queue sideband required".to_owned()));
++    }
+     let request = request.into();
+     let result = match mode {
+         TurnInputMode::StartOrSteer => start_or_steer(session, request, submission_id).await,
+@@ -243,6 +246,7 @@
+                 submission_id,
+                 kind,
+                 /*expected_previous_turn_id*/ None,
++                None,
+             )
+             .await
+         }
+@@ -260,6 +264,7 @@
+                 submission_id,
+                 TurnStartKind::Recovery,
+                 Some(expected_previous_turn_id),
++                None,
+             )
+             .await
+         }
+@@ -305,12 +310,29 @@
+         submission_id,
+         TurnStartKind::Recovery,
+         /*expected_previous_turn_id*/ None,
++        None,
+     )
+     .await;
+     if let Ok(TurnInputSubmission::Started { turn_id, .. }) = &result {
+         tracing::Span::current().record("turn.id", turn_id);
+     }
+     result
++}
++
++pub(super) async fn handle_native(
++    session: &Arc<Session>, request: WithTurnExtensionData<TurnInputRequest>, mode: TurnInputMode,
++    submission_id: String, queued: crate::negi_task3_sampling::QueuedSamplingTurn,
++) -> CodexResult<TurnInputSubmission> {
++    crate::negi_isolation::get().ok_or_else(|| CodexErr::Fatal("Original Task3 host required".to_owned()))?
++        .assert_live().map_err(|e| CodexErr::Fatal(e.to_string()))?;
++    let native = session.services.model_client.native_sampling_session()
++        .ok_or_else(|| CodexErr::Fatal("Original Task3 session required".to_owned()))?;
++    queued.assert_context(native, &submission_id).map_err(|e| CodexErr::Fatal(e.to_string()))?;
++    if mode != TurnInputMode::StartIfIdle || !matches!(&request.request.input,
++        SubmittedTurnInput::UserInput { content, .. } if !content.is_empty()) {
++        return Err(CodexErr::Fatal("Task3 requires original start-only input".to_owned()));
++    }
++    start_if_idle(session, request, submission_id, TurnStartKind::User, None, Some(queued)).await
+ }
+ 
+ async fn start_or_steer(
+@@ -438,6 +460,7 @@
+     submission_id: String,
+     kind: TurnStartKind,
+     expected_previous_turn_id: Option<String>,
++    native_sampling: Option<crate::negi_task3_sampling::QueuedSamplingTurn>,
+ ) -> CodexResult<TurnInputSubmission> {
+     let WithTurnExtensionData {
+         request,
+@@ -546,6 +569,17 @@
+             return Err(error);
+         }
+     };
++    if let Some(queued) = native_sampling {
++        let bound = (|| {
++            crate::negi_isolation::get().ok_or_else(|| CodexErr::Fatal("Original Task3 host required".to_owned()))?
++                .assert_live().map_err(|e| CodexErr::Fatal(e.to_string()))?;
++            let native = session.services.model_client.native_sampling_session()
++                .ok_or_else(|| CodexErr::Fatal("Original Task3 session required".to_owned()))?;
++            let owner = queued.accept(native, &turn_context.sub_id).map_err(|e| CodexErr::Fatal(e.to_string()))?;
++            turn_context.turn_metadata_state.bind_native_sampling(owner).map_err(|e| CodexErr::Fatal(e.to_string()))
++        })();
++        if let Err(error) = bound { session.clear_reserved_idle_turn(&turn_state).await; return Err(error); }
++    }
+     if let Some(responsesapi_client_metadata) = responsesapi_client_metadata {
+         turn_context
+             .turn_metadata_state
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -537,6 +537,7 @@
+         mut invocation: ToolInvocation,
+         call_state: Option<Arc<ToolCallState>>,
+     ) -> Result<AnyToolResult, FunctionCallError> {
++        assert_native_tool_owner(&invocation)?;
+         let tool_name = invocation.tool_name.clone();
+         let call_id_owned = invocation.call_id.clone();
+         let otel = invocation
+@@ -809,6 +810,14 @@
+     true
+ }
+ 
++fn assert_native_tool_owner(invocation: &ToolInvocation) -> Result<(), FunctionCallError> {
++    crate::negi_isolation::assert_task3_turn_context(
++        invocation.session.services.model_client.native_sampling_session(),
++        invocation.turn.turn_metadata_state.native_sampling(),
++        &invocation.session.thread_id.to_string(), &invocation.turn.sub_id,
++    ).map_err(|error| FunctionCallError::Fatal(error.to_string()))
++}
++
+ async fn handle_any_tool(
+     tool: &dyn CoreToolRuntime,
+     invocation: ToolInvocation,
+@@ -818,9 +827,11 @@
+     // This denies new dispatch; it does not cancel already-running commands.
+     crate::negi_isolation::assert_tool_dispatch_allowed(&invocation.tool_name)
+         .map_err(|error| FunctionCallError::Fatal(error.to_string()))?;
++    assert_native_tool_owner(&invocation)?;
+     let call_id = invocation.call_id.clone();
+     let payload = invocation.payload.clone();
+     let output = tool.handle(invocation.clone()).await?;
++    assert_native_tool_owner(&invocation)?;
+     let post_tool_use_payload =
+         CoreToolRuntime::post_tool_use_payload(tool, &invocation, output.as_ref());
+     let result = AnyToolResult {
+--- a/codex-rs/core/src/turn_metadata.rs
++++ b/codex-rs/core/src/turn_metadata.rs
+@@ -157,6 +157,7 @@
+ 
+ #[derive(Debug)]
+ pub(crate) struct TurnMetadataState {
++    native_sampling: OnceLock<crate::negi_task3_sampling::SamplingTurn>,
+     cwd: AbsolutePathBuf,
+     session_id: String,
+     thread_id: String,
+@@ -217,6 +218,12 @@
+ }
+ 
+ impl TurnMetadataState {
++    pub(crate) fn bind_native_sampling(&self, owner: crate::negi_task3_sampling::SamplingTurn) -> std::io::Result<()> {
++        owner.assert_subject(&self.thread_id, &self.turn_id)?;
++        if self.native_sampling.set(owner).is_err() { return Err(std::io::Error::other("Task3 turn owner already bound")); }
++        Ok(())
++    }
++    pub(crate) fn native_sampling(&self) -> Option<&crate::negi_task3_sampling::SamplingTurn> { self.native_sampling.get() }
+     #[allow(clippy::too_many_arguments)]
+     pub(crate) fn new(
+         session_id: String,
+@@ -244,6 +251,7 @@
+             .unwrap_or_else(AgentPath::root)
+             .to_string();
+         Self {
++            native_sampling: OnceLock::new(),
+             cwd,
+             session_id,
+             thread_id,

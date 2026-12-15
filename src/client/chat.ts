@@ -6,9 +6,10 @@ import type {
   UsageMessage,
   ChatConversationResultMessage,
 } from "../shared/protocol.ts";
-import { taskResultDeliveryLabel, taskResultRecipient, taskResultUpdateLabel } from "../shared/taskResults.ts";
+import { taskResultDeliveryLabel, taskResultRecipient, taskResultUpdateLabel, taskResultApplicationLabel } from "../shared/taskResults.ts";
 import { taskStatusLabels } from "../shared/workspace.ts";
 import { taskOriginHref } from "../shared/conversations.ts";
+import { hostActivationCopy, type HostActivationDisplay } from "../shared/hostActivation.ts";
 import {
   ChatTranscript,
   collectImages,
@@ -32,6 +33,7 @@ import {
   LightboxState,
   stringifyInput,
   summarizeToolInput,
+  taskProposalReview,
   type ChatItem,
   type HeaderRateLimits,
 } from "./chatModel.ts";
@@ -73,6 +75,7 @@ export class ChatPanel {
   private readonly trayEl: HTMLElement;
   /** 大きな貼り付け・添付エラーの一時メッセージ。 */
   private readonly hintEl: HTMLElement;
+  private readonly activationEl: HTMLElement;
   /** 送信待ちの添付（送信時にクリアする）。 */
   private readonly attachments: ChatAttachment[] = [];
   /** 引用プレビュー（返信先が選ばれている間だけ出す・PR-M11）。 */
@@ -106,6 +109,7 @@ export class ChatPanel {
   /** master の agent id（chatState 受信で確定する）。 */
   private masterId: string | null = null;
   private disconnected = false;
+  private activation: HostActivationDisplay = "checking";
   private pendingCodexSend: { requestId: string; text: string; draft: string; replyTo: ChatReplyRef | null } | null = null;
   /** アカウント枠（WS `usage` 由来・ヘッダ表示用）。未受信は「—」。 */
   private rateLimits: HeaderRateLimits = NO_RATE_LIMITS;
@@ -151,7 +155,11 @@ export class ChatPanel {
     this.newBtn.textContent = "新しい会話";
     this.newBtn.title = "文脈をリセットし、画面を新しい会話へ切り替えます";
     this.newBtn.addEventListener("click", () => this.showNewConversationDialog());
-    this.head.append(title, this.stateBadge, this.statsEl, this.newBtn);
+    const planning = document.createElement("a");
+    planning.className = "chat-new";
+    planning.href = "/planning";
+    planning.textContent = "作業を計画";
+    this.head.append(title, this.stateBadge, this.statsEl, planning, this.newBtn);
 
     // ---- ログ ----
     this.logEl = div("chat-log");
@@ -209,7 +217,10 @@ export class ChatPanel {
     this.hintEl.setAttribute("role", "status");
     this.hintEl.setAttribute("aria-live", "polite");
     this.hintEl.hidden = true;
-    foot.append(this.pendingBar, this.hintEl, this.replyEl, this.trayEl, row);
+    this.activationEl = div("chat-activation md-message");
+    this.activationEl.setAttribute("role", "status");
+    this.activationEl.setAttribute("aria-live", "polite");
+    foot.append(this.activationEl, this.pendingBar, this.hintEl, this.replyEl, this.trayEl, row);
 
     const body = div("chat-body");
     body.append(this.logEl, this.newPill);
@@ -291,6 +302,11 @@ export class ChatPanel {
       : "文脈をリセットし、画面を新しい会話へ切り替えます";
     this.syncControls();
     this.updateStats();
+  }
+  setActivation(phase: HostActivationDisplay): void {
+    if (phase === this.activation) return;
+    this.activation = phase;
+    this.syncControls();
   }
 
   /** WS `chatSnapshot`（接続直後・再接続時の一括復元）。 */
@@ -419,7 +435,7 @@ export class ChatPanel {
 
   private onSendClick(): void {
     if (!this.masterId) return;
-    if (this.disconnected || this.pendingCodexSend) return;
+    if (this.disconnected || this.pendingCodexSend || this.activation !== "ready") return;
     if (this.codexReadOnly && this.state === "busy") return;
     // busy 中も送れる（走行中ターンに合流する）。送れないのは頭脳が居ないときだけ。
     if (!sendEnabled(this.state)) return;
@@ -595,13 +611,18 @@ export class ChatPanel {
   /** 状態に応じて送信ボタン・入力欄・pending バーを更新する。 */
   private syncControls(): void {
     const pendingConversation = this.pendingConversation?.id === this.masterId ? this.pendingConversation : null;
-    const blocked = this.disconnected || Boolean(this.pendingCodexSend) || Boolean(pendingConversation) || !sendEnabled(this.state) ||
+    const bootBlocked = this.activation !== "ready";
+    const activation = hostActivationCopy[this.activation];
+    const copy = `${activation.title}。${activation.detail}`;
+    if (this.activationEl.textContent !== copy) this.activationEl.textContent = copy;
+    this.activationEl.hidden = !bootBlocked;
+    const blocked = bootBlocked || this.disconnected || Boolean(this.pendingCodexSend) || Boolean(pendingConversation) || !sendEnabled(this.state) ||
       (this.codexReadOnly && this.state === "busy");
     this.sendBtn.disabled = blocked;
     this.stopBtn.disabled = !stopEnabled(this.state);
     this.input.disabled = blocked;
     this.input.placeholder = blocked
-      ? pendingConversation ? "会話の作成結果を確認しています（入力は保持されます）" : this.pendingCodexSend
+      ? bootBlocked ? "起動状態を確認してください（入力は保持されます）" : pendingConversation ? "会話の作成結果を確認しています（入力は保持されます）" : this.pendingCodexSend
         ? "送信結果を確認しています（入力は保持されます）"
         : this.codexReadOnly && this.state === "busy"
         ? "統括の応答が終わるまでお待ちください"
@@ -610,11 +631,15 @@ export class ChatPanel {
         ? "実行中でも送れます（Enter で送信 / 中断は ⏹）"
         : "依頼・相談";
     this.newBtn.textContent = pendingConversation ? "作成結果を確認" : "新しい会話";
-    this.newBtn.disabled = !this.masterId || this.disconnected || Boolean(pendingConversation && this.checkingConversation) ||
+    this.newBtn.disabled = (!pendingConversation && bootBlocked) || !this.masterId || this.disconnected || Boolean(pendingConversation && this.checkingConversation) ||
       (this.codexReadOnly && !this.conversationsEnabled) ||
       (!pendingConversation && (this.state === "starting" || this.codexReadOnly &&
         (this.state !== "idle" || this.pending > 0 || Boolean(this.pendingCodexSend) || !this.currentThreadId)));
     if (this.newConversationConfirm) this.newConversationConfirm.disabled = this.newBtn.disabled;
+    for (const controls of this.el.querySelectorAll<HTMLElement>(".chat-pending-actions, .chat-question")) {
+      controls.inert = bootBlocked || this.disconnected;
+      controls.setAttribute("aria-disabled", String(controls.inert));
+    }
     // A confirmation applies only to the Master and connection the user saw when opening it.
     if (this.newConversationDialog?.open &&
         (this.newBtn.disabled || this.newConversationTarget !== this.masterId ||
@@ -994,7 +1019,7 @@ export class ChatPanel {
     const next = buildItem(
       item,
       (requestId, answer) => {
-        if (!this.masterId) return;
+        if (!this.masterId || this.disconnected || this.activation !== "ready") return;
         this.onAnswer(this.masterId, requestId, answer);
       },
       (key, opener) => this.openLightbox(key, opener),
@@ -1004,6 +1029,10 @@ export class ChatPanel {
         hasSeq: (seq) => this.hasSeq(seq),
       },
     );
+    for (const controls of next.querySelectorAll<HTMLElement>(".chat-pending-actions, .chat-question")) {
+      controls.inert = this.activation !== "ready" || this.disconnected;
+      controls.setAttribute("aria-disabled", String(controls.inert));
+    }
     const prev = this.rendered[index];
     if (prev) {
       // ツールの `<details>` は開閉状態をユーザーが持っているので引き継ぐ。
@@ -1162,12 +1191,13 @@ function buildItem(
       }
       row.appendChild(det);
       if(["negi_propose_task","negi_propose_resolution_task"].includes(item.name)&&item.state==="ok"&&item.result){
-        try{const result=JSON.parse(item.result) as {draftId?:string;title?:string};
-          if(result.draftId&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(result.draftId)){
+        try{const review=taskProposalReview(JSON.parse(item.result));
+          if(review){
+            row.classList.add("chat-proposal");
             const card=div("md-surface md-surface-tertiary"),title=document.createElement("strong"),copy=document.createElement("p"),link=document.createElement("a");
-            title.textContent=result.title||"新しいTaskの契約案";copy.textContent=item.name==="negi_propose_resolution_task"?
+            title.textContent=review.title;copy.textContent=item.name==="negi_propose_resolution_task"?
               "解決Taskの契約案を保存しました。元成果と受入条件を確認してから作業へ渡せます。":"契約案を保存しました。内容を確認してから作業へ渡せます。";
-            link.className="md-button md-primary";link.href="/task-plans?draft="+result.draftId;link.textContent="この契約案を確認";card.append(title,copy,link);row.append(card);
+            link.className="md-button md-primary";link.href=review.href;link.textContent="この契約案を確認";card.append(title,copy,link);row.append(card);
           }
         }catch{/* tool evidence remains visible without a fabricated link */}
       }
@@ -1229,6 +1259,12 @@ function buildItem(
       const actions = div("md-actions"), task = document.createElement("a");
       task.className = "md-button md-tonal"; task.href = "/tasks?run=" + encodeURIComponent(result.runId); task.textContent = "Taskを確認";
       actions.append(task);
+      const application = taskResultApplicationLabel(result);
+      if (application) {
+        const saved = document.createElement("p"), link = document.createElement("a"); saved.textContent = application;
+        link.className = "md-button md-tonal"; link.href = "/task-application?run=" + encodeURIComponent(result.runId); link.textContent = "反映の記録を確認";
+        row.append(saved); actions.append(link);
+      }
       if (taskResultRecipient(result)) {
         const source = document.createElement("a"); source.className = "md-button md-tonal";
         source.href = taskOriginHref(result.runId, result.origin.kind === "master" ? "requested" : "created");

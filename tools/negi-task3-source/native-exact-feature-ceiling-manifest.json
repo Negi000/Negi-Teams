@@ -1,0 +1,23 @@
+{
+  "schema": "negi-task3-native-exact-feature-ceiling-source/1",
+  "applyAfter": "native-model-gate.patch",
+  "baseSourceFiles": 9017,
+  "resultSourceFiles": 9017,
+  "files": [
+    {
+      "path": "codex-rs/core/src/config/managed_features.rs",
+      "beforeSha256": "74726f6190890f804eca1dcf722922db2c3e494fb9afd42d2cd9e9b3edf565be",
+      "afterSha256": "49581d42122581f66161c558ac13f48a9895952a5df8e9fdb33df5882abb715d",
+      "bytes": 14651
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "beforeSha256": "0efc3c1e0651bf547cd9b7c5a89c2b2ee6f3bea3a583a5eed3694df455294797",
+      "afterSha256": "11d339340ecf8391d7e578f382653e3d94681e8df203fcf743f9f963961995b6",
+      "bytes": 62021
+    }
+  ],
+  "patchSha256": "1c784306d46021047baba014f12d6636a74c849d27f17cc3ef7f63c5e1a880d6",
+  "reason": "Workspace-write apply_patch-only Windows boot rejected by UnifiedExec normalization; preserve exact signed deny and managed conflicts",
+  "installed": false
+}

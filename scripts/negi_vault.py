@@ -12,14 +12,47 @@ from dataclasses import dataclass
 from datetime import date
 import hashlib
 import json
-import marshal
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
+from types import CodeType
 
-_LOADED_MODULE_CODE_SHA = hashlib.sha256(marshal.dumps(sys._getframe().f_code)).hexdigest()
+
+def _code_value(value):
+    """Describe loaded code by value, independent of marshal reference sharing."""
+    if isinstance(value, CodeType):
+        return ["code", {name: _code_value(getattr(value, name)) for name in (
+            "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
+            "co_stacksize", "co_flags", "co_code", "co_consts", "co_names",
+            "co_varnames", "co_filename", "co_name", "co_qualname", "co_firstlineno",
+            "co_linetable", "co_exceptiontable", "co_freevars", "co_cellvars") }]
+    if value is None or value is Ellipsis:
+        return ["none" if value is None else "ellipsis"]
+    if type(value) in (bool, int, str):
+        return [type(value).__name__, value]
+    if type(value) is bytes:
+        return ["bytes", value.hex()]
+    if type(value) is float:
+        return ["float", value.hex()]
+    if type(value) is complex:
+        return ["complex", value.real.hex(), value.imag.hex()]
+    if type(value) in (tuple, frozenset):
+        items = [_code_value(item) for item in value]
+        if type(value) is frozenset:
+            items.sort(key=lambda item: json.dumps(item, ensure_ascii=True, sort_keys=True))
+        return [type(value).__name__, items]
+    raise TypeError("Unsupported loaded code constant")
+
+
+def _code_fingerprint(code):
+    raw = json.dumps(_code_value(code), ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()
+
+
+_LOADED_MODULE_CODE_SHA = _code_fingerprint(sys._getframe().f_code)
 _LOADED_SOURCE_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 COMPILER_VERSION = "phase2-3"
@@ -39,6 +72,7 @@ SCALAR_FIELDS = {
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$")
 KEY_PATTERN = re.compile(r"^([a-z_]+):(?:[ \t]*(.*))?$")
 MAX_NOTE_BYTES = 2_000_000
+MAX_DEPENDENCY_INVENTORY_BYTES = 400_000
 PACK_MARKER = "<!-- Negi-Teams derived context pack; source notes remain authoritative -->"
 
 
@@ -61,6 +95,19 @@ class Note:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def canonical_json(value) -> bytes:
+    """Encode signed JSON without whitespace, a BOM, or a trailing newline."""
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as error:
+        raise VaultError("canonical JSONが不正") from error
+
+
+def canonical_digest(value) -> str:
+    return sha256(canonical_json(value))
 
 
 def _value(raw: str, path: Path, line_no: int):
@@ -272,6 +319,10 @@ def lesson_applies(note: Note, notes: dict[str, Note], task_class: str | None,
         return True
     if task_class not in note.properties["task_classes"]:
         return False
+    # An authenticated Task archive attests the original activation and source
+    # applicability. Current source versions are checked separately at dispatch.
+    if knowledge_authority is not None and getattr(knowledge_authority, "historical", False):
+        return True
     for ref in note.properties["source_versions"]:
         source_id, version_hash = ref.split("@", 1)
         version, digest = version_hash.split(":", 1)
@@ -349,7 +400,8 @@ def _render_pack(notes: dict[str, Note], selected: set[str], mandatory: set[str]
 
 def build_pack(notes: dict[str, Note], project: str, role: str, query: str,
                required_ids: list[str], max_chars: int, allow_private: bool = False,
-               task_class: str | None = None, knowledge_authority=None) -> str:
+               task_class: str | None = None, knowledge_authority=None, *,
+               exclude_optional_tasks: bool = False, pinned_ids: list[str] | None = None) -> str:
     if role not in {"astra", "sol", "luna"} or max_chars < 1000:
         raise VaultError("roleまたはmax-charsが不正")
     required_notes = [note for note in notes.values()
@@ -381,6 +433,12 @@ def build_pack(notes: dict[str, Note], project: str, role: str, query: str,
     for _score, note in ranked:
         key = note.id.casefold()
         if key in selected:
+            continue
+        if pinned_ids is not None and key not in {item.casefold() for item in pinned_ids}:
+            continue
+        # V2 contracts must not acquire unrelated sibling Tasks as retrieval
+        # candidates. Required seeds and dependency closures remain authoritative.
+        if exclude_optional_tasks and note.properties["kind"] == "Task":
             continue
         if note.properties["roles"] and role not in note.properties["roles"]:
             continue
@@ -426,10 +484,301 @@ def authority_fingerprint(authority, notes):
                         for key, note in sorted(notes.items()) if note.properties["kind"] == "Lesson"}}
 
 
+def _dependency_row(note: Note, notes: dict[str, Note], project: str,
+                    allow_private: bool, task_class: str | None, authority) -> dict:
+    properties = note.properties
+    return {
+        "id": note.id,
+        "kind": properties["kind"],
+        "version": int(properties["version"]),
+        "path": note.relative,
+        "sha256": note.sha256,
+        "project": properties["project"],
+        "scope": properties["scope"],
+        "status": properties["status"],
+        "sensitivity": properties["sensitivity"],
+        "required": bool(properties.get("required", False)),
+        # The closure implementation uses casefolded keys. Keep that exact
+        # producer representation in the attested inventory so another
+        # language does not silently apply a different ID normalization.
+        "dependsOn": sorted({item.casefold() for item in properties["depends_on"]}),
+        "taskClasses": list(properties["task_classes"]),
+        "sourceVersions": list(properties["source_versions"]),
+        "sourceRefs": list(properties["source_refs"]),
+        "approvalRef": properties.get("approval_ref"),
+        "taskClass": properties.get("task_class"),
+        "eligible": bool(_eligible(note, project, allow_private)),
+        "lessonApplies": bool(lesson_applies(note, notes, task_class, project,
+                                                allow_private, authority)),
+    }
+
+
+def _dependency_rows(notes: dict[str, Note], project: str, allow_private: bool,
+                     task_class: str | None, authority) -> list[dict]:
+    rows = [_dependency_row(note, notes, project, allow_private, task_class, authority)
+            for note in notes.values()]
+    return sorted(rows, key=lambda row: row["id"].casefold())
+
+
+def context_manifest_sources(context: str) -> list[dict]:
+    """Return the exact source rows from a compiled Context Pack manifest."""
+    match = re.search(r"\n<!-- manifest: (.+); estimated_tokens=\d+ -->\n$", context)
+    if not match:
+        raise VaultError("Context Packのmanifestがない")
+    try:
+        manifest = json.loads(match.group(1))
+        sources = manifest["sources"]
+    except (TypeError, KeyError, ValueError, json.JSONDecodeError) as error:
+        raise VaultError("Context Packのmanifestが不正") from error
+    if not isinstance(sources, list):
+        raise VaultError("Context Packのsourcesが不正")
+    return sources
+
+
+def dependency_inventory_snapshot(current_notes: dict[str, Note], effective_notes: dict[str, Note],
+                                  *, task_id: str, project: str, task_class: str | None,
+                                  role: str, query: str, allow_private: bool,
+                                  exclude_optional_tasks: bool, required_ids: list[str],
+                                  historical_knowledge: bool, compiler_manifest_ref: str,
+                                  knowledge_proof_ref: str | None,
+                                  knowledge_selection_ref: str | None,
+                                  source: dict, context: str,
+                                  sources_before: dict[str, str], sources_after: dict[str, str],
+                                  processor_before: str, processor_after: str,
+                                  authority, authority_before: dict,
+                                  authority_after: dict, row_ids: set[str] | None = None,
+                                  enforce_bound: bool = True) -> dict:
+    """Build the bounded producer metadata inventory used by retained replay."""
+    if not isinstance(compiler_manifest_ref, str) or not compiler_manifest_ref:
+        raise VaultError("依存インベントリにはcompiler manifest参照が必要")
+    # Required rows declared by the Vault policy are reconstructed from the
+    # candidate universe during verification. The signed task seed list stores
+    # only the explicit compiler inputs, in the same form as required_ids.
+    required = {item.casefold() for item in required_ids}
+    current_rows = _dependency_rows(current_notes, project, allow_private, task_class,
+                                    authority)
+    effective_rows = _dependency_rows(effective_notes, project, allow_private, task_class,
+                                      authority)
+    if row_ids is not None:
+        current_rows = [row for row in current_rows if row["id"].casefold() in row_ids]
+        effective_rows = [row for row in effective_rows if row["id"].casefold() in row_ids]
+    closure = source.get("sourceNotes")
+    if not isinstance(closure, list):
+        raise VaultError("Task sourceNotesが不正")
+    context_sources = context_manifest_sources(context)
+    inventory = {
+        "schema": "negi-task-dependency-inventory/1",
+        "representation": "producer_metadata",
+        "namespace": {"directories": list(DIRECTORIES), "extension": ".md",
+                       "parser": "negi-flat-properties/1", "closure": "negi-required-closure/1"},
+        "task": {"id": task_id, "project": project, "taskClass": task_class,
+                 "role": role, "query": query, "allowPrivate": bool(allow_private),
+                 "excludeOptionalTasks": bool(exclude_optional_tasks),
+                 "requiredIds": sorted(required),
+                 "historicalKnowledge": bool(historical_knowledge)},
+        "bindings": {"compilerManifestRef": compiler_manifest_ref,
+                     "knowledgeProofRef": knowledge_proof_ref,
+                     "knowledgeSelectionRef": knowledge_selection_ref},
+        "currentRows": current_rows,
+        "effectiveRows": effective_rows,
+        "closure": closure,
+        "contextSources": context_sources,
+        "sourceSha256": canonical_digest(source),
+        "contextSha256": sha256(context.encode("utf-8")),
+        "universeDigest": canonical_digest({"currentRows": current_rows,
+                                             "effectiveRows": effective_rows}),
+        "closureDigest": canonical_digest(closure),
+        "fences": {"sourcesBefore": sources_before, "sourcesAfter": sources_after,
+                    "processorBefore": processor_before, "processorAfter": processor_after,
+                    "authorityBefore": authority_before, "authorityAfter": authority_after},
+    }
+    if enforce_bound and len(canonical_json(inventory)) > MAX_DEPENDENCY_INVENTORY_BYTES:
+        raise VaultError("依存インベントリの上限超過")
+    return inventory
+
+
+def _unique_json_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise VaultError("JSONに重複キーがある")
+        result[key] = value
+    return result
+
+
+def decode_dependency_inventory(raw: bytes) -> dict:
+    if len(raw) > MAX_DEPENDENCY_INVENTORY_BYTES:
+        raise VaultError("依存インベントリの上限超過")
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_pairs)
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
+        raise VaultError("依存インベントリJSONが不正") from error
+    if canonical_json(value) != raw:
+        raise VaultError("依存インベントリはcanonical JSONで保存する")
+    validate_dependency_inventory(value)
+    return value
+
+
+def _inventory_sha(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value))
+
+
+def _inventory_note_path(value):
+    # load_notes accepts nested and Unicode filenames under the native note
+    # namespace. This validates only the recorded POSIX path; native readers
+    # retain their filesystem containment and link checks.
+    if not isinstance(value, str) or any(char in value for char in ("\\", ":", "\0")):
+        return False
+    parts = value.split("/")
+    return (len(parts) >= 2 and parts[0] in DIRECTORIES and value.endswith(".md") and
+            all(part and part not in {".", ".."} for part in parts))
+
+
+def _inventory_row(value, *, closure=False):
+    if not isinstance(value, dict):
+        raise VaultError("依存インベントリrowが不正")
+    expected = {"id", "kind", "version", "sha256", "path"} if closure else {
+        "id", "kind", "version", "path", "sha256", "project", "scope", "status",
+        "sensitivity", "required", "dependsOn", "taskClasses", "sourceVersions",
+        "sourceRefs", "approvalRef", "taskClass", "eligible", "lessonApplies"}
+    if set(value) != expected:
+        raise VaultError("依存インベントリrowの項目が不正")
+    if (not isinstance(value["id"], str) or not ID_PATTERN.fullmatch(value["id"]) or
+            not isinstance(value["kind"], str) or value["kind"] not in KINDS or
+            type(value["version"]) is not int or value["version"] < 1 or
+            not _inventory_note_path(value["path"]) or
+            not _inventory_sha(value["sha256"])):
+        raise VaultError("依存インベントリrowの識別子が不正")
+    if closure:
+        return
+    if (not isinstance(value["project"], str) or not value["project"] or
+            not isinstance(value["scope"], str) or value["scope"] not in {"global", "project"} or
+            (value["scope"] == "global") != (value["project"] == "global") or
+            not isinstance(value["status"], str) or value["status"] not in STATUSES or
+            not isinstance(value["sensitivity"], str) or value["sensitivity"] not in SENSITIVITIES or
+            type(value["required"]) is not bool or
+            (value["required"] and value["kind"] not in {"Spec", "Policy", "Project"}) or
+            type(value["dependsOn"]) is not list or
+            any(not isinstance(item, str) or not item or item != item.casefold() for item in value["dependsOn"]) or
+            value["dependsOn"] != sorted(set(value["dependsOn"])) or
+            any(not isinstance(item, str) or not item for key in ("taskClasses", "sourceVersions", "sourceRefs")
+                for item in value[key]) or
+            any(len(value[key]) != len(set(value[key])) for key in ("taskClasses", "sourceVersions", "sourceRefs")) or
+            (value["approvalRef"] is not None and not isinstance(value["approvalRef"], str)) or
+            (value["taskClass"] is not None and not isinstance(value["taskClass"], str)) or
+            type(value["eligible"]) is not bool or type(value["lessonApplies"]) is not bool):
+        raise VaultError("依存インベントリrowのmetadataが不正")
+
+
+def _inventory_rows(value, *, closure=False):
+    if type(value) is not list or len(value) > 20_000:
+        raise VaultError("依存インベントリrowsが不正")
+    for row in value:
+        _inventory_row(row, closure=closure)
+    if closure:
+        return
+    ids = [row["id"].casefold() for row in value]
+    paths = [row["path"].casefold() for row in value]
+    if ids != sorted(ids) or len(ids) != len(set(ids)) or len(paths) != len(set(paths)):
+        raise VaultError("依存インベントリrowsの順序または重複が不正")
+
+
+def _inventory_authority(value):
+    if (not isinstance(value, dict) or set(value) != {"directory", "lessons"} or
+            (value["directory"] is not None and not isinstance(value["directory"], str)) or
+            not isinstance(value["lessons"], dict) or
+            any(not isinstance(key, str) or not ID_PATTERN.fullmatch(key) or key != key.casefold() or
+                type(allowed) is not bool for key, allowed in value["lessons"].items())):
+        raise VaultError("依存インベントリのKnowledge authorityが不正")
+
+
+def validate_dependency_inventory(value: dict) -> None:
+    if not isinstance(value, dict) or set(value) != {
+            "schema", "representation", "namespace", "task", "bindings", "currentRows",
+            "effectiveRows", "closure", "contextSources", "sourceSha256", "contextSha256",
+            "universeDigest", "closureDigest", "fences"}:
+        raise VaultError("依存インベントリの項目が不正")
+    if value["schema"] != "negi-task-dependency-inventory/1" or value["representation"] != "producer_metadata":
+        raise VaultError("依存インベントリのschemaが不正")
+    if value["namespace"] != {"directories": list(DIRECTORIES), "extension": ".md",
+                               "parser": "negi-flat-properties/1", "closure": "negi-required-closure/1"}:
+        raise VaultError("依存インベントリのnamespaceが不正")
+    task = value["task"]
+    if (not isinstance(task, dict) or set(task) != {
+            "id", "project", "taskClass", "role", "query", "allowPrivate",
+            "excludeOptionalTasks", "requiredIds", "historicalKnowledge"} or
+            not isinstance(task["id"], str) or not ID_PATTERN.fullmatch(task["id"]) or
+            not isinstance(task["project"], str) or not task["project"] or
+            not isinstance(task["taskClass"], str) or not task["taskClass"] or
+            not isinstance(task["role"], str) or task["role"] not in {"astra", "sol", "luna"} or
+            not isinstance(task["query"], str) or type(task["allowPrivate"]) is not bool or
+            type(task["excludeOptionalTasks"]) is not bool or
+            type(task["requiredIds"]) is not list or
+            any(not isinstance(item, str) or item != item.casefold() for item in task["requiredIds"]) or
+            task["requiredIds"] != sorted(set(task["requiredIds"])) or
+            type(task["historicalKnowledge"]) is not bool):
+        raise VaultError("依存インベントリのtaskが不正")
+    bindings = value["bindings"]
+    if (not isinstance(bindings, dict) or set(bindings) !=
+            {"compilerManifestRef", "knowledgeProofRef", "knowledgeSelectionRef"} or
+            not isinstance(bindings["compilerManifestRef"], str) or not bindings["compilerManifestRef"] or
+            (bindings["knowledgeProofRef"] is not None and not isinstance(bindings["knowledgeProofRef"], str)) or
+            (bindings["knowledgeSelectionRef"] is not None and not isinstance(bindings["knowledgeSelectionRef"], str))):
+        raise VaultError("依存インベントリのbindingsが不正")
+    _inventory_rows(value["currentRows"])
+    _inventory_rows(value["effectiveRows"])
+    _inventory_rows(value["closure"], closure=True)
+    if type(value["contextSources"]) is not list:
+        raise VaultError("依存インベントリのcontextSourcesが不正")
+    for row in value["contextSources"]:
+        if (not isinstance(row, dict) or set(row) != {"id", "kind", "version", "sha256", "path", "fidelity"} or
+            not isinstance(row["id"], str) or not ID_PATTERN.fullmatch(row["id"]) or
+                not isinstance(row["kind"], str) or row["kind"] not in KINDS or
+                type(row["version"]) is not int or row["version"] < 1 or
+                not _inventory_sha(row["sha256"]) or not _inventory_note_path(row["path"]) or
+                row["fidelity"] not in {"full", "metadata"}):
+            raise VaultError("依存インベントリのcontextSources rowが不正")
+    for field in ("sourceSha256", "contextSha256", "universeDigest", "closureDigest"):
+        if not _inventory_sha(value[field]):
+            raise VaultError("依存インベントリのhashが不正")
+    if value["universeDigest"] != canonical_digest({"currentRows": value["currentRows"],
+                                                     "effectiveRows": value["effectiveRows"]}):
+        raise VaultError("依存インベントリのuniverseDigestが不一致")
+    if value["closureDigest"] != canonical_digest(value["closure"]):
+        raise VaultError("依存インベントリのclosureDigestが不一致")
+    fences = value["fences"]
+    if (not isinstance(fences, dict) or set(fences) != {
+            "sourcesBefore", "sourcesAfter", "processorBefore", "processorAfter",
+            "authorityBefore", "authorityAfter"} or
+            not isinstance(fences["sourcesBefore"], dict) or not isinstance(fences["sourcesAfter"], dict) or
+            any(not isinstance(key, str) or not _inventory_sha(item)
+                for sources in (fences["sourcesBefore"], fences["sourcesAfter"])
+                for key, item in sources.items()) or
+            not _inventory_sha(fences["processorBefore"]) or not _inventory_sha(fences["processorAfter"]) or
+            not isinstance(fences["authorityBefore"], dict) or not isinstance(fences["authorityAfter"], dict)):
+        raise VaultError("依存インベントリのfencesが不正")
+    _inventory_authority(fences["authorityBefore"])
+    _inventory_authority(fences["authorityAfter"])
+    current_hashes = {row["path"]: row["sha256"] for row in value["currentRows"]}
+    if (fences["sourcesBefore"] != current_hashes or fences["sourcesAfter"] != current_hashes or
+            fences["processorBefore"] != fences["processorAfter"] or
+            fences["authorityBefore"] != fences["authorityAfter"]):
+        raise VaultError("依存インベントリのcapture fenceが不一致")
+
+
 def compile_current_pack(root: Path, project: str, role: str, query: str,
                          required_ids: list[str], max_chars: int, allow_private: bool = False,
                          task_class: str | None = None, knowledge_proof_dir: str | None = None,
-                         cache_directory: str | None = None):
+                         cache_directory: str | None = None, overlay_note: Note | None = None,
+                         snapshot_export=None, *, exclude_optional_tasks: bool = False,
+                         pinned_ids: list[str] | None = None, knowledge_envelopes=None,
+                         historical_lessons: list[Note] | None = None, knowledge_proof_ref=None,
+                         export_with_authority: bool = False,
+                         capture_dependency_inventory: bool = False,
+                         dependency_inventory_pin: dict | None = None,
+                         compiler_manifest_ref: str | None = None,
+                         knowledge_selection_ref: str | None = None,
+                         require_current_inventory: bool = False):
     """Return exact fresh semantics; a cache can only reuse the same current snapshot."""
     from negi_knowledge import KnowledgeAuthority
     from negi_context_cache import ContextCache, CachePathError, CacheUnavailable, digest
@@ -447,27 +796,61 @@ def compile_current_pack(root: Path, project: str, role: str, query: str,
                 # Partial registration, contention or unsupported OS never promotes
                 # old bytes. Sources still undergo the full compilation and fences.
                 stats = {"enabled": False, "reason": "unavailable"}
+        if capture_dependency_inventory and dependency_inventory_pin is not None:
+            raise VaultError("依存インベントリのcaptureとpinは同時に指定できない")
+        if (capture_dependency_inventory or dependency_inventory_pin is not None) and not compiler_manifest_ref:
+            raise VaultError("依存インベントリにはcompiler manifest参照が必要")
+        if dependency_inventory_pin is not None:
+            validate_dependency_inventory(dependency_inventory_pin)
+        inventory_row_ids = None
+        if dependency_inventory_pin is not None and not require_current_inventory:
+            inventory_row_ids = {row["id"].casefold() for row in dependency_inventory_pin["closure"]}
+            inventory_row_ids.update(row["id"].casefold() for row in dependency_inventory_pin["contextSources"])
         notes = load_notes(root, cache, allow_private)
+        current_notes = dict(notes)
         before = {note.relative: note.sha256 for note in notes.values()}
-        authority = KnowledgeAuthority(knowledge_proof_dir, root) if knowledge_proof_dir else None
+        if historical_lessons is not None:
+            if knowledge_envelopes is None or not knowledge_proof_dir:
+                raise VaultError("Knowledge履歴の原承認が必要")
+            notes = {key: note for key, note in notes.items() if note.properties["kind"] != "Lesson"}
+            for note in historical_lessons:
+                if note.properties["kind"] != "Lesson" or note.id.casefold() in notes:
+                    raise VaultError("Knowledge履歴のIDまたは種類が不正")
+                notes[note.id.casefold()] = note
+        if overlay_note is not None:
+            existing = notes.get(overlay_note.id.casefold())
+            if existing and (existing.relative != overlay_note.relative or existing.sha256 != overlay_note.sha256):
+                raise VaultError("仮契約と既存ノートが競合")
+            notes[overlay_note.id.casefold()] = overlay_note
+        def read_authority():
+            return (KnowledgeAuthority(knowledge_proof_dir, root, envelopes=knowledge_envelopes,
+                proof_ref=knowledge_proof_ref) if knowledge_proof_dir else None)
+        authority = read_authority()
         permissions = authority_fingerprint(authority, notes)
-        epoch = digest({"sources": before, "authority": permissions, "processor": processor,
+        epoch = digest({"sources": {note.relative: note.sha256 for note in notes.values()}, "authority": permissions, "processor": processor,
                         "allow_private": allow_private})
         inputs = {"epoch": epoch, "project": project, "role": role, "query": query,
                   "required": sorted({item.casefold() for item in required_ids}), "max_chars": max_chars,
-                  "allow_private": allow_private, "task_class": task_class}
+                  "allow_private": allow_private, "task_class": task_class,
+                  "exclude_optional_tasks": exclude_optional_tasks,
+                  "pinned_ids": pinned_ids, "historical_knowledge": historical_lessons is not None}
         content = cache.get("l2", inputs) if cache is not None else None
         hit = isinstance(content, str) and content.startswith(PACK_MARKER) and len(content) <= max_chars
         if not hit:
             content = build_pack(notes, project, role, query, required_ids, max_chars,
-                                 allow_private, task_class, authority)
+                                 allow_private, task_class, authority,
+                                 exclude_optional_tasks=exclude_optional_tasks, pinned_ids=pinned_ids)
+        exported = (snapshot_export(notes, authority) if export_with_authority else snapshot_export(notes)) if snapshot_export else None
         # Read current source bytes and verify the signed authority again, including
         # pending revocation where the Vault note has not yet been rewritten.
-        after_authority = KnowledgeAuthority(knowledge_proof_dir, root) if knowledge_proof_dir else None
+        after_authority = read_authority()
         for note in notes.values():
             validate_local_references(note.properties, note.path)
-        if (source_fingerprint(root) != before or compiler_fingerprint() != processor or
-                authority_fingerprint(after_authority, notes) != permissions):
+        after_sources = source_fingerprint(root)
+        processor_after = compiler_fingerprint()
+        after_permissions = authority_fingerprint(after_authority, notes)
+        if (after_sources != before or processor_after != processor or
+                after_permissions != permissions):
             raise VaultError("Context Packの作成中に正本・承認・処理版が変化した。再読が必要")
         if cache is not None:
             try:
@@ -476,6 +859,43 @@ def compile_current_pack(root: Path, project: str, role: str, query: str,
                     cache.put("l2", inputs, content, epoch)
             except (CacheUnavailable, OSError, ValueError):
                 stats["maintenance_skipped"] = True
+        if overlay_note is not None:
+            # Pin compiled semantics and the loaded compiler. Unselected notes
+            # still get the within-compilation race fence, but do not invalidate
+            # every previously approved Task when a different Task is added.
+            authority_input = {"processor": processor, "content": content, "snapshot": exported,
+                               "project": project, "role": role, "query": query,
+                               "task_class": task_class, "allow_private": allow_private,
+                               "exclude_optional_tasks": exclude_optional_tasks}
+            if capture_dependency_inventory or dependency_inventory_pin is not None:
+                inventory = dependency_inventory_snapshot(
+                    current_notes, notes, task_id=overlay_note.id, project=project,
+                    task_class=task_class, role=role, query=query,
+                    allow_private=allow_private, exclude_optional_tasks=exclude_optional_tasks,
+                    required_ids=required_ids,
+                    historical_knowledge=historical_lessons is not None,
+                    compiler_manifest_ref=compiler_manifest_ref,
+                    knowledge_proof_ref=knowledge_proof_ref,
+                    knowledge_selection_ref=knowledge_selection_ref,
+                    source=exported, context=content,
+                    sources_before=before, sources_after=after_sources,
+                    processor_before=processor, processor_after=processor_after,
+                    authority=authority, authority_before=permissions,
+                    authority_after=after_permissions, row_ids=inventory_row_ids,
+                    enforce_bound=capture_dependency_inventory or require_current_inventory or
+                    dependency_inventory_pin is None)
+                stats["_dependencyInventoryFresh"] = inventory
+                inventory_value = dependency_inventory_pin or inventory
+                inventory_sha = sha256(canonical_json(inventory_value))
+                stats["authority"] = {"schema": "negi-task-staging-authority/2",
+                                      "epoch": digest({**authority_input,
+                                                        "inventorySha256": inventory_sha}),
+                                      "inventorySha256": inventory_sha}
+                if capture_dependency_inventory:
+                    stats["dependencyInventory"] = inventory
+            else:
+                stats["authority"] = {"schema": "negi-task-staging-authority/1", "epoch": digest(authority_input)}
+            stats["snapshot"] = exported
         return content, stats
 
 
@@ -503,14 +923,22 @@ def _writer_lock(root: Path):
         descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as error:
         raise VaultError(f"別のWriterが稼働中、または停止後のlock要確認: {lock}") from error
+    identity = None
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            identity = os.fstat(stream.fileno())
             stream.write(f"pid={os.getpid()}\n")
             stream.flush()
             os.fsync(stream.fileno())
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        if identity is None:
+            raise VaultError("Writer lockの実体が不明。保存して復旧確認が必要")
+        current = lock.lstat()
+        if (current.st_dev != identity.st_dev or current.st_ino != identity.st_ino or
+                current.st_nlink != 1 or lock.is_symlink()):
+            raise VaultError("Writer lockが置換された。保存して復旧確認が必要")
+        lock.unlink()
 
 
 def update_note(root: Path, notes: dict[str, Note], note_id: str,

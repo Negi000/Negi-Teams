@@ -13,6 +13,40 @@ import { FileReviewChain } from "../src/server/orchestration/reviewChain.ts";
 import { createReviewHttp } from "../src/server/orchestration/reviewHttp.ts";
 import { captureTaskReview } from "../src/server/orchestration/taskReviewArtifact.ts";
 
+test("fresh source pairs are read once per capture/verify pass and a between-pass manifest change publishes nothing", async () => {
+  for (const change of [false, true]) await fixture(false, async source => {
+    const result = await integrateVerifiedTasks(source), reads = [0, 0];
+    for (let i = 0; i < source.sources.length; i++) {
+      const item = source.sources[i], state = await item.readState(),
+        manifest = JSON.parse(await readFile(join(item.config.outputDir, "review-manifest.json"), "utf8"));
+      item.readCurrent = async () => {
+        reads[i]++;
+        const current = structuredClone({ state, manifest });
+        if (change && i === 0 && reads[i] === 2) current.manifest.review.limits += " changed metadata";
+        return current;
+      };
+      item.readState = item.readManifest = async () => { throw Error("Legacy readers must not duplicate a fresh pair"); };
+    }
+    let scheduleReads = 0;
+    const read = source.scheduler.read;
+    source.scheduler.read = async () => { scheduleReads++; return read.call(source.scheduler); };
+    const options: IntegrationReviewOptions = { ...source, title: "Fresh pair review", limits: "Fixture",
+      evidenceSha256: result.evidenceRef.split("#sha256=")[1] };
+    try {
+      if (change) {
+        await assert.rejects(captureIntegrationReview(options), /source revision changed/);
+        for (const file of ["integration-review-result.md", "integration-review-manifest.json", "integration-review.jsonl"])
+          await assert.rejects(access(join(source.outputDir, file)), { code: "ENOENT" });
+      } else {
+        const manifest = await captureIntegrationReview(options);
+        assert.equal(manifest.sourcePins.length, 2);
+      }
+      assert.deepEqual(reads, [2, 2]);
+      assert.equal(scheduleReads, 2);
+    } finally { source.scheduler.read = read; }
+  });
+});
+
 async function reviewFixture(run: (data: { options: IntegrationReviewOptions; service: LocalReviewService;
   config: { storageRoot: string; writableRoots: string[]; cases: [] }; id: string; sha: string }) => Promise<void>) {
   await fixture(false, async source => {

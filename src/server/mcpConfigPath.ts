@@ -2,7 +2,7 @@
 //
 // 生成側（scripts/gen-master-mcp.mjs）は dev か本番かでファイル名を出し分ける:
 //   npm run dev   → predev  → gen-master-mcp.mjs --dev → <role>-control.dev.mcp.json（tsx / src 起点）
-//   npm start     → prestart→ gen-master-mcp.mjs       → <role>-control.mcp.json    （node / dist 起点）
+//   npm start     → start-server.mjs                   → <role>-control.mcp.json    （node / dist 起点）
 // サーバ側も同じ規約で解決する必要がある。ここを config へ手書きしていた master が
 // `.dev` 固定のまま npm start され、存在しないパスを指して claude が起動即死した
 // （2026-08-12）。以降は生成側・参照側の規約をこの 1 ファイルに閉じ込める。
@@ -24,14 +24,13 @@ export function isRunningFromSrc(dirName: string): boolean {
   return dirName.includes(join("src", "server"));
 }
 
-/** 役割別 MCP config の既定パスを組み立てる（baseDir は通常 process.cwd()）。 */
+/** 役割別 MCP config の既定パスを組み立てる。 */
 export function mcpConfigPathFor(
   role: McpConfigRole,
-  opts: { fromSrc: boolean; baseDir: string },
+  opts: { fromSrc: boolean; baseDir: string; stateDirectory?: string },
 ): string {
   return join(
-    opts.baseDir,
-    ".ebi-team",
+    opts.stateDirectory ?? join(opts.baseDir, ".ebi-team"),
     opts.fromSrc ? `${role}-control.dev.mcp.json` : `${role}-control.mcp.json`,
   );
 }

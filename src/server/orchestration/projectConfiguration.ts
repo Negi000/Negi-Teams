@@ -7,22 +7,37 @@ import { isDeepStrictEqual } from "node:util";
 import { HumanReviewProofStore, isReviewRequestId } from "./humanReviewProof.ts";
 import { LocalProjectSetup, type ProjectSettings, type ProjectSetupPreview } from "./projectSetup.ts";
 import { preflightWriters, recoverWriter, type WriterOperation } from "./writerRecovery.ts";
+import { assertModelRegistryHistory, registerExecutionProfile,
+  setRoleBinding, type ModelRegistry, type ProviderCatalog, type RoleBinding } from "./modelRegistry.ts";
+import { resolveTaskRolePin } from "./taskModelBinding.ts";
+import { selectProjectModel, type ProjectModelSelection } from "./projectModelSettings.ts";
+import { withConfigurationAdmission } from "./configurationAdmission.ts";
+import { parseExecutionSettings, assertExecutionSettingsPublication, assertExecutionSettingsProjects,
+  resolveExecutionSettings, type ExecutionSettings } from "./executionSettings.ts";
+import { assertExecutionContractDataBudget, type TypedProviderCatalog } from "./providerExecutionContract.ts";
+import { createSourcedExecutionAssignment, parseExecutionSettingsSource,
+  type SourcedAssignmentInput, type TaskExecutionOverride } from "./sourcedExecutionAssignment.ts";
+import { configurationRevision as revision, configurationRegistry as registryOf, rebuildConfiguration as rebuilt,
+  configurationIdentity as identity, readProjectConfigurationEvidence, configurationPreviewSha256,
+  executionSettingsChanges, validateExecutionSettingsPreview, type SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
 
 const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
-export type ConfigurationChange={kind:"upsert";settings:ProjectSettings}|{kind:"archive";id:string}|{kind:"restore";version:number};
+export type ConfigurationChange={kind:"upsert";settings:ProjectSettings}|{kind:"archive";id:string}|{kind:"restore";version:number}|
+  {kind:"register_profile";profile:unknown}|{kind:"set_role_binding";binding:unknown}|{kind:"select_model";selection:ProjectModelSelection}|
+  {kind:"prepare_execution_settings";settings:ExecutionSettings};
 interface ProjectVersion { id:string; executionId:string; preview:ProjectSetupPreview }
-export interface ProjectConfiguration { schema:"negi-project-configuration/1";version:number;previousHash:string;
-  projects:ProjectVersion[];hash:string }
-export interface ConfigurationPreview { configuration:ProjectConfiguration; change:ConfigurationChange; affected:string[] }
+interface ConfigurationBase { version:number;previousHash:string;projects:ProjectVersion[];hash:string }
+export type ProjectConfiguration = ConfigurationBase & ({schema:"negi-project-configuration/1"}|
+  {schema:"negi-project-configuration/2";modelRegistry:ModelRegistry});
+export interface ConfigurationPreview { configuration:ProjectConfiguration; change:ConfigurationChange; affected:string[];
+  /** CR-02 stores choices only. Task/resident dispatch adopts them in CR-03/04. */
+  modelChanges?: {registered:string[];bindings:boolean;appliedToExecution:false};
+  executionSettingsChanges?:ReturnType<typeof executionSettingsChanges> }
 interface Publication { requestId:string; preview:ConfigurationPreview }
 async function json<T>(path:string):Promise<T>{
   const f=await lstat(path);if(!f.isFile()||f.isSymbolicLink()||f.size>500_000)throw Error("Configuration record invalid");
   const bytes=await readFile(path);if(bytes.length>500_000)throw Error("Configuration record grew");return JSON.parse(bytes.toString("utf8"));
 }
-function revision(version:number,previousHash:string,projects:ProjectVersion[]):ProjectConfiguration{
-  const core={schema:"negi-project-configuration/1" as const,version,previousHash,projects};return {...core,hash:hash(core)};
-}
-function identity(p:ProjectSettings){return JSON.stringify([p.repository,p.vault,p.project]);}
 export class ConfigurationPendingError extends Error {
   constructor(){super("設定を保存済みです。プロジェクト設定で版を確認し、サーバーを再起動してください。新しい作業は開始していません。");this.name="ConfigurationPendingError";}
 }
@@ -34,6 +49,12 @@ export class LocalProjectConfiguration {
     const root=join(setup.root,"configuration-revisions");await mkdir(root,{recursive:true});
     if((await lstat(root)).isSymbolicLink())throw Error("Configuration history cannot be a link");
     return new LocalProjectConfiguration(setup,await HumanReviewProofStore.open(join(setup.root,"configuration-approvals")),root);
+  }
+  /** Inspect original or archived revisions; never mkdir or generate a key. */
+  static async openExisting(setup:LocalProjectSetup){
+    const root=join(setup.root,"configuration-revisions"),info=await lstat(root);
+    if(!info.isDirectory()||info.isSymbolicLink())throw Error("Configuration history cannot be linked or missing");
+    return new LocalProjectConfiguration(setup,await HumanReviewProofStore.openExisting(join(setup.root,"configuration-approvals")),root);
   }
   private path(version:number){return join(this.root,String(version).padStart(5,"0")+".json");}
   private pendingPath(version:number){return join(this.root,String(version).padStart(5,"0")+".pending.json");}
@@ -70,55 +91,61 @@ export class LocalProjectConfiguration {
     }
     return this.locked(async()=>operation(await this.history()),writer?{domain:"vault-initialization",requestId:writer.requestId,hash:writer.hash}:undefined);
   }
-  private async readHistory(pendingRequestId?:string):Promise<ProjectConfiguration[]>{
-    const first=await this.setup.current(),names=(await readdir(this.root)).sort();
-    if(!first){if(names.length||(await readdir(this.proofs.root)).length>1)throw Error("Configuration anchor missing");return []}
-    const pending=names.filter(n=>/^[0-9]{5}\.pending\.json$/.test(n));
-    if(pending.length&&(!pendingRequestId||pending.length!==1))throw Error("Configuration publication requires reconciliation");
-    const finals=names.filter(n=>/^[0-9]{5}\.json$/.test(n));
-    if(finals.length+pending.length!==names.length||finals.length>63)throw Error("Configuration history limit or file identity invalid");
-    const rows=[revision(1,first.hash,[{id:first.settings.id,executionId:first.settings.id,preview:first}])],published=new Set<string>();
-    for(const name of finals){
-      const previous=rows.at(-1)!,version=previous.version+1;
-      if(name!==String(version).padStart(5,"0")+".json")throw Error("Configuration history has a gap or partial publication");
-      const saved=await json<Publication>(this.path(version)),c=saved.preview?.configuration,receipt=await this.proofs.read(saved.requestId);
-      if(!c||c.schema!=="negi-project-configuration/1"||c.version!==version||c.previousHash!==previous.hash||
-        !Array.isArray(c.projects)||!c.projects.length||c.projects.length>20||
-        c.hash!==revision(c.version,c.previousHash,c.projects).hash||!isReviewRequestId(saved.requestId)||
-        !receipt||receipt.action!=="operation"||receipt.caseId!=="project-configuration"||receipt.runId!==String(version)||
-        receipt.artifactSha256!==c.hash||receipt.verificationRef!==null||
-        !isDeepStrictEqual(receipt.data,{domain:"project-configuration",previewSha256:hash(saved.preview)}))throw Error("Signed configuration differs");
-      rows.push(c);
-      published.add(saved.requestId.toLowerCase());
-    }
-    const proofs=await readdir(this.proofs.root);if(proofs.length>64)throw Error("Configuration approvals require reconciliation");
-    if(pendingRequestId)published.add(pendingRequestId.toLowerCase());
-    for(const name of proofs)if(name!=="server-signing-key"){
-      if(!/^[0-9a-f-]{36}\.json$/.test(name)||!published.has(name.slice(0,-5)))throw Error("Signed configuration was not completely published; preserve and reconcile it");
-    }
-    const all=new Map<string,ProjectVersion>();
-    for(const c of rows){
-      if(new Set(c.projects.map(p=>p.id)).size!==c.projects.length||new Set(c.projects.map(p=>identity(p.preview.settings))).size!==c.projects.length)
-        throw Error("Project identity repeated");
-      const planner=c.projects[0].preview.settings.astra;
-      for(const p of c.projects){
-        const {hash:expected,...core}=p.preview;
-        if(p.id!==p.preview.settings.id||!/^[-a-zA-Z0-9._]{1,100}$/.test(p.executionId)||expected!==hash(core)||
-          !isDeepStrictEqual(p.preview.settings.astra,planner)||p.preview.settings.executable!==c.projects[0].preview.settings.executable)throw Error("Project profile identity or shared planner differs");
-        const prior=all.get(p.executionId);if(prior&&!isDeepStrictEqual(prior,p))throw Error("Execution version was rewritten");all.set(p.executionId,p);
-      }
-    }
-    return rows;
+  private async readEvidence(pendingRequestId?:string){
+    return readProjectConfigurationEvidence({first:()=>this.setup.current(),names:()=>readdir(this.root),
+      publication:version=>json<Publication>(this.path(version)),proofNames:()=>readdir(this.proofs.root),
+      readProof:id=>this.proofs.read(id)},pendingRequestId);
+  }
+  private async readHistory(pendingRequestId?:string):Promise<ProjectConfiguration[]>{return (await this.readEvidence(pendingRequestId)).history;}
+  async executionSettingsHistory():Promise<SavedExecutionSettings[]>{return (await this.readEvidence()).executionSettings;}
+  /** Return project revisions and execution settings from the same signed history read. */
+  async executionSettingsSnapshot(){return this.readEvidence();}
+  /** The signed project revision and settings source must come from one authenticated history read. */
+  async readHistoricalExecutionSources(configuration: Pick<ProjectConfiguration, "hash" | "version">,
+    source: SavedExecutionSettings["source"]) {
+    const evidence = await this.readEvidence();
+    return {
+      revision: evidence.history.find(row => row.hash === configuration.hash && row.version === configuration.version),
+      saved: evidence.executionSettings.find(row => isDeepStrictEqual(row.source, source)),
+    };
+  }
+  async executionSettingsView(){
+    const evidence=await this.readEvidence();
+    return {configurationHash:evidence.history.at(-1)?.hash??null,current:evidence.executionSettings.at(-1)??null,
+      history:evidence.executionSettings.map(saved=>saved.source),runtime:"staged" as const,appliedToExecution:false as const};
   }
   async current(){return (await this.history()).at(-1)??null;}
   async writerHeld(){
     try{await lstat(join(this.setup.root,"configuration-writer.lock"));return true}
     catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return false;throw e}
   }
-  async preview(raw:unknown,expectedCurrentHash:string):Promise<ConfigurationPreview>{
-    const rows=await this.history(),current=rows.at(-1);
+  async preview(raw:unknown,expectedCurrentHash:string,catalogs:readonly ProviderCatalog[]=[],executionCatalogs:readonly TypedProviderCatalog[]=[]):Promise<ConfigurationPreview>{
+    const evidence=await this.readEvidence(),rows=evidence.history,current=rows.at(-1);
     if(!current||current.hash!==expectedCurrentHash||current.version>=64)throw Error("Configuration changed or history is full");
     const input=raw as Record<string,unknown>;if(!input||Array.isArray(input)||Object.keys(input).length!==2)throw Error("Configuration change invalid");
+    if(input.kind==="prepare_execution_settings"&&"settings" in input){
+      const settings=parseExecutionSettings(input.settings);
+      assertExecutionSettingsPublication(evidence.executionSettings.at(-1)?.settings??null,settings,executionCatalogs);
+      assertExecutionSettingsProjects(settings,[...new Set(rows.flatMap(row=>row.projects.map(p=>p.id)))],current.projects.map(p=>p.id));
+      const preview:ConfigurationPreview={configuration:revision(current.version+1,current.hash,current.projects,
+        current.schema==="negi-project-configuration/2"?current.modelRegistry:undefined),change:{kind:"prepare_execution_settings",settings},
+        affected:[],executionSettingsChanges:executionSettingsChanges(settings)};
+      if(Buffer.byteLength(JSON.stringify({requestId:randomUUID(),preview})+"\n","utf8")>500_000)throw Error("Configuration publication exceeds byte bound");
+      return preview;
+    }
+    if(input.kind==="register_profile"&&"profile" in input||input.kind==="set_role_binding"&&"binding" in input||input.kind==="select_model"&&"selection" in input){
+      const previous=registryOf(current),registry=input.kind==="register_profile"?registerExecutionProfile(previous,input.profile,catalogs):
+        input.kind==="select_model"?selectProjectModel(previous,input.selection,catalogs,current.projects.map(p=>p.id)).registry:
+        setRoleBinding(previous,input.binding,current.projects.map(p=>p.id));
+      assertModelRegistryHistory(previous,registry);
+      if(isDeepStrictEqual(previous,registry))throw Error("Configuration has no changes");
+      const change:ConfigurationChange=input.kind==="select_model"?{kind:"select_model",selection:structuredClone(input.selection) as ProjectModelSelection}:
+        input.kind==="register_profile"?{kind:"register_profile",profile:structuredClone(input.profile)}:
+        {kind:"set_role_binding",binding:structuredClone(input.binding)};
+      return {configuration:revision(current.version+1,current.hash,current.projects,registry),change,affected:[],
+        modelChanges:{registered:registry.profiles.filter(p=>!previous.profiles.some(old=>old.id===p.id&&old.version===p.version)).map(p=>`${p.id}@${p.version}`),
+          bindings:input.kind!=="register_profile",appliedToExecution:false}};
+    }
     let settings:ProjectSettings[],change:ConfigurationChange;
     if(input.kind==="upsert"&&"settings" in input){
       const p=await this.setup.preview(input.settings),s=p.settings;
@@ -147,7 +174,7 @@ export class LocalProjectConfiguration {
     }
     for(const old of current.projects)if(!projects.some(p=>p.id===old.id))affected.push(old.id);
     if(!affected.length)throw Error("Configuration has no changes");
-    return {configuration:revision(current.version+1,current.hash,projects),change,affected:affected.sort()};
+    return {configuration:revision(current.version+1,current.hash,projects,current.schema==="negi-project-configuration/2"?current.modelRegistry:undefined),change,affected:affected.sort()};
   }
   private async locked<T>(operation:()=>Promise<T>,writer?:WriterOperation):Promise<T>{
     const path=join(this.setup.root,"configuration-writer.lock"),lock=await open(path,"wx",0o600);
@@ -158,22 +185,34 @@ export class LocalProjectConfiguration {
       return await operation();
     }finally{await lock.close();await unlink(path)}
   }
-  async save(change:unknown,expectedCurrentHash:string,expectedHash:string,requestId:string){
+  async save(change:unknown,expectedCurrentHash:string,expectedHash:string,requestId:string,catalogs:readonly ProviderCatalog[]=[],
+    beforePublish?:(preview:ConfigurationPreview)=>Promise<void>,executionApproval?:{previewSha256:string;settingsHash:string;catalogs:readonly TypedProviderCatalog[]}){
     if(!isReviewRequestId(requestId)||! /^[0-9a-f]{64}$/.test(expectedHash))throw Error("Configuration approval identity invalid");
     requestId=requestId.toLowerCase();
+    const typed=(change as Record<string,unknown>)?.kind==="prepare_execution_settings";
+    if(typed!==!!executionApproval||executionApproval&&(!/^[0-9a-f]{64}$/.test(executionApproval.previewSha256)||
+      !/^[0-9a-f]{64}$/.test(executionApproval.settingsHash)))throw Error("Execution settings preview approval required");
+    const normalized=typed?{kind:"prepare_execution_settings",settings:parseExecutionSettings((change as Record<string,unknown>).settings)}:change;
     return this.locked(async()=>{
       const history=await this.history();
       for(const c of history.slice(1)){
         const saved=await json<Publication>(this.path(c.version));
-        if(saved.requestId===requestId){if(c.hash!==expectedHash||c.previousHash!==expectedCurrentHash||!isDeepStrictEqual(saved.preview.change,change))throw Error("Request reused");return saved.preview}
+        if(saved.requestId===requestId){if(c.hash!==expectedHash||c.previousHash!==expectedCurrentHash||!isDeepStrictEqual(saved.preview.change,normalized)||
+          executionApproval&&(configurationPreviewSha256(saved.preview)!==executionApproval.previewSha256||
+            saved.preview.executionSettingsChanges?.settingsHash!==executionApproval.settingsHash))throw Error("Request reused");return saved.preview}
       }
       if(await this.proofs.read(requestId))throw Error("Signed configuration publication requires reconciliation");
-      const preview=await this.preview(change,expectedCurrentHash);
+      const preview=await this.preview(normalized,expectedCurrentHash,catalogs,executionApproval?.catalogs);
       if(preview.configuration.hash!==expectedHash)throw Error("Project settings or references changed before approval");
+      if(executionApproval&&(configurationPreviewSha256(preview)!==executionApproval.previewSha256||
+        preview.executionSettingsChanges?.settingsHash!==executionApproval.settingsHash))throw Error("Execution settings preview changed before approval");
+      await beforePublish?.(preview);
+      const bytes=JSON.stringify({requestId,preview})+"\n";
+      if(Buffer.byteLength(bytes,"utf8")>500_000)throw Error("Configuration publication exceeds byte bound");
       // Preserve complete bytes before authorization/publication. A crash retains a
       // pending record; only an exact signed one can be completed by the human.
       const pending=this.pendingPath(preview.configuration.version),file=await open(pending,"wx",0o600);
-      try{await file.writeFile(JSON.stringify({requestId,preview})+"\n");await file.sync()}finally{await file.close()}
+      try{await file.writeFile(bytes);await file.sync()}finally{await file.close()}
       await this.proofs.create({id:requestId,action:"operation",caseId:"project-configuration",runId:String(preview.configuration.version),
         artifactSha256:expectedHash,verificationRef:null,data:{domain:"project-configuration",previewSha256:hash(preview)}});
       await link(pending,this.path(preview.configuration.version));await this.syncDirectory();
@@ -190,13 +229,15 @@ export class LocalProjectConfiguration {
   async recovery(){
     const names=(await readdir(this.root)).filter(n=>/^[0-9]{5}\.pending\.json$/.test(n));if(!names.length)return null;
     if(names.length!==1)throw Error("Multiple partial configuration publications");
-    const saved=await json<Publication>(join(this.root,names[0])),rows=await this.readHistory(saved.requestId),c=saved.preview.configuration;
+    const saved=await json<Publication>(join(this.root,names[0])),evidence=await this.readEvidence(saved.requestId),rows=evidence.history,c=saved.preview.configuration;
     const last=rows.at(-1)!,published=c.version===last.version,previous=published?rows.at(-2):last,receipt=await this.proofs.read(saved.requestId);
     if(!previous||names[0]!==String(c.version).padStart(5,"0")+".pending.json"||c.version!==previous.version+1||c.previousHash!==previous.hash||
-      c.hash!==revision(c.version,c.previousHash,c.projects).hash||!receipt||receipt.action!=="operation"||receipt.caseId!=="project-configuration"||
+      !isDeepStrictEqual(c,rebuilt(c))||!receipt||receipt.action!=="operation"||receipt.caseId!=="project-configuration"||
       receipt.runId!==String(c.version)||receipt.artifactSha256!==c.hash||receipt.verificationRef!==null||
       !isDeepStrictEqual(receipt.data,{domain:"project-configuration",previewSha256:hash(saved.preview)})||
       (published&&!isDeepStrictEqual(await json(this.path(c.version)),saved)))throw Error("Partial configuration cannot be safely completed");
+    validateExecutionSettingsPreview(saved.preview,previous,evidence.executionSettings.filter(row=>row.source.configuration.version<c.version).at(-1)?.settings??null,
+      [...new Set(rows.filter(row=>row.version<c.version).flatMap(row=>row.projects.map(p=>p.id)))]);
     return {requestId:saved.requestId,preview:saved.preview,published};
   }
   /** Signed latest final also authorizes cleanup after pending unlink completed. */
@@ -234,14 +275,86 @@ export class LocalProjectConfiguration {
   private async releaseDeadWriter(writer:WriterOperation){return recoverWriter(this.setup.root,"configuration",writer);}
   /** Shares the settings writer with every new durable intent; existing work and stop/read stay available. */
   async admit<T>(bootHash:string,operation:()=>Promise<T>):Promise<T>{
-    return this.locked(async()=>{if(await this.setup.writerHeld()||(await this.current())?.hash!==bootHash)throw new ConfigurationPendingError();return operation()});
+    return this.admitWithHistory(bootHash,()=>operation());
   }
-  async startup(configuration:ProjectConfiguration){
+  /** One authenticated history read within the existing settings lease. */
+  async admitWithHistory<T>(configurationHash:string,operation:(current:ProjectConfiguration,history:ProjectConfiguration[])=>Promise<T>):Promise<T>{
+    return this.admitWithEvidence(configurationHash,evidence=>operation(evidence.history.at(-1)!,evidence.history));
+  }
+  private async admitWithEvidence<T>(configurationHash:string,operation:(evidence:Awaited<ReturnType<LocalProjectConfiguration["readEvidence"]>>)=>Promise<T>):Promise<T>{
+    const admitted=async()=>{
+      if(await this.setup.writerHeld())throw new ConfigurationPendingError();
+      const evidence=await this.readEvidence(),current=evidence.history.at(-1);
+      if(!current||current.hash!==configurationHash)throw new ConfigurationPendingError();
+      return operation(evidence);
+    };
+    if(process.platform==="win32")return withConfigurationAdmission(this.setup.root,configurationHash,async()=>{
+      await this.setup.assertNoPendingSetupApproval();return admitted();
+    },{requireIdleSetup:true});
+    return this.locked(admitted);
+  }
+  /** Read an authenticated staged source under the existing lease. This is not
+   * a Task3 approval/adoption and must not be passed off as an active binding. */
+  async resolveSavedExecutionSettings(input:{configurationHash:string;projectId:string;source:SavedExecutionSettings["source"]}){
+    assertExecutionContractDataBudget(input);
+    const request=structuredClone(input);
+    return this.withSavedExecutionSettings(request,async saved=>
+      ({source:saved.source,...resolveExecutionSettings(saved.settings,request.projectId),appliedToExecution:false as const}));
+  }
+  /** Trusted Task3 authoring may use the full source inside the same lease. The
+   * callback must independently authenticate planner/compiler/human evidence. */
+  async withSavedExecutionSettings<T>(input:{configurationHash:string;projectId:string;source:SavedExecutionSettings["source"]},
+    operation:(saved:SavedExecutionSettings,current:ProjectConfiguration)=>Promise<T>):Promise<T>{
+    assertExecutionContractDataBudget(input);
+    const request=structuredClone(input);
+    if(!request||Object.keys(request).sort().join()!=="configurationHash,projectId,source"||! /^[0-9a-f]{64}$/.test(request.configurationHash)||
+      typeof request.projectId!=="string")throw Error("Execution settings source request invalid");
+    request.source=parseExecutionSettingsSource(request.source);
+    return this.admitWithEvidence(request.configurationHash,async evidence=>{
+      if(!evidence.history.at(-1)!.projects.some(p=>p.id===request.projectId))throw Error("Execution settings project is not active");
+      const saved=evidence.executionSettings.find(row=>isDeepStrictEqual(row.source,request.source));
+      if(!saved)throw Error("Execution settings signed source differs");
+      return operation(structuredClone(saved),structuredClone(evidence.history.at(-1)!));
+    });
+  }
+  async prepareSavedExecutionAssignment(input:{configurationHash:string;source:SavedExecutionSettings["source"];
+    assignment:Omit<SourcedAssignmentInput,"configuration">;taskOverrides?:TaskExecutionOverride[]}){
+    assertExecutionContractDataBudget(input);
+    const request=structuredClone(input);
+    if(Object.keys(request).some(key=>!["configurationHash","source","assignment","taskOverrides"].includes(key)))
+      throw Error("Execution assignment preparation fields invalid");
+    return this.withSavedExecutionSettings({configurationHash:request.configurationHash,projectId:request.assignment.projectId,source:request.source},
+      async(saved,current)=>({assignment:createSourcedExecutionAssignment({...request.assignment,configuration:{version:current.version,hash:current.hash}},saved,request.taskOverrides),
+        state:"prepared" as const,appliedToExecution:false as const}));
+  }
+  /** Resolve new Task choices from authenticated settings under the same writer.
+   * Catalogs are server observations, never browser/model-supplied authority.
+   * A saved pin is subsequently replayed, not resolved against current defaults. */
+  async resolveTaskModelSettings(input:{configurationHash:string;projectId:string;
+    overrides?:Partial<Record<"coordinator"|"implementer",Pick<RoleBinding,"profileId"|"profileVersion"|"profileHash">>>},
+    catalogs:readonly ProviderCatalog[]){
+    const request=structuredClone(input);
+    if(!request||Object.keys(request).some(key=>!["configurationHash","projectId","overrides"].includes(key))||
+      !/^[0-9a-f]{64}$/.test(request.configurationHash)||typeof request.projectId!=="string"||
+      request.overrides!==undefined&&(!request.overrides||typeof request.overrides!=="object"||Array.isArray(request.overrides)||
+        Object.keys(request.overrides).some(key=>key!=="coordinator"&&key!=="implementer")))throw Error("Task model selection invalid");
+    const observed=structuredClone(catalogs);
+    return this.admit(request.configurationHash,async()=>{
+      const configuration=(await this.current())!;
+      if(!configuration.projects.some(project=>project.id===request.projectId))throw Error("Task model project is not active");
+      const registry=registryOf(configuration);
+      return {configuration:{version:configuration.version,hash:configuration.hash},projectId:request.projectId,
+        roles:{coordinator:resolveTaskRolePin(registry,observed,{role:"coordinator",projectId:request.projectId,override:request.overrides?.coordinator}),
+          implementer:resolveTaskRolePin(registry,observed,{role:"implementer",projectId:request.projectId,override:request.overrides?.implementer})}};
+    });
+  }
+  async startup(configuration:ProjectConfiguration,options:{allowMissingExecutable?:boolean}={}){
     if(await this.writerHeld())throw Error("Configuration writer requires reconciliation before startup");
     const rows=await this.history();if(!isDeepStrictEqual(rows.at(-1),configuration))throw Error("Configuration changed before startup");
     const all=new Map<string,ProjectVersion>();for(const r of rows)for(const p of r.projects)all.set(p.executionId,p);
     const active=new Set(configuration.projects.map(p=>p.executionId));
-    return this.setup.runtimeProfiles([...configuration.projects,...[...all.values()].filter(p=>!active.has(p.executionId))]
-      .map(p=>({id:p.executionId,preview:p.preview,active:active.has(p.executionId)})));
+    const runtime=await this.setup.runtimeProfiles([...configuration.projects,...[...all.values()].filter(p=>!active.has(p.executionId))]
+      .map(p=>({id:p.executionId,preview:p.preview,active:active.has(p.executionId)})),options);
+    return {...runtime,registeredModelSettings:{registry:registryOf(configuration),configurationHash:configuration.hash,appliedToExecution:false as const}};
   }
 }

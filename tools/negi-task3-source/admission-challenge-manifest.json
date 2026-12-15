@@ -1,0 +1,95 @@
+{
+  "schema": "negi-task3-admission-challenge-source/1",
+  "applyAfter": "signed-startup.patch",
+  "applyRoot": "native-source (parent of codex-rs)",
+  "baseSourceFiles": 9015,
+  "resultSourceFiles": 9016,
+  "baseSourceManifestSha256": "383145c925b945323a4d4a49dfbe2ca0ab16c570bf4a7b1c269dbed1a8800ea8",
+  "resultSourceManifestSha256": "25d6ac1aa7e131c8e6155b6d865ab166b10bbdb678859dc83403597dfa07a3e5",
+  "patch": "admission-challenge.patch",
+  "patchSha256": "1f655a10036269aa6fe5e6ebcda3e61b33d57d6716f57ed4176565e95961beab",
+  "files": [
+    {
+      "path": "codex-rs/app-server/Cargo.toml",
+      "beforeSha256": "21c645952f723a8d5ffa357896832a46442a4bd4fbfc359e8f9bd555eb915660",
+      "afterSha256": "ab0902f604fdfafa5979ccb08a025366f9627b68f566783a66195f448e9e5f77",
+      "bytes": 5519
+    },
+    {
+      "path": "codex-rs/app-server/src/bin/negi_task3_host.rs",
+      "beforeSha256": "1d8cb1363223cde15f8a69bd0e71b4023efbd10a320392b25850c79129cf0e67",
+      "afterSha256": "8ce82a7dfc28f1762fa4c6c76d80048681662ed6301fcb90b6f584e2cb8ff89d",
+      "bytes": 22996
+    },
+    {
+      "path": "codex-rs/app-server/src/message_processor.rs",
+      "beforeSha256": "45a8428b4461b553916045ea0dfcf70b59e2f673bec5e1284f0ca2188da2f934",
+      "afterSha256": "b6c4f9426805bc76615355a224b20c49716a1fd562e9b8ca2517ff1475a24f11",
+      "bytes": 84657
+    },
+    {
+      "path": "codex-rs/app-server/src/negi_task3_scope.rs",
+      "beforeSha256": "3a8113d408b2a70fcc600f0a6babd42ea2ae17aede6c36f7c88df48ed9ed181b",
+      "afterSha256": "d74fc647fb9f8c322db56334bb070eb74638b2195111ca3f37d76892dd8bd088",
+      "bytes": 18474
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor/negi_identity.rs",
+      "beforeSha256": "797092d9cba204c9295b0305d7d1092495b2b0daaeae284946371370e70ad8eb",
+      "afterSha256": "4b9cb15609c0968e618ded244c16764f6c7796cfcae0d7088360995b38173628",
+      "bytes": 3601
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/protocol/common.rs",
+      "beforeSha256": "e799245057eba35c41f3edf363f5252ab92018f9f38244c1b65ae5270e233585",
+      "afterSha256": "884b75aafc452f829473f776989d81a75a475e692f2bfbf0e1cd3c95e6791529",
+      "bytes": 175423
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/protocol/v2/account.rs",
+      "beforeSha256": "177e9e3b45d7e2e716d6488a4dbad6c5b35ed581a2fab27d65fd5d45b7d0887e",
+      "afterSha256": "b5b99bc3d4e2ee64f769c64bd8f2230a1d7ee7a4f327c188adc6d4f690a240fd",
+      "bytes": 35271
+    },
+    {
+      "path": "codex-rs/Cargo.lock",
+      "beforeSha256": "3d58e0a34a1b4990379e59195fc65b842fd12695b94c5e087588161c419a6730",
+      "afterSha256": "0dce8d0df1fe4fca7548761c2e78c8d74eb150978d5919ccd5d68622206b419a",
+      "bytes": 410176
+    },
+    {
+      "path": "codex-rs/core/src/lib.rs",
+      "beforeSha256": "e69758d4d0ca2d185f80bdc963736f2bbdfd428f5a24ca1ad9004e2b0e002389",
+      "afterSha256": "165dc4cccf9f85a7106c4726d21bc822bea08d34ce1110c37b2318957a0469ac",
+      "bytes": 8970
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "beforeSha256": "8b0fb347cd97ec1a54d518526b32e0eaacf785343e15bdb4a5356612a8f23088",
+      "afterSha256": "4b839ef1661645a7306d0553d0e877df81717c38110627154f77b14cf3dd2fd6",
+      "bytes": 53136
+    },
+    {
+      "path": "codex-rs/core/src/negi_task3_admission.rs",
+      "beforeSha256": null,
+      "afterSha256": "37dd234c69cc101b52d623c6baa030cb908765892b3e47cfc19740e1b699fcce",
+      "bytes": 7971
+    },
+    {
+      "path": "codex-rs/core/src/negi_task3_startup.rs",
+      "beforeSha256": "51ff496a473024ce1817bce83e441ae79e3f537957ed1417847b537c47b53c5a",
+      "afterSha256": "13c1d2d526dd22cc6d98613638fa5367a4395d63b643b0bbe425b570a19e5a2d",
+      "bytes": 6561
+    }
+  ],
+  "verificationPacket": "D:\\NegiTeamsBuild\\task3-admission-challenge-20261105",
+  "nativeVerificationState": "linux-unit-verified-windows-not-installed",
+  "modelTurnsEnabled": false,
+  "nativeTests": {
+    "library": 15,
+    "startupBinary": 20,
+    "total": 35
+  },
+  "baseSourceManifest": "native-inputs-before.json",
+  "resultSourceManifest": "native-inputs-admission-a2.json"
+}

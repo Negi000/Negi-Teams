@@ -1,0 +1,151 @@
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -2048,7 +2048,19 @@
+                 .assert_negi_task3_responses_request(&request, sampling_request)?;
+             self.client
+                 .mark_task3_sampling_request_sent(sampling_request)?;
++            if sampling_request.is_some() {
++                crate::negi_task3_sampling::trace_phase(crate::negi_task3_sampling::Phase::HttpsAttempt);
++            }
+             let stream_result = client.stream_request(request, options).await;
++            if sampling_request.is_some() {
++                use crate::negi_task3_sampling::{Phase, trace_phase};
++
++                trace_phase(if stream_result.is_ok() {
++                    Phase::HttpsOpened
++                } else {
++                    Phase::HttpsFailed
++                });
++            }
+             self.assert_native_sampling_setup(sampling_request, setup_auth_owner_generation)?;
+ 
+             match stream_result {
+@@ -2587,6 +2599,9 @@
+         inference_trace: &InferenceTraceContext,
+     ) -> Result<ResponseStream> {
+         let sampling_request = self.begin_task3_sampling_request(owner)?;
++        if sampling_request.is_some() {
++            crate::negi_task3_sampling::trace_phase(crate::negi_task3_sampling::Phase::RequestOwned);
++        }
+         let mut stream = self
+             .stream_with_sampling_request(
+                 prompt,
+--- a/codex-rs/core/src/negi_task3_sampling.rs
++++ b/codex-rs/core/src/negi_task3_sampling.rs
+@@ -4,6 +4,38 @@
+ use std::sync::{Arc, Mutex, OnceLock, Weak};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use tokio_util::sync::CancellationToken;
++
++/// Fixed milestones consumed by the Task3 host. Never format request or error data here.
++pub(crate) enum Phase {
++    TurnEntered,
++    ClientBound,
++    SamplingEntered,
++    PolicyAccepted,
++    RequestOwned,
++    HttpsAttempt,
++    HttpsOpened,
++    HttpsFailed,
++    FirstEvent,
++    StreamCompleted,
++}
++
++pub(crate) fn trace_phase(phase: Phase) {
++    use std::io::Write;
++
++    let marker = match phase {
++        Phase::TurnEntered => "turn-entered",
++        Phase::ClientBound => "client-bound",
++        Phase::SamplingEntered => "sampling-entered",
++        Phase::PolicyAccepted => "policy-accepted",
++        Phase::RequestOwned => "request-owned",
++        Phase::HttpsAttempt => "https-attempt",
++        Phase::HttpsOpened => "https-opened",
++        Phase::HttpsFailed => "https-failed",
++        Phase::FirstEvent => "first-event",
++        Phase::StreamCompleted => "stream-completed",
++    };
++    let _ = writeln!(io::stderr().lock(), "NEGI_TASK3_PHASE {marker}");
++}
+ 
+ fn invalid() -> io::Error { io::Error::other("Original native Task3 sampling unavailable") }
+ fn identifier(value: &str) -> bool {
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -170,6 +170,9 @@
+     cancellation_token: CancellationToken,
+ ) -> CodexResult<Option<String>> {
+     let native_owner = turn_context.turn_metadata_state.native_sampling();
++    if native_owner.is_some() {
++        crate::negi_task3_sampling::trace_phase(crate::negi_task3_sampling::Phase::TurnEntered);
++    }
+     let _native_scope = native_owner.map(crate::negi_task3_sampling::SamplingTurn::scope_guard);
+     if crate::guardian::is_basic_session_source(&turn_context.session_source) {
+         crate::guardian::check_pending_guardian_input(&sess, &turn_context).await?;
+@@ -180,6 +183,9 @@
+     let mut client_session =
+         prewarmed_client_session.unwrap_or_else(|| sess.services.model_client.new_session());
+     client_session.bind_native_sampling(native_owner, &turn_context.sub_id, cancellation_token.clone())?;
++    if native_owner.is_some() {
++        crate::negi_task3_sampling::trace_phase(crate::negi_task3_sampling::Phase::ClientBound);
++    }
+     // TODO(ccunningham): Pre-turn compaction runs before context updates and the
+     // new user message are recorded. Estimate pending incoming items (context
+     // diffs/full reinjection + user input) and trigger compaction preemptively
+@@ -2538,6 +2544,12 @@
+     cancellation_token: CancellationToken,
+ ) -> CodexResult<SamplingRequestResult> {
+     let turn_context = Arc::clone(&step_context.turn);
++    use crate::negi_task3_sampling::{Phase, trace_phase};
++
++    let native_owner = turn_context.turn_metadata_state.native_sampling();
++    if native_owner.is_some() {
++        trace_phase(Phase::SamplingEntered);
++    }
+     feedback_tags!(
+         model = step_context.settings.model_info.slug.clone(),
+         approval_policy = turn_context.approval_policy(),
+@@ -2583,9 +2595,12 @@
+         effort.as_ref().map(|effort| effort.as_str()),
+     )
+     .map_err(|error| CodexErr::Fatal(error.to_string()))?;
++    if native_owner.is_some() {
++        trace_phase(Phase::PolicyAccepted);
++    }
+     let mut stream = client_session
+         .stream_with_task3_owner(
+-            turn_context.turn_metadata_state.native_sampling(),
++            native_owner,
+             prompt,
+             &step_context.settings.model_info,
+             &step_context.session_telemetry,
+@@ -2629,6 +2644,7 @@
+     let defer_streamed_turn_items_for_contributors =
+         !sess.services.extensions.turn_item_contributors().is_empty();
+     let mut active_item_is_streaming_to_client = false;
++    let mut first_event_seen = false;
+     let receiving_span = trace_span!("receiving_stream");
+     let outcome: CodexResult<SamplingRequestResult> = loop {
+         let handle_responses = trace_span!(
+@@ -2687,6 +2703,10 @@
+             }
+         };
+ 
++        if native_owner.is_some() && !first_event_seen {
++            trace_phase(Phase::FirstEvent);
++            first_event_seen = true;
++        }
+         sess.services
+             .session_telemetry
+             .record_responses(&handle_responses, &event);
+@@ -2974,6 +2994,9 @@
+                 usage_metadata,
+                 end_turn,
+             } => {
++                if native_owner.is_some() {
++                    trace_phase(Phase::StreamCompleted);
++                }
+                 sess.services
+                     .analytics_events_client
+                     .track_code_mode_tool_call(

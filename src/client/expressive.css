@@ -1,84 +1,10 @@
 /* Workspace-specific layouts; shared Material tokens/controls live in shared/material3.ts. */
 .negi-workspace { height:100dvh; min-height:0; display:flex; flex-direction:column }
-.negi-workspace .topbar { border:0; background:var(--md-surface) }
-.negi-workspace .layout { grid-template-columns:minmax(0,1fr); border-radius:32px 0 0 0; background:var(--md-surface); overflow:hidden }
-.negi-workspace .layout[data-view=workspace] { grid-template-columns:272px minmax(0,1fr) }
-.negi-workspace .stage { grid-column:2; grid-row:1; padding:12px 24px 24px 12px; min-width:0; min-height:0; overflow:hidden }
-.negi-workspace .layout:not([data-view=workspace]) .stage { grid-column:1 }
-.negi-workspace .sidebar { grid-column:1; grid-row:1; width:auto; background:var(--md-surface-low); border:0; border-radius:28px; margin:12px 12px 24px 4px; overflow-y:auto; padding:16px }
 .negi-workspace .layout:not([data-view=workspace]) .sidebar { display:none }
-.negi-workspace .registry h2,.negi-workspace .log h2 { padding:4px; font-size:16px; border:0 }
-.negi-workspace .h2-hint { display:none }
-.negi-workspace #registry-table { display:block; width:100%; table-layout:auto }
-.negi-workspace #registry-table thead { display:none }
-.negi-workspace #registry-table tbody { display:flex; flex-direction:column; gap:4px }
-.negi-workspace #registry-table tr { display:flex; flex-wrap:wrap; position:relative; gap:4px 8px; padding:14px; border:0; border-radius:20px; background:transparent; align-items:center; min-height:64px }
-.negi-workspace #registry-table tr.active { background:var(--md-secondary-container) }
-.negi-workspace #registry-table tr:hover { background:var(--md-surface-high) }
-.negi-workspace #registry-table td { display:block; padding:0; border:0; font-size:12px; max-width:100%; overflow-wrap:anywhere; white-space:normal; overflow:visible }
-.negi-workspace #registry-table td:first-child { width:100%; font-size:14px; font-weight:700 }
-.negi-workspace #registry-table tr.agent-row td,.negi-workspace #registry-table tr.agent-row:hover td,.negi-workspace #registry-table tr.agent-row.active td { background:transparent; color:var(--md-on-surface) }
-.negi-workspace #registry-table tr.agent-row td:first-child { box-shadow:none }
-.negi-workspace #registry-table tr.active:hover { background:var(--md-secondary-container) }
-.negi-workspace #registry-table .kind-badge.kind-master,.negi-workspace #registry-table .kind-badge.kind-supervisor { background:var(--md-tertiary-container); color:var(--md-on-tertiary-container); border-radius:8px }
-.negi-workspace #registry-table .backend-badge { background:var(--md-surface-high); color:var(--md-on-surface-variant); border:0; border-radius:8px }
-.negi-workspace #registry-table td:nth-child(4),.negi-workspace #registry-table td:nth-child(5),.negi-workspace #registry-table td:nth-child(6) { display:none }
-.negi-workspace .mode-toggle { min-height:48px; padding:8px 16px; font-size:12px; border:0 }
-.negi-workspace .mode-toggle.connected { background:var(--md-primary-container); color:var(--md-on-primary-container) }
-.negi-workspace .mode-toggle.isolated { background:var(--md-surface-container); color:var(--md-on-surface-variant) }
-.negi-workspace .viewer-row-close { min-height:48px; width:48px; padding:0 }
-.negi-workspace .log { margin-top:24px; border-top:1px solid var(--md-outline-variant); background:transparent }
-.negi-workspace #notice-list { padding-left:4px; font-size:11px; max-height:200px; overflow:auto; color:var(--md-on-surface-variant) }
-.negi-workspace .conn { font-size:12px; padding:6px 10px; border-radius:10px; background:var(--md-surface-container); white-space:nowrap }
-.negi-workspace .conn.ok { color:var(--md-primary) }
-.negi-workspace .conn.ng { color:var(--md-error) }
-.negi-workspace .sidebar-toggle { display:none }
-.negi-workspace .overview { flex:1; overflow-y:auto; min-width:0; padding:16px 16px 32px }
-.wb-summary { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(240px,1fr); gap:32px }
-.wb-decision { position:relative; display:grid; grid-template-columns:minmax(0,1fr) auto; padding:28px 32px; border-radius:32px 32px 32px 12px; min-height:240px; overflow:hidden; gap:12px }
-.wb-summary-label { font-size:14px; font-weight:600; display:block }
-.wb-summary-number { font:650 72px/1.15 "Segoe UI Variable",system-ui; letter-spacing:-.06em; margin:8px 0 }
-.wb-decision p { font-size:13px; margin:0 0 12px }
-.wb-decision>a { justify-self:start; grid-column:1 }
-.wb-summary-shape { width:116px; height:116px; background:var(--md-primary); color:var(--md-on-primary); border-radius:40% 40% 16% 40%; display:grid; place-items:center; align-self:center; transform:rotate(-8deg); grid-column:2; grid-row:1/3 }
-.wb-summary-shape .md-icon { width:54px; height:54px; transform:rotate(8deg) }
-.wb-activity { align-self:center; padding:16px; display:grid; grid-template-columns:1fr 1fr; gap:20px }
-.wb-activity>div { border-left:3px solid var(--md-outline-variant); padding-left:20px }
-.wb-activity strong { display:block; font:600 40px/1.6 system-ui; letter-spacing:-.04em }
-.wb-activity p { grid-column:1/-1; margin-top:8px }
-.wb-content { display:grid; grid-template-columns:minmax(0,1fr) 290px; gap:32px }
-.wb-filters { display:grid; grid-template-columns:180px minmax(0,1fr); gap:16px; margin-bottom:20px }
-.wb-team .md-list-item { padding:16px; gap:10px }
-.wb-team .md-list-symbol,.wb-team .md-list-arrow { display:none }
-.wb-team .md-list-copy strong { font-size:14px }
-.wb-team .md-list-copy small { font-size:12px }
-.negi-workspace .dashboard,.negi-workspace .viewer,.negi-workspace .chat,.negi-workspace .pane { border:0; border-radius:28px; background:var(--md-surface-low); min-width:0 }
-.negi-workspace .dash-title { font-size:30px; margin:12px 0 28px }
-.negi-workspace .dashboard { padding:28px; overflow:auto }
-.negi-workspace .dash-ratelimits { background:var(--md-surface-container); padding:24px; border-radius:24px; border:0 }
-.negi-workspace .dash-table { background:transparent }
-.negi-workspace .dash-table td,.negi-workspace .dash-table th { padding:14px; border-bottom:1px solid var(--md-outline-variant) }
-.negi-workspace .chat-head,.negi-workspace .viewer-head,.negi-workspace .pane-head { background:transparent; padding:16px 20px; border:0 }
-.negi-workspace .chat-title { font-size:19px; color:var(--md-on-surface) }
 .negi-workspace .chat-stats { color:var(--md-on-surface-variant) }
-.negi-workspace .chat-bubble { border-radius:24px; background:var(--md-surface-container); border:0; color:var(--md-on-surface); padding:16px 20px }
-.negi-workspace .chat-bubble.user { background:var(--md-primary-container); color:var(--md-on-primary-container); border-radius:24px 24px 6px 24px }
-.negi-workspace .chat-bubble.assistant { background:transparent; padding:16px 0 }
-.negi-workspace .chat-stop { min-width:48px; flex-shrink:0 }
-.negi-workspace .chat-foot { border:0; background:var(--md-surface-low); padding:16px }
-.negi-workspace .chat-input-row { align-items:end }
-.negi-workspace .chat-input { background:var(--md-surface-high); border:0; border-radius:24px; min-height:56px; padding:16px; font-size:16px }
-.negi-workspace .chat-send { background:var(--md-primary); color:var(--md-on-primary); min-height:52px; padding:12px 22px }
-.negi-workspace .chat-stop { color:var(--md-error); background:var(--md-surface-high); min-height:48px }
 .negi-workspace .chat-hint { font-size:14px; padding:12px 16px; margin-bottom:8px; border-radius:var(--md-radius-md); overflow-wrap:anywhere }
 .negi-workspace .chat-hint.level-error { color:var(--md-error); background:var(--md-error-container) }
-.negi-workspace .chat-log { padding:20px 28px }
-.negi-workspace .chat-state { padding:4px 12px; border:0; background:var(--md-surface-high); font-weight:650 }
-.negi-workspace .chat-state.state-idle { background:var(--md-primary-container); color:var(--md-on-primary-container) }
-.negi-workspace .chat-state.state-busy,.negi-workspace .chat-state.state-waiting { background:var(--md-warning-container); color:var(--md-warning) }
 .negi-workspace .chat-stat.lv-critical,.negi-workspace .chat-system.level-error,.negi-workspace .chat-turnend.error { color:var(--md-error) }
-.negi-workspace .chat-bubble.inbound { background:var(--md-secondary-container); color:var(--md-on-surface) }
-.negi-workspace .chat-bubble.pending { background:var(--md-warning-container); color:var(--md-on-surface); border-radius:28px 28px 28px 10px }
 .negi-workspace .chat-bubble.pending.settled-allowed { background:var(--md-primary-container) }
 .negi-workspace .chat-bubble.pending.settled-denied { background:var(--md-error-container) }
 .negi-workspace .chat-pending-title { font-size:16px; line-height:1.5; margin:8px 0 }
@@ -90,123 +16,321 @@
 .negi-workspace .chat-pending-btn.allow:hover:not(:disabled) { background:var(--md-primary); color:var(--md-on-primary) }
 .negi-workspace .chat-pending-btn.deny:hover:not(:disabled) { background:var(--md-error-container); color:var(--md-error) }
 .negi-workspace .chat-bubble.pending.settled-denied .chat-pending-settled { color:var(--md-error) }
-.negi-workspace .chat-pending-bar { background:var(--md-warning-container); color:var(--md-warning); padding:12px 16px; margin-bottom:8px; text-align:left; justify-content:start; border-radius:16px; white-space:normal }
 .negi-workspace .chat-question-option { display:grid; grid-template-columns:24px minmax(0,1fr); align-items:center; gap:4px 12px; min-height:48px; padding:12px; border-radius:16px; font-size:14px; background:var(--md-surface-low); cursor:pointer }
 .negi-workspace .chat-question-option input { margin:0; width:20px; height:20px; accent-color:var(--md-primary) }
 .negi-workspace .chat-question-desc { grid-column:2; font-size:12px; overflow-wrap:anywhere }
-.negi-workspace .chat-question-option:has(input:checked) { background:var(--md-primary-container); color:var(--md-on-primary-container) }
-.negi-workspace .chat-question { gap:8px }
-.negi-workspace .chat-tool,.negi-workspace .chat-thinking { background:var(--md-surface-container); color:var(--md-on-surface-variant); border:0; border-radius:20px; padding:4px 16px }
-.negi-workspace .chat-tool.state-error { border-left:3px solid var(--md-error) }
+.negi-workspace .chat-tool,.negi-workspace .chat-thinking { padding:4px 16px }
 .negi-workspace .chat-tool-input,.negi-workspace .chat-tool-result,.negi-workspace .chat-thinking-body,.negi-workspace .chat-md pre.md-code { background:var(--md-surface-low); border:0; border-radius:12px; padding:12px; }
-.negi-workspace .chat-reply-btn { position:static; display:flex; margin:8px 0 0 auto; min-width:48px; min-height:48px; opacity:1; background:var(--md-surface-container); color:var(--md-primary); border:0 }
 .negi-workspace .chat-quote,.negi-workspace .chat-reply-jump { border:0; border-left:3px solid var(--md-primary); background:var(--md-surface-container); color:var(--md-on-surface-variant); border-radius:12px; justify-content:start; }
-.negi-workspace .chat-new-dialog { max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow:auto }
-.negi-workspace .chat-new-dialog .md-actions { justify-content:flex-end }
-.negi-workspace .chat-lightbox { inset:0; margin:0; border:0; width:100%; max-width:none; height:100dvh; max-height:none; padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left)); gap:16px; background:var(--md-surface); color:var(--md-on-surface); overflow:hidden }
-.negi-workspace .chat-lightbox:not([open]) { display:none }
-.negi-workspace .chat-lightbox::backdrop { background:#10241766 }
-.negi-workspace .chat-lightbox-header { display:flex; align-items:center; justify-content:space-between; gap:16px; width:100%; flex:none }
-.negi-workspace .chat-lightbox-counter { position:static; border:0; border-radius:12px; color:var(--md-on-surface-variant); background:var(--md-surface-container); padding:8px 12px }
-.negi-workspace .chat-lightbox-close,.negi-workspace .chat-lightbox-nav { position:static; transform:none; min-width:48px; min-height:48px; color:var(--md-on-primary-container); background:var(--md-primary-container); border:0; border-radius:16px }
-.negi-workspace .chat-lightbox-stage { flex:1; min-height:0; width:100%; max-width:none; max-height:none }
-.negi-workspace .chat-lightbox-img { max-height:100%; max-width:100%; border-radius:20px }
-.negi-workspace .chat-lightbox-foot { flex:none; max-width:100%; max-height:25dvh; overflow:auto; color:var(--md-on-surface) }
-.negi-workspace .chat-lightbox-caption,.negi-workspace .chat-lightbox-path { color:var(--md-on-surface-variant) }
-.negi-workspace .chat-lightbox-title { font-size:16px }
-.negi-workspace .chat-lightbox-controls { display:flex; justify-content:center; gap:16px; flex:none }
-.negi-workspace .task-result-card { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:16px 0; padding:20px; border-radius:28px 28px 28px 10px; background:var(--md-tertiary-container); color:var(--md-on-tertiary-container); text-align:left; overflow-wrap:anywhere }
-.negi-workspace .task-result-card>strong { flex:1; min-width:100px; font-size:18px }
-.negi-workspace .task-result-card>p,.negi-workspace .task-result-card>small,.negi-workspace .task-result-card>.md-actions { flex-basis:100%; margin:0 }
+.negi-workspace .task-result-card { margin:16px 0 }
 .negi-workspace .task-result-card>small { line-height:1.6 }
 .negi-workspace .task-result-card>.task-result-attention { border-left:3px solid var(--md-error); padding-left:12px; font-weight:600 }
-.negi-workspace .viewer-body { color:var(--md-on-surface); background:transparent; padding:24px }
-.negi-workspace .pane { background:#141c17; color:#e2eadb }
-.negi-workspace .pane-head { background:var(--md-surface-container); color:var(--md-on-surface); flex-wrap:wrap; gap:12px }
-.negi-workspace .pane-head .id { flex:1 1 160px; min-width:0; overflow-wrap:anywhere; line-height:1.8 }
-.negi-workspace .pane-head .pane-actions { flex-shrink:0; gap:8px; margin-left:auto }
-.negi-workspace .pane-head :is(.kind-badge,.backend-badge) { display:inline-block; background:var(--md-surface-high); color:var(--md-on-surface-variant); border:0; border-radius:8px; padding:2px 8px }
-.negi-workspace .terminal { background:#141c17 }
-.negi-workspace .pane-head :is(.kill,.summarize) { min-width:48px; min-height:48px; padding:8px 16px; border:0; background:var(--md-surface-high); color:var(--md-on-surface); font-size:14px }
-.negi-workspace .pane-head .kill { padding:8px; background:var(--md-error-container); color:var(--md-error) }
-.negi-workspace .pane-head .kill:hover { color:var(--md-error); background:var(--md-error-container); filter:none }
-.negi-workspace .key-assist:not([hidden]) { position:static; flex:none; gap:8px; padding:8px 12px; border:0; background:var(--md-surface-low) }
-.negi-workspace .key-assist .ka-btn { flex:1 1 48px; min-width:48px; min-height:48px; padding:8px 4px; border:0; border-radius:16px; background:var(--md-surface-high); color:var(--md-on-surface) }
-.negi-workspace .key-assist .ka-btn.armed { background:var(--md-primary-container); color:var(--md-on-primary-container); border-radius:8px }
-.negi-workspace .key-assist .ka-btn[data-key="c-c"] { background:var(--md-error-container); color:var(--md-error) }
-.negi-workspace .summary-panel { border:0; background:var(--md-tertiary-container); color:var(--md-on-tertiary-container); border-radius:24px }
 .negi-workspace .empty { color:var(--md-on-surface-variant); font-size:16px; flex-direction:column; gap:16px; padding:24px; }
 .negi-workspace .empty h1 { color:var(--md-on-surface) }
 .negi-workspace .empty p { max-width:480px; text-wrap:balance }
 .negi-workspace .empty .md-actions { justify-content:center }
-.negi-workspace .fp-panel { border-radius:28px; background:var(--md-surface); color:var(--md-on-surface); border:0; padding:0; width:calc(100% - 32px); max-height:calc(100dvh - 48px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); box-shadow:0 16px 64px #0003 }
-.negi-workspace .fp-panel::backdrop { background:#10241766; backdrop-filter:blur(3px) }
-.negi-workspace .fp-panel .fp-manual-open { background:var(--md-primary); color:var(--md-on-primary) }
-.negi-workspace .fp-head,.negi-workspace .fp-foot { background:var(--md-surface-container); border:0 }
-.negi-workspace .fp-row { min-height:48px; color:var(--md-on-surface); justify-content:start; border-radius:12px; }
+.negi-workspace .fp-panel { padding:0 }
+.negi-workspace .fp-panel::backdrop { background:rgba(16,36,23,.4); backdrop-filter:blur(3px) }
 .negi-workspace .spawn-fields { display:flex; flex-direction:column; gap:12px }
 .negi-workspace .spawn-fields .wt-field { max-width:none }
 .negi-workspace .spawn-fields .md-switch-label input { margin:0 }
-@media(max-width:1199px) {
-  .wb-content { grid-template-columns:minmax(0,1fr) }
-  .wb-team .md-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
-  .wb-summary { gap:16px }
-  .negi-workspace .layout[data-view=workspace] { grid-template-columns:240px minmax(0,1fr) }
+/* Main workspace refinement. Shared material3.ts owns color, control,
+   focus, and navigation primitives; these rules only compose them into the
+   overview, team drawer, chat, viewer, and terminal surfaces. */
+.negi-workspace {
+  --fg: var(--md-on-surface);
+  --workspace-gutter: clamp(12px, 1.8vw, 28px);
+  --workspace-radius: clamp(24px, 2.4vw, 36px);
+  overflow: hidden;
 }
-@media(max-width:768px) {
+.negi-workspace .topbar {
+  min-height: 80px;
+  padding: 14px clamp(16px, 2.8vw, 32px);
+  border-bottom: 1px solid var(--md-outline-variant);
+  background: var(--md-surface);
+  position: relative;
+  z-index: 2;
+}
+.negi-workspace .md-topbar-actions { gap:8px }
+.negi-workspace .md-shell { grid-template-columns:88px minmax(0,1fr); background:var(--md-surface) }
+.negi-workspace .md-rail { gap:10px; padding:16px 8px; border-right:1px solid var(--md-outline-variant); background:var(--md-surface-container) }
+.negi-workspace .md-nav-item { width:72px; gap:6px }
+.negi-workspace .md-nav-indicator { width:56px; height:40px }
+.negi-workspace .layout {
+  grid-column:2; grid-row:1; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);
+  min-width:0; min-height:0; border-radius:var(--workspace-radius) 0 0 0; background:var(--md-surface)
+}
+.negi-workspace .layout[data-view=workspace] { grid-template-columns:minmax(240px,280px) minmax(0,1fr) }
+.negi-workspace .stage { grid-column:1; grid-row:1; min-width:0; padding:var(--workspace-gutter) clamp(14px,2.2vw,32px) var(--workspace-gutter) var(--workspace-gutter); background:var(--md-surface) }
+.negi-workspace .layout[data-view=workspace] .stage { grid-column:2; padding-left:var(--workspace-gutter) }
+.negi-workspace .sidebar {
+  grid-column:1; grid-row:1; min-width:0; min-height:0; margin:var(--workspace-gutter) 0 var(--workspace-gutter) var(--workspace-gutter);
+  padding:20px 14px; border:1px solid var(--md-outline-variant); border-radius:var(--workspace-radius); background:var(--md-surface-low); gap:20px
+}
+.negi-workspace .registry h2,.negi-workspace .log h2 { margin:0 4px 12px; padding:0; color:var(--md-on-surface); font-size:16px; text-transform:none; letter-spacing:-.02em }
+.negi-workspace .h2-hint { display:none }
+.negi-workspace #registry-table { display:block; width:100%; border-collapse:separate; border-spacing:0; table-layout:auto }
+.negi-workspace #registry-table thead { display:none }
+.negi-workspace #registry-table tbody { display:flex; flex-direction:column; gap:6px }
+.negi-workspace #registry-table tr {
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; min-height:64px; padding:12px 14px;
+  border:1px solid transparent; border-radius:20px; background:transparent; color:var(--md-on-surface);
+  transition:background 180ms var(--md-motion),border-color 180ms var(--md-motion),border-radius 220ms var(--md-spring)
+}
+.negi-workspace #registry-table tr:hover { background:var(--md-surface-high) }
+.negi-workspace #registry-table tr.active { border-color:var(--md-outline-variant); background:var(--md-secondary-container) }
+.negi-workspace #registry-table td { display:block; max-width:100%; padding:0; overflow:visible; border:0; color:inherit; font-size:12px; overflow-wrap:anywhere; white-space:normal }
+.negi-workspace #registry-table td:first-child { width:100%; font-size:14px; font-weight:700 }
+.negi-workspace #registry-table tr.agent-row td,.negi-workspace #registry-table tr.agent-row:hover td,.negi-workspace #registry-table tr.agent-row.active td { background:transparent; color:inherit }
+.negi-workspace #registry-table tr.agent-row td:first-child { box-shadow:none }
+.negi-workspace #registry-table td:nth-child(4),.negi-workspace #registry-table td:nth-child(5),.negi-workspace #registry-table td:nth-child(6) { display:none }
+.negi-workspace #registry-table .registry-select { width:auto; min-height:32px; padding:2px 0; justify-content:flex-start; border-radius:10px; font-size:inherit; text-align:left }
+.negi-workspace #registry-table .registry-select:hover:not(:disabled) { background:transparent; text-decoration:underline }
+.negi-workspace #registry-table .kind-badge,.negi-workspace #registry-table .backend-badge { border:0; border-radius:10px; background:var(--md-surface-high); color:var(--md-on-surface-variant) }
+.negi-workspace #registry-table .kind-badge.kind-master,.negi-workspace #registry-table .kind-badge.kind-supervisor { background:var(--md-tertiary-container); color:var(--md-on-tertiary-container) }
+.negi-workspace .mode-toggle { min-height:40px; padding:7px 14px; border:0; border-radius:999px; font-size:12px }
+.negi-workspace .mode-toggle.connected { background:var(--md-primary-container); color:var(--md-on-primary-container) }
+.negi-workspace .mode-toggle.isolated { background:var(--md-surface-container); color:var(--md-on-surface-variant) }
+.negi-workspace .registry tr.agent-row.isolated td { opacity:.7 }
+.negi-workspace .registry tr.agent-row.isolated.active td { opacity:.9 }
+.negi-workspace .registry tr.dashboard-row.active,.negi-workspace .registry tr.viewer-row.active { background:var(--md-secondary-container) }
+.negi-workspace .registry tr.viewer-row .viewer-row-close { width:40px; min-width:40px; min-height:40px; padding:8px; border:0; border-radius:14px; background:var(--md-surface-high); color:var(--md-on-surface-variant) }
+.negi-workspace .log { margin-top:auto; padding-top:12px; border-top:1px solid var(--md-outline-variant) }
+.negi-workspace #notice-list { max-height:220px; margin:0; padding:0 4px; overflow:auto; color:var(--md-on-surface-variant); font-size:12px }
+.negi-workspace #notice-list li { padding:8px 0; border-bottom-color:var(--md-outline-variant); line-height:1.5 }
+.negi-workspace .conn { padding:6px 12px; border-radius:999px; background:var(--md-surface-container); color:var(--md-on-surface-variant); white-space:nowrap }
+.negi-workspace .conn.ok { color:var(--md-primary) }
+.negi-workspace .conn.ng { color:var(--md-error) }
+.negi-workspace .sidebar-toggle { display:none }
+
+/* Overview surfaces make the decision and activity states scannable before a
+   user opens a task, review, team, or result detail. */
+.negi-workspace .overview { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; padding:4px 4px 28px; overflow:auto }
+.negi-workspace .md-page-heading { margin-bottom:24px; padding:0 4px }
+.negi-workspace .md-page-heading p { max-width:56ch }
+.negi-workspace .md-page-heading .md-actions { margin-top:0 }
+.negi-workspace .wb-activation { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 20px; padding:18px 22px; margin-bottom:20px; border-radius:24px; border:1px solid var(--md-outline-variant) }
+.negi-workspace .wb-activation>div:first-child { flex:1 1 240px; min-width:0 }
+.negi-workspace .wb-activation p { margin:4px 0 0; font-size:13px; overflow-wrap:anywhere }
+.negi-workspace .wb-activation .md-actions { margin:0; flex-wrap:wrap }
+.negi-workspace .wb-activation[data-phase=ready] { background:var(--md-surface-low) }
+.negi-workspace .wb-activation:is([data-phase=held],[data-phase=maintenance],[data-phase=read_error]) { background:var(--md-warning-container) }
+.negi-workspace .chat [aria-disabled=true].chat-pending-actions { opacity:.6 }
+.negi-workspace .wb-summary { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(240px,.7fr); gap:20px; align-items:stretch }
+.negi-workspace .wb-decision { position:relative; display:grid; grid-template-columns:minmax(0,1fr) auto; overflow:hidden; min-height:224px; padding:clamp(24px,3vw,36px); border:1px solid transparent; border-radius:36px 36px 36px 12px; gap:10px 20px }
+.negi-workspace .wb-decision>a { grid-column:1; justify-self:start }
+.negi-workspace .wb-summary-label { display:block; font-size:13px; font-weight:700; letter-spacing:.01em }
+.negi-workspace .wb-summary-number { margin:4px 0 2px; font-weight:650; font-size:clamp(52px,6vw,80px); line-height:1; letter-spacing:-.065em }
+.negi-workspace .wb-decision p { max-width:42ch; margin:0; font-size:14px; line-height:1.55 }
+.negi-workspace .wb-summary-shape { display:grid; place-items:center; align-self:center; grid-column:2; grid-row:1/3; background:var(--md-primary); color:var(--md-on-primary); width:clamp(84px,10vw,124px); height:clamp(84px,10vw,124px); border-radius:42% 42% 18% 42%; transform:rotate(-7deg) }
+.negi-workspace .wb-summary-shape .md-icon { width:52%; height:52%; transform:rotate(7deg) }
+.negi-workspace .wb-activity { display:grid; grid-template-columns:1fr 1fr; align-content:center; gap:18px; padding:28px; border:1px solid var(--md-outline-variant); border-radius:28px; background:var(--md-surface-low) }
+.negi-workspace .wb-activity>div { padding-left:16px; border-left:3px solid var(--md-primary) }
+.negi-workspace .wb-activity strong { display:block; margin-top:2px; color:var(--md-on-surface); font-weight:600; font-size:clamp(30px,4vw,44px); line-height:1.1; letter-spacing:-.05em }
+.negi-workspace .wb-activity p { grid-column:1/-1; margin:4px 0 0; font-size:12px }
+.negi-workspace #wb-error { margin:14px 4px 0 }
+.negi-workspace .wb-content { display:grid; grid-template-columns:minmax(0,1fr) minmax(220px,292px); gap:20px; align-items:start }
+.negi-workspace .wb-content>div>.md-section,.negi-workspace .wb-team { margin-top:20px; padding:22px; border:1px solid var(--md-outline-variant); border-radius:28px; background:var(--md-surface-low) }
+.negi-workspace .wb-content>div>.md-section:first-child { margin-top:20px }
+.negi-workspace .md-section-heading { margin-bottom:14px }
+.negi-workspace .md-section-heading h2 { font-size:20px; letter-spacing:-.03em }
+.negi-workspace .wb-content .md-list,.negi-workspace .wb-team .md-list { gap:8px }
+.negi-workspace .wb-content .md-list-item,.negi-workspace .wb-team .md-list-item { min-height:72px; padding:14px 16px; border:1px solid var(--md-outline-variant); border-radius:20px; background:var(--md-surface) }
+.negi-workspace .wb-content .md-list-item:first-child,.negi-workspace .wb-content .md-list-item:last-child,.negi-workspace .wb-team .md-list-item:first-child,.negi-workspace .wb-team .md-list-item:last-child { border-radius:20px }
+.negi-workspace .wb-content .md-list-item:hover,.negi-workspace .wb-team .md-list-item:hover { background:var(--md-surface-container) }
+.negi-workspace .wb-content .md-list-copy strong,.negi-workspace .wb-team .md-list-copy strong { font-size:14px; line-height:1.45 }
+.negi-workspace .wb-content .md-list-copy small,.negi-workspace .wb-team .md-list-copy small { line-height:1.45 }
+.negi-workspace .wb-team { position:sticky; top:4px }
+.negi-workspace .wb-team .md-list-symbol,.negi-workspace .wb-team .md-list-arrow { display:none }
+.negi-workspace .wb-team .md-list-item { min-height:64px; padding:13px 14px }
+.negi-workspace .wb-team>.muted { margin-top:14px; font-size:12px }
+.negi-workspace .wb-filters { display:grid; grid-template-columns:minmax(140px,.55fr) minmax(0,1fr); gap:12px; margin-bottom:16px }
+.negi-workspace .wb-filters label { font-size:13px }
+
+/* The same frame and content rhythm is used for usage, document diffs,
+   terminal panes, and chat. */
+.negi-workspace .dashboard,.negi-workspace .viewer,.negi-workspace .chat,.negi-workspace .pane { min-width:0; border:1px solid var(--md-outline-variant); border-radius:var(--workspace-radius); background:var(--md-surface-low); box-shadow:0 8px 24px rgba(32,39,30,.07) }
+.negi-workspace .dashboard { padding:clamp(20px,3vw,36px) }
+.negi-workspace .dash-title { margin:0 0 24px; font-size:clamp(26px,3vw,34px); letter-spacing:-.045em }
+.negi-workspace .dash-ratelimits { padding:20px; border:1px solid var(--md-outline-variant); border-radius:24px; background:var(--md-surface-container) }
+.negi-workspace .dash-bar-wrap { height:12px; border-radius:999px; background:var(--md-surface-high) }
+.negi-workspace .dash-bar { border-radius:inherit }
+.negi-workspace .dash-table { min-width:540px; margin-top:8px }
+.negi-workspace .dash-table th,.negi-workspace .dash-table td { padding:12px 14px; border-bottom-color:var(--md-outline-variant) }
+.negi-workspace .viewer-head,.negi-workspace .chat-head,.negi-workspace .pane-head { min-height:76px; padding:14px 20px; border:0; border-bottom:1px solid var(--md-outline-variant); background:var(--md-surface-container) }
+.negi-workspace .viewer-title { font-size:16px }
+.negi-workspace .viewer-body { padding:clamp(20px,3vw,40px); color:var(--md-on-surface); line-height:1.8 }
+.negi-workspace .viewer-body.md { font-size:15px }
+.negi-workspace .viewer-body.md h1,.negi-workspace .viewer-body.md h2,.negi-workspace .viewer-body.md h3,.negi-workspace .viewer-body.md h4,.negi-workspace .viewer-body.md h5,.negi-workspace .viewer-body.md h6 { color:var(--md-on-surface); line-height:1.35 }
+.negi-workspace .viewer-body.md h1,.negi-workspace .viewer-body.md h2 { border-bottom-color:var(--md-outline-variant) }
+.negi-workspace .viewer-body.md a { color:var(--md-primary) }
+.negi-workspace .viewer-body.md blockquote { padding:8px 16px; border-left:4px solid var(--md-primary); border-radius:0 16px 16px 0; background:var(--md-surface-container); color:var(--md-on-surface-variant) }
+.negi-workspace .viewer-body.md .md-inline-code { border:1px solid var(--md-outline-variant); border-radius:8px; background:var(--md-surface-high); color:var(--md-on-surface) }
+.negi-workspace .viewer-body.md .md-code { border:1px solid var(--md-outline-variant); border-radius:16px; background:var(--md-surface-highest); color:var(--md-on-surface) }
+.negi-workspace .viewer-body.md .md-code { padding:18px 20px; overflow-x:auto }
+.negi-workspace .viewer-body.md .md-code code { color:var(--md-on-surface); line-height:1.65 }
+.negi-workspace .viewer-img { border-color:var(--md-outline-variant); border-radius:20px }
+.negi-workspace .pane { background:var(--md-inverse-surface); color:var(--md-inverse-on-surface) }
+.negi-workspace .pane-head { flex-wrap:wrap; gap:10px 14px; color:var(--md-on-surface) }
+.negi-workspace .pane-head .id { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; line-height:1.65 }
+.negi-workspace .pane-head .pane-actions { flex-shrink:0; gap:8px; margin-left:auto }
+.negi-workspace .pane-head :is(.kind-badge,.backend-badge) { border:0; border-radius:10px; background:var(--md-surface-high); color:var(--md-on-surface-variant) }
+.negi-workspace .pane-head :is(.kill,.summarize) { min-width:48px; min-height:48px; padding:10px 14px; border:0; border-radius:16px; background:var(--md-surface-high); color:var(--md-on-surface) }
+.negi-workspace .pane-head .kill { padding:10px; background:var(--md-error-container); color:var(--md-error) }
+.negi-workspace .pane-term { padding:12px; background:var(--md-inverse-surface); touch-action:pan-y }
+.negi-workspace .summary-panel { top:var(--workspace-gutter); right:var(--workspace-gutter); width:min(480px,calc(100% - 2 * var(--workspace-gutter))); max-height:min(70%,560px); border:1px solid var(--md-outline-variant); border-radius:28px; background:var(--md-tertiary-container); color:var(--md-on-tertiary-container); box-shadow:0 12px 36px rgba(32,39,30,.16) }
+.negi-workspace .summary-head { min-height:64px; padding:10px 14px 10px 20px; border-bottom:1px solid var(--md-outline-variant); background:transparent }
+.negi-workspace .summary-agent { color:inherit; opacity:.72 }
+.negi-workspace .summary-close,.negi-workspace .viewer-close { width:48px; min-width:48px; min-height:48px; padding:12px; border:0; border-radius:16px; background:var(--md-surface-high); color:var(--md-on-surface) }
+.negi-workspace .summary-body { padding:18px 20px 24px; font-size:14px; line-height:1.7 }
+
+/* Long chat and code remain readable without changing the existing message
+   or attachment DOM. */
+.negi-workspace .chat-title { font-size:18px; color:var(--md-on-surface) }
+.negi-workspace .chat-state { min-height:32px; padding:4px 10px; border:0; border-radius:999px; background:var(--md-surface-high); color:var(--md-on-surface-variant) }
+.negi-workspace .chat-state.state-idle { background:var(--md-primary-container); color:var(--md-on-primary-container) }
+.negi-workspace .chat-state.state-busy,.negi-workspace .chat-state.state-waiting { background:var(--md-warning-container); color:var(--md-warning) }
+.negi-workspace .chat-new { margin-left:auto; background:var(--md-primary-container); color:var(--md-on-primary-container) }
+.negi-workspace .chat-log { max-width:1120px; margin:0 auto; padding:24px clamp(16px,4vw,56px) 32px; gap:14px }
+.negi-workspace .chat-bubble { max-width:min(78ch,90%); padding:16px 20px; border:1px solid var(--md-outline-variant); border-radius:26px 26px 26px 8px; background:var(--md-surface-container); color:var(--md-on-surface); font-size:15px; line-height:1.72 }
+.negi-workspace .chat-bubble.user { border-color:transparent; border-radius:26px 26px 8px 26px; background:var(--md-primary-container); color:var(--md-on-primary-container) }
+.negi-workspace .chat-bubble.assistant { background:var(--md-surface) }
+.negi-workspace .chat-bubble.inbound { border-color:var(--md-outline-variant); background:var(--md-secondary-container) }
+.negi-workspace .chat-bubble.pending { border-color:transparent; border-radius:28px 28px 28px 10px; background:var(--md-warning-container); color:var(--md-on-surface) }
+.negi-workspace .chat-md pre.md-code,.negi-workspace .chat-tool-input,.negi-workspace .chat-tool-result,.negi-workspace .chat-thinking-body { border:1px solid var(--md-outline-variant); border-radius:16px; background:var(--md-surface-highest); color:var(--md-on-surface) }
+.negi-workspace .chat-md pre.md-code { padding:16px; overflow-x:auto }
+.negi-workspace .chat-md code.md-inline-code { border-radius:6px; background:var(--md-surface-high) }
+.negi-workspace .chat-tool,.negi-workspace .chat-thinking { border:0; border-radius:20px; background:var(--md-surface-container); color:var(--md-on-surface-variant) }
+.negi-workspace .chat-tool.state-error { border-left:3px solid var(--md-error) }
+.negi-workspace .chat-proposal { flex-direction:column; align-items:flex-start; gap:12px }
+.negi-workspace .chat-proposal>.md-surface { box-sizing:border-box; width:min(100%,720px) }
+.negi-workspace .chat-quote,.negi-workspace .chat-reply-jump { border:0; border-left:3px solid var(--md-primary); border-radius:12px; background:var(--md-surface-container); color:var(--md-on-surface-variant) }
+.negi-workspace .chat-reply-btn { position:static; display:flex; min-width:48px; min-height:48px; margin:8px 0 0 auto; border:0; border-radius:16px; background:var(--md-surface-high); color:var(--md-primary); opacity:1 }
+.negi-workspace .chat-foot { padding:16px clamp(16px,4vw,56px) 20px; border-top:1px solid var(--md-outline-variant); background:var(--md-surface) }
+.negi-workspace .chat-input-row { max-width:1120px; margin:0 auto; align-items:flex-end; gap:10px }
+.negi-workspace .chat-input { flex:1 1 auto; width:auto; min-height:56px; max-height:30dvh; padding:16px 18px; border:0; border-radius:24px; background:var(--md-surface-high); font-size:16px }
+.negi-workspace .chat-send { min-height:56px; padding:14px 22px; background:var(--md-primary); color:var(--md-on-primary) }
+.negi-workspace .chat-stop { min-width:48px; min-height:48px; border-radius:16px; background:var(--md-error-container); color:var(--md-error) }
+.negi-workspace .chat-pending-bar { padding:12px 16px; margin-bottom:8px; justify-content:flex-start; border-radius:16px; background:var(--md-warning-container); color:var(--md-warning); white-space:normal }
+.negi-workspace .chat-pending-actions { gap:12px; margin-top:16px }
+.negi-workspace .chat-pending-btn.allow { border:0; background:var(--md-primary); color:var(--md-on-primary) }
+.negi-workspace .chat-pending-btn.deny { border:0; background:var(--md-error-container); color:var(--md-error) }
+.negi-workspace .chat-question-option { min-height:52px; padding:12px; border-radius:16px; background:var(--md-surface-low) }
+.negi-workspace .chat-question-option:has(input:checked) { background:var(--md-primary-container); color:var(--md-on-primary-container) }
+.negi-workspace .chat-question { gap:8px }
+.negi-workspace .task-result-card { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:20px; border-radius:28px 28px 28px 10px; background:var(--md-tertiary-container); color:var(--md-on-tertiary-container); text-align:left; overflow-wrap:anywhere }
+.negi-workspace .task-result-card>strong { flex:1; min-width:100px; font-size:18px }
+.negi-workspace .task-result-card>p,.negi-workspace .task-result-card>small,.negi-workspace .task-result-card>.md-actions { flex-basis:100%; margin:0 }
+
+.negi-workspace .chat-new-dialog { max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow:auto }
+.negi-workspace .chat-new-dialog .md-actions { justify-content:flex-end }
+.negi-workspace .chat-lightbox { inset:0; width:100%; max-width:none; height:100dvh; max-height:none; margin:0; padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left)); gap:16px; overflow:hidden; border:0; border-radius:0; background:var(--md-surface); color:var(--md-on-surface) }
+.negi-workspace .chat-lightbox:not([open]) { display:none }
+.negi-workspace .chat-lightbox::backdrop { background:rgba(16,36,23,.4) }
+.negi-workspace .chat-lightbox-header { display:flex; align-items:center; justify-content:space-between; gap:16px; width:100%; flex:none }
+.negi-workspace .chat-lightbox-counter { position:static; padding:8px 12px; border:0; border-radius:12px; background:var(--md-surface-container); color:var(--md-on-surface-variant) }
+.negi-workspace .chat-lightbox-close,.negi-workspace .chat-lightbox-nav { position:static; min-width:48px; min-height:48px; transform:none; border:0; border-radius:16px; background:var(--md-primary-container); color:var(--md-on-primary-container) }
+.negi-workspace .chat-lightbox-stage { flex:1; width:100%; max-width:none; max-height:none; min-height:0 }
+.negi-workspace .chat-lightbox-img { max-width:100%; max-height:100%; border-radius:20px }
+.negi-workspace .chat-lightbox-foot { flex:none; max-width:100%; max-height:25dvh; overflow:auto; color:var(--md-on-surface) }
+.negi-workspace .chat-lightbox-caption,.negi-workspace .chat-lightbox-path { color:var(--md-on-surface-variant) }
+.negi-workspace .chat-lightbox-title { font-size:16px }
+.negi-workspace .chat-lightbox-controls { display:flex; justify-content:center; gap:16px; flex:none }
+
+.negi-workspace .md-dialog,.negi-workspace .fp-panel { border:1px solid var(--md-outline-variant); border-radius:32px; background:var(--md-surface); color:var(--md-on-surface); box-shadow:0 16px 48px rgba(32,39,30,.18) }
+.negi-workspace .fp-panel { width:min(640px,calc(100% - 32px)); max-height:calc(100dvh - 48px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow:hidden }
+.negi-workspace .fp-head,.negi-workspace .fp-foot { border:0; background:var(--md-surface-container) }
+.negi-workspace .fp-panel .fp-manual-open { background:var(--md-primary); color:var(--md-on-primary) }
+.negi-workspace .fp-row { min-height:52px; border-radius:12px; color:var(--md-on-surface) }
+.negi-workspace .fp-row:hover { background:var(--md-surface-high) }
+.negi-workspace .spawn-fields { display:flex; flex-direction:column; gap:12px }
+.negi-workspace .spawn-fields .wt-field { max-width:none }
+.negi-workspace .spawn-fields .md-switch-label input { margin:0 }
+.negi-workspace .key-assist:not([hidden]) { grid-column:1/-1; grid-row:2; gap:8px; padding:10px 12px max(10px,env(safe-area-inset-bottom)); border-top:1px solid var(--md-outline-variant); background:var(--md-surface-container) }
+.negi-workspace .key-assist .ka-btn { flex:1 1 48px; min-width:48px; min-height:48px; padding:8px 10px; border:0; border-radius:16px; background:var(--md-surface-high); color:var(--md-on-surface) }
+.negi-workspace .key-assist .ka-btn.armed { background:var(--md-primary-container); color:var(--md-on-primary-container); border-radius:8px }
+.negi-workspace .key-assist .ka-btn[data-key="c-c"] { background:var(--md-error-container); color:var(--md-error) }
+
+@media (max-width:1199px) {
+  .negi-workspace .layout[data-view=workspace] { grid-template-columns:240px minmax(0,1fr) }
+  .negi-workspace .wb-content { grid-template-columns:minmax(0,1fr) }
+  .negi-workspace .wb-team { position:static }
+  .negi-workspace .wb-team .md-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media (max-width:768px) {
+  .negi-workspace .md-shell { grid-template-columns:100px minmax(0,1fr) }
   .negi-workspace .layout[data-view=workspace] { grid-template-columns:minmax(0,1fr) }
-  .negi-workspace .stage { grid-column:1; padding:8px 12px 16px }
-  .negi-workspace .sidebar { position:fixed; left:112px; top:88px; bottom:24px; width:min(300px,calc(100vw - 130px)); margin:0; z-index:61; border-radius:24px; display:none; box-shadow:0 16px 48px #0004 }
-  .negi-workspace .sidebar.open { display:block!important }
-  .negi-workspace .sidebar-backdrop { position:fixed; inset:0; z-index:60; background:#10241766; backdrop-filter:blur(2px) }
+  .negi-workspace .layout[data-view=workspace] .stage { grid-column:1; padding:12px }
   .negi-workspace .sidebar-toggle { display:inline-flex; background:transparent }
-  .negi-workspace .overview { padding:12px }
-  .wb-summary { grid-template-columns:minmax(0,1fr) }
-  .wb-activity { padding:12px 4px; gap:12px }
-  .wb-activity strong { font-size:32px }
-  .wb-summary-shape { width:90px; height:90px }
-  .wb-summary-number { font-size:60px }
+  .negi-workspace .sidebar { position:fixed; top:88px; bottom:24px; left:112px; z-index:61; display:none; width:min(320px,calc(100vw - 128px)); margin:0; box-shadow:0 16px 48px rgba(32,39,30,.2) }
+  .negi-workspace .sidebar.open { display:flex!important }
+  .negi-workspace .sidebar-backdrop { position:fixed; inset:0; z-index:60; display:block; background:rgba(32,39,30,.26); backdrop-filter:blur(2px) }
+  .negi-workspace .overview { padding:4px 0 24px }
+  .negi-workspace .wb-summary { grid-template-columns:minmax(0,1fr) }
+  .negi-workspace .wb-team .md-list { display:flex }
   .negi-workspace .chat-head { flex-wrap:wrap }
   .negi-workspace .chat-stats { flex-basis:100%; order:3 }
-  .negi-workspace .chat-log { padding:16px }
 }
-@media(max-width:599px) {
-  .negi-workspace .md-shell { flex:1; min-height:0; display:flex; flex-direction:column; padding-bottom:calc(78px + env(safe-area-inset-bottom)) }
-  .negi-workspace .layout { flex:1; min-height:0; border-radius:0; }
-  .negi-workspace .overview { padding:12px 4px 24px }
-  .negi-workspace .stage { padding:0 max(12px,env(safe-area-inset-right)) 10px max(12px,env(safe-area-inset-left)) }
-  .negi-workspace .md-topbar-actions .conn { display:none }
-  .negi-workspace #open-spawn { display:none }
-  .negi-workspace .sidebar { left:12px; top:80px; bottom:calc(94px + env(safe-area-inset-bottom)); width:min(320px,calc(100vw - 24px)) }
-  .wb-summary { gap:8px }
-  .wb-decision { padding:24px; min-height:228px; border-radius:28px 28px 28px 10px }
-  .wb-summary-shape { width:68px; height:68px; }
-  .wb-summary-shape .md-icon { width:34px; height:34px }
-  .wb-decision p { font-size:12px }
-  .wb-activity .wb-summary-label { font-size:12px }
-  .wb-content { gap:0 }
-  .wb-filters { grid-template-columns:1fr; gap:10px }
-  .wb-team .md-list { display:flex }
+@media (max-width:599px) {
+  .negi-workspace .topbar { min-height:72px; padding:12px 16px }
+  .negi-workspace .md-topbar-actions { gap:4px }
+  .negi-workspace .md-topbar-actions .conn,.negi-workspace #open-spawn { display:none }
+  .negi-workspace .md-shell { display:flex; flex-direction:column; padding-bottom:calc(90px + env(safe-area-inset-bottom)) }
+  .negi-workspace .md-rail { position:fixed; right:0; bottom:0; left:0; z-index:50; flex-direction:row; justify-content:space-evenly; gap:0; padding:10px max(4px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left)); border:0; border-radius:24px 24px 0 0; background:var(--md-surface-container); box-shadow:0 -4px 20px rgba(32,39,30,.08) }
+  .negi-workspace .md-nav-item { width:20%; padding:0; font-size:10px }
+  .negi-workspace .md-nav-indicator { width:48px; height:32px }
+  .negi-workspace .layout { flex:1; min-height:0; border-radius:0 }
+  .negi-workspace .layout[data-view=workspace] .stage { padding:0 max(12px,env(safe-area-inset-right)) 10px max(12px,env(safe-area-inset-left)) }
+  .negi-workspace .sidebar { top:80px; bottom:calc(94px + env(safe-area-inset-bottom)); left:12px; width:min(320px,calc(100vw - 24px)) }
+  .negi-workspace .wb-summary { gap:8px }
+  .negi-workspace .wb-decision { min-height:224px; padding:24px; border-radius:30px 30px 30px 10px }
+  .negi-workspace .wb-decision p { font-size:12px }
+  .negi-workspace .wb-summary-shape { width:72px; height:72px }
+  .negi-workspace .wb-summary-shape .md-icon { width:34px; height:34px }
+  .negi-workspace .wb-activity { padding:20px }
+  .negi-workspace .wb-activity .wb-summary-label { font-size:12px }
+  .negi-workspace .wb-content { gap:0 }
+  .negi-workspace .wb-content>div>.md-section,.negi-workspace .wb-team { padding:18px; border-radius:24px }
+  .negi-workspace .wb-filters { grid-template-columns:1fr; gap:10px }
   .negi-workspace :is(#wb-attention,#wb-results,#wb-tasks) .md-list-item { display:grid; grid-template-columns:44px minmax(0,1fr) 24px; align-items:start }
   .negi-workspace :is(#wb-attention,#wb-results,#wb-tasks) .md-list-copy { grid-column:2; grid-row:1 }
   .negi-workspace :is(#wb-attention,#wb-results,#wb-tasks) .md-chip { grid-column:2; grid-row:2; justify-self:start; max-width:100% }
   .negi-workspace :is(#wb-attention,#wb-results,#wb-tasks) .md-list-arrow { grid-column:3; grid-row:1; align-self:center }
-  .negi-workspace .chat,.negi-workspace .pane,.negi-workspace .viewer { border-radius:24px }
-  .negi-workspace .chat-foot { padding:12px }
-  .negi-workspace .task-result-card { padding:16px; gap:10px }
-  .negi-workspace .task-result-card>strong { flex-basis:100% }
-  .negi-workspace .chat-input-row { gap:8px }
-  .negi-workspace .chat-send { padding:12px 16px }
-  .negi-workspace .chat-stop { padding:8px 12px }
-  .negi-workspace .key-assist:not([hidden]) { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); overflow:visible }
-  .negi-workspace .key-assist .ka-btn { width:100% }
-  .negi-workspace .key-assist [data-key="esc"] { grid-area:1/1 }
-  .negi-workspace .key-assist [data-key="tab"] { grid-area:1/2 }
-  .negi-workspace .key-assist [data-key="ctrl"] { grid-area:1/3 }
-  .negi-workspace .key-assist [data-key="c-c"] { grid-area:1/4 }
-  .negi-workspace .key-assist [data-key="left"] { grid-area:2/1 }
-  .negi-workspace .key-assist [data-key="up"] { grid-area:2/2 }
-  .negi-workspace .key-assist [data-key="down"] { grid-area:2/3 }
-  .negi-workspace .key-assist [data-key="right"] { grid-area:2/4 }
+  .negi-workspace .dashboard,.negi-workspace .viewer,.negi-workspace .chat,.negi-workspace .pane { border-radius:24px }
   .negi-workspace .dashboard { padding:20px }
+  .negi-workspace .viewer-body { padding:20px }
+  .negi-workspace .chat-head,.negi-workspace .viewer-head,.negi-workspace .pane-head { padding:12px 16px }
+  .negi-workspace .chat-log { padding:16px 12px 24px }
+  .negi-workspace .chat-bubble { max-width:96%; padding:14px 16px }
+  .negi-workspace .chat-foot { padding:12px }
+  .negi-workspace .chat-input-row { gap:8px }
+  .negi-workspace .chat-send { padding:14px 16px }
+  .negi-workspace .chat-stop { padding:10px 12px }
+  .negi-workspace .task-result-card>strong { flex-basis:100% }
+  .negi-workspace .key-assist:not([hidden]) { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; overflow:visible }
+  .negi-workspace .key-assist .ka-btn { width:100%; min-width:0 }
+  .negi-workspace .key-assist [data-key=esc] { grid-area:1/1 }
+  .negi-workspace .key-assist [data-key=tab] { grid-area:1/2 }
+  .negi-workspace .key-assist [data-key=ctrl] { grid-area:1/3 }
+  .negi-workspace .key-assist [data-key=c-c] { grid-area:1/4 }
+  .negi-workspace .key-assist [data-key=left] { grid-area:2/1 }
+  .negi-workspace .key-assist [data-key=up] { grid-area:2/2 }
+  .negi-workspace .key-assist [data-key=down] { grid-area:2/3 }
+  .negi-workspace .key-assist [data-key=right] { grid-area:2/4 }
+}
+@media (max-width:399px) {
+  .negi-workspace .md-brand-name { font-size:17px }
+  .negi-workspace .wb-decision { grid-template-columns:minmax(0,1fr) 64px; gap:8px 10px; padding:20px }
+  .negi-workspace .wb-summary-shape { width:64px; height:64px }
+  .negi-workspace .wb-summary-number { font-size:52px }
+  .negi-workspace .wb-activity { gap:12px; padding:18px }
+  .negi-workspace .wb-activity>div { padding-left:10px }
+  .negi-workspace .wb-activity strong { font-size:30px }
+  .negi-workspace .pane-head .id { flex-basis:120px }
+  .negi-workspace .pane-head .pane-actions { gap:4px }
+  .negi-workspace .pane-head :is(.kill,.summarize) { min-width:44px; min-height:44px; padding:8px }
+  .negi-workspace .chat-send { min-width:48px; padding:12px; font-size:13px }
+}
+@media (prefers-reduced-motion:reduce) {
+  .negi-workspace *,.negi-workspace *::before,.negi-workspace *::after { animation:none!important; transition:none!important; scroll-behavior:auto!important }
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,6 +19,46 @@ import { LocalReviewService, ReviewDecisionBusyError } from "../src/server/orche
 import { FileReviewChain } from "../src/server/orchestration/reviewChain.ts";
 import { registeredTaskTools } from "../src/server/orchestration/taskDispatchTools.ts";
 import { MasterStorageHeldError } from "../src/server/orchestration/masterStorageGuard.ts";
+import { HumanReviewProofStore } from "../src/server/orchestration/humanReviewProof.ts";
+import { TaskExecutionOwner } from "../src/server/orchestration/taskExecutionOwner.ts";
+
+test("history startup with scheduling held exposes saved tasks without provider preparation or execution",async()=>fixture(async f=>{
+  let calls=0;
+  const service=await LocalTaskService.open(f.catalog,{prepare:async()=>{calls++;throw Error("held")},
+    submit:submitVaultRun,execute:async()=>{calls++;throw Error("held")}},{holdExecutionScheduling:true});
+  try{
+    const view=await service.snapshot(f.config.runId);
+    assert.equal(view.canStart,false);assert.ok(view.startHoldReason);
+    await assert.rejects(service.start(view.id,view.configSha256,randomUUID(),{kind:"browser"}));
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,0);
+    assert.equal(service.list().length,1);
+  }finally{await service.close()}
+}));
+
+test("shutdown drains an idle pump before reporting the Task service closed", { timeout: 30_000 }, async () => fixture(async f => {
+  const read = FileScheduler.prototype.read;
+  let entered!: () => void, release!: () => void, closed = false, executions = 0;
+  const reading = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  FileScheduler.prototype.read = async function (...args) {
+    const startupPump = new Error().stack?.includes("LocalTaskService.pump");
+    const result = await read.apply(this, args);
+    if (startupPump) { entered(); await held; }
+    return result;
+  };
+  let service: LocalTaskService | undefined, closing: Promise<void> | undefined;
+  try {
+    service = await LocalTaskService.open(f.catalog, { prepare: f.prepare, submit: submitVaultRun,
+      execute: async () => { executions++; throw Error("shutdown must prevent dispatch"); } });
+    const view = await service.snapshot(f.config.runId);
+    await service.start(view.id, view.configSha256, randomUUID(), { kind: "browser" });
+    await reading;
+    closing = service.close().then(() => { closed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false, "startup Scheduler read remains owned during shutdown");
+    release(); await closing; assert.equal(closed, true); assert.equal(executions, 0);
+  } finally { release(); FileScheduler.prototype.read = read; await closing; await service?.close(); }
+}));
 
 async function fixture(run: (data: { dir: string; config: VaultRunConfig; catalog: unknown;
   contract: VaultTaskContract; prepare: (config: VaultRunConfig) => Promise<PreparedVaultRun> }) => Promise<void>) {
@@ -563,6 +603,58 @@ test("Task page script parses and keeps model output out of HTML interpolation",
   assert.match(html, /min-height:48px/);
 });
 
+test("integration current proof holds live or missing owners, preserves legacy results and returns a fresh cloned pair", async () => {
+  await fixture(async ({ dir, config, contract, catalog, prepare }) => {
+    const git = (args: string[]) => execFileSync("git", args, { cwd: config.checkout, encoding: "utf8", windowsHide: true }).trim();
+    git(["init", "--quiet"]); git(["config", "user.name", "Synthetic Test"]);
+    git(["config", "user.email", "synthetic@example.invalid"]);
+    await mkdir(join(config.checkout, "docs")); await writeFile(join(config.checkout, "docs", "base.md"), "base\n");
+    git(["add", "."]); git(["commit", "--quiet", "-m", "fixture baseline"]);
+    contract.baseSha = git(["rev-parse", "HEAD"]); await writeFile(config.snapshot, JSON.stringify(contract));
+    const runtime = { prepare, submit: submitVaultRun, execute: async (prepared: PreparedVaultRun, scheduler: FileScheduler) => {
+      await writeFile(join(config.checkout, "docs", "result.md"), "current result\n");
+      const bytes = Buffer.from('{"synthetic":true,"mechanicalChecksPassed":true}\n'), path = join(config.outputDir, "verification.json");
+      await writeFile(path, bytes); return completed(prepared, scheduler, `${path}#sha256=${createHash("sha256").update(bytes).digest("hex")}`);
+    } };
+    const reviewConfig = { storageRoot: join(dir, "human-reviews"), writableRoots: [], cases: [] },
+      reviews = await LocalReviewService.open(reviewConfig), service = await LocalTaskService.open(catalog, runtime);
+    let other: LocalTaskService | null = null, entered = () => {}, release = () => {};
+    const barrier = new Promise<void>(r => entered = r), gate = new Promise<void>(r => release = r), finish = TaskExecutionOwner.prototype.finish;
+    TaskExecutionOwner.prototype.finish = async function () { if (this.root === config.outputDir) { entered(); await gate; } return finish.call(this); };
+    try {
+      await service.connectReviews(reviews);
+      const initial = await service.snapshot(config.runId); await service.start(initial.id, initial.configSha256, randomUUID());
+      await barrier;
+      const source = await service.integrationSource(initial.id, false);
+      await assert.rejects(source.readCurrent!(), /実行が終了していない/);
+      other = await LocalTaskService.open(catalog);
+      await other.connectReviews(await LocalReviewService.open(reviewConfig));
+      const restored = await other.integrationSource(initial.id, false);
+      await assert.rejects(restored.readCurrent!(), /実行終了記録/);
+      release(); await until(async () => !(await service.snapshot(initial.id)).live);
+      const current = await restored.readCurrent!(); assert.equal(current.state.status, "ready_for_review");
+      const expectedContract = current.state.contract.sha256;
+      current.state.contract.sha256 = "f".repeat(64); current.manifest.review.limits += " mutated return";
+      assert.equal((await restored.readCurrent!()).state.contract.sha256, expectedContract);
+      const fixedFiles = ["run.jsonl", "review-manifest.json", "review-result.md", "verification.json"],
+        before = await Promise.all(fixedFiles.map(file => readFile(join(config.outputDir, file)))), diff = git(["diff", "HEAD"]);
+      const ownerPath = join(config.outputDir, "execution-owner.json"), ownerBytes = await readFile(ownerPath);
+      await unlink(ownerPath);
+      try {
+        await assert.rejects(restored.readCurrent!(), /実行終了記録/);
+        await assert.rejects(readFile(ownerPath), { code: "ENOENT" });
+      } finally { await writeFile(ownerPath, ownerBytes, { flag: "wx" }); }
+      const guardPath = join(config.outputDir, "execution-guard.lock"); await writeFile(guardPath, ownerBytes, { flag: "wx" });
+      try { await assert.rejects(restored.readCurrent!(), /実行終了記録/); }
+      finally { await unlink(guardPath); }
+      assert.deepEqual(await Promise.all(fixedFiles.map(file => readFile(join(config.outputDir, file)))), before);
+      assert.equal(git(["diff", "HEAD"]), diff);
+      assert.equal((await restored.readCurrent!()).state.status, "ready_for_review");
+      await other.close(); await assert.rejects(restored.readCurrent!(), /実行が終了していない/);
+    } finally { release(); TaskExecutionOwner.prototype.finish = finish; await other?.close(); await service.close(); }
+  });
+});
+
 test("a frozen Git review binds signed acceptance and revocation to the corresponding Task", async () => {
   await fixture(async ({ dir, config, contract, catalog, prepare }) => {
     const git = (args: string[]) => execFileSync("git", args, { cwd: config.checkout,
@@ -597,8 +689,28 @@ test("a frozen Git review binds signed acceptance and revocation to the correspo
       const review = await reviews.snapshot(result.reviewId);
       assert.match(review.content, /New file: docs\/result.md/);
       assert.equal(review.canAccept, true);
+      const resultTools = registeredTaskTools(service, "master"), resultCall = { threadId: "review-thread", turnId: "read-result", callId: "result",
+        tool: "negi_read_task_result", arguments: { run_id: view.id } };
+      const installed = (service as unknown as { manifests: Map<string, unknown> }).manifests;
+      const installedManifest = installed.get(view.id)!;
+      const fixedFiles = ["run.jsonl", "review-manifest.json", "review-result.md", "review.jsonl"];
+      const beforeRead = await Promise.all(fixedFiles.map(file => readFile(join(config.outputDir, file))));
+      // An incomplete in-memory registration must not make a read recover it.
+      installed.delete(view.id);
+      try {
+        assert.equal((await resultTools.invoke(resultCall)).success, false);
+        assert.equal(installed.has(view.id), false);
+        assert.deepEqual(await Promise.all(fixedFiles.map(file => readFile(join(config.outputDir, file)))), beforeRead);
+      } finally { installed.set(view.id, installedManifest); }
+      const resultRead = await resultTools.invoke(resultCall); assert.equal(resultRead.success, true);
+      assert.deepEqual(await Promise.all(fixedFiles.map(file => readFile(join(config.outputDir, file)))), beforeRead);
+      assert.equal(JSON.parse(resultRead.text).content, review.content);
+      assert.equal(JSON.parse(resultRead.text).configSha256, view.configSha256);
+      assert.equal((await resultTools.invoke({ ...resultCall, threadId: "another-thread" })).success, false);
+      assert.equal((await registeredTaskTools(service, "another-master").invoke(resultCall)).success, false);
       await writeFile(join(config.checkout, "docs", "result.md"), "Changed after verification\n");
       assert.equal((await service.snapshot(view.id)).status, "artifact_changed");
+      assert.equal((await resultTools.invoke(resultCall)).success, false);
       const invalidated=await service.prepareResultContext("master", "review-thread", "Read the result");assert.ok(invalidated);
       assert.equal(JSON.parse(invalidated.text.split("\n").at(-1)!)[0].status,"artifact_changed");await invalidated.notSent();
       await assert.rejects(reviews.accept(review.id, review.artifactSha256, randomUUID()), /changed/);
@@ -619,6 +731,18 @@ test("a frozen Git review binds signed acceptance and revocation to the correspo
       assert.equal(acceptedNotices.find(n=>n.id===initialNotification.id)?.acceptedBy,null);
       const acceptedContext=await service.prepareResultContext("master","review-thread","Read the accepted result");assert.ok(acceptedContext);
       assert.equal(JSON.parse(acceptedContext.text.split("\n").at(-1)!)[0].status,"accepted");await acceptedContext.notSent();
+      const tools = registeredTaskTools(service, "master"), feedbackCall = { threadId: "review-thread", turnId: "follow-up", callId: "feedback-read",
+        tool: "negi_read_task_feedback", arguments: { run_id: view.id } };
+      const beforeFeedback = (await service.resultNotifications())[0];
+      await reviews.feedback(review.id, { artifactSha256: review.artifactSha256, requestId: randomUUID(),
+        text: "Preserve this preference for a future task", kind: "praise", scope: "future_preference" });
+      const feedbackNotices = await service.resultNotifications();
+      assert.notEqual(feedbackNotices[0].sourceSha256, beforeFeedback.sourceSha256);
+      assert.equal(feedbackNotices[0].status, "accepted");
+      const feedbackRead = await tools.invoke(feedbackCall); assert.equal(feedbackRead.success, true);
+      assert.equal(JSON.parse(feedbackRead.text).feedback[0].authenticated, true);
+      assert.equal(JSON.parse(feedbackRead.text).objectiveId, `${contract.vaultId}@${contract.version}:${contract.sha256}`);
+      assert.equal((await tools.invoke({ ...feedbackCall, threadId: "another-thread" })).success, false);
       // Forward slashes from a Windows CLI identify the same physical output root.
       const manifestPath = join(config.outputDir, "review-manifest.json");
       const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
@@ -628,6 +752,12 @@ test("a frozen Git review binds signed acceptance and revocation to the correspo
       const reloaded = await LocalTaskService.open(catalog, runtime);
       await reloaded.connectReviews(reloadedReviews);
       assert.equal((await reloaded.snapshot(view.id)).status, "accepted");
+      await reloadedReviews.feedback(review.id, { artifactSha256: review.artifactSha256, requestId: randomUUID(),
+        text: "Correct this version while preserving the accepted history", kind: "correction", scope: "current_task" });
+      assert.equal((await reloaded.snapshot(view.id)).status, "quality_issue");
+      assert.equal((await reloaded.snapshot(view.id)).acceptedBy, `user:http-review:${id}`);
+      await writeFile(join(config.checkout, "docs", "result.md"), "Changed while a correction is pending\n");
+      assert.equal((await reloaded.snapshot(view.id)).status, "artifact_changed");
       await reloadedReviews.revoke(review.id, review.artifactSha256, randomUUID(), "Synthetic withdrawal");
       assert.equal((await reloaded.snapshot(view.id)).status, "review_revoked");
       assert.equal((await reloaded.snapshot(view.id)).acceptedBy, null);
@@ -699,7 +829,7 @@ test("live operation approvals bind the full target, expire, and require signed 
   });
 });
 
-for (const revisionMode of ["success", "partial-evidence", "outside-scope", "concurrent-feedback", "verification-mutates-result", "omitted-correction"] as const)
+for (const revisionMode of ["success", "partial-evidence", "outside-scope", "concurrent-feedback", "verification-mutates-result", "omitted-correction", "feedback-overflow"] as const)
 test(`local revision ${revisionMode}: immutable evidence, recovery and no model redispatch`, async () => {
   await fixture(async ({ dir, config, contract, catalog, prepare }) => {
     const git = (args: string[]) => execFileSync("git", args, { cwd: config.checkout, encoding: "utf8", windowsHide: true }).trim();
@@ -739,8 +869,35 @@ test(`local revision ${revisionMode}: immutable evidence, recovery and no model 
         targetSha256: reviewA.artifactSha256, textRef: `local-agent:${note}#sha256=${createHash("sha256").update(text).digest("hex")}` } } });
     await new FileScheduler(config.schedulerPath).append({ key: "audit", at: new Date().toISOString(), action: {
       type: "invalidate", workId: config.runId, evidenceRef: "synthetic:content-audit", reason: "Synthetic correction required" } });
-    assert.equal((await service.snapshot(before.id)).status, "quality_issue");
+    assert.equal((await service.snapshot(before.id)).status, "artifact_changed");
+    assert.equal((await reviews.snapshot(reviewA.id)).qualityIssue, true);
     await writeFile(join(config.checkout, "docs/result.md"), "# Synthetic B\nCorrected locally.\n");
+    if (revisionMode === "feedback-overflow") {
+      const proofs = await HumanReviewProofStore.open(join(dir, "human-reviews")), chain = new FileReviewChain(join(config.outputDir, "review.jsonl"));
+      const pendingId = randomUUID(), data = { text: "Signed before a crash", kind: "correction", scope: "current_task" };
+      await proofs.create({ id: pendingId, action: "feedback", caseId: reviewA.id, runId: config.runId,
+        artifactSha256: reviewA.artifactSha256, verificationRef: null, data });
+      // Historical signed comments consume the last slots before the pending
+      // receipt is recovered. All original text must remain available.
+      for (let index = 0; index < 19; index++) {
+        const receipt = await proofs.create({ id: randomUUID(), action: "feedback", caseId: reviewA.id, runId: config.runId,
+          artifactSha256: reviewA.artifactSha256, verificationRef: null, data: { ...data, text: `Historical correction ${index}` } });
+        await chain.append({ key: `http-review:${receipt.id}:feedback`, at: receipt.at, action: { type: "feedback", feedback: {
+          id: `http-feedback:${receipt.id}`, source: "user", kind: "correction", scope: "current_task",
+          targetSha256: reviewA.artifactSha256, textRef: `user:http-review:${receipt.id}` } } });
+      }
+      const recovered = await reviews.feedback(reviewA.id, { artifactSha256: reviewA.artifactSha256, requestId: pendingId,
+        text: data.text, kind: "correction", scope: "current_task" });
+      assert.equal(recovered.feedback.length, 21); assert.equal(recovered.feedback.at(-1)!.authenticated, true);
+      const ids = recovered.feedback.map(entry => entry.id);
+      for (const selection of [ids, ids.slice(0, 20)])
+        await assert.rejects(service.registerResultRevision(before.id, before.configSha256, selection), /新しい固定Task契約/);
+      assert.equal((await new FileScheduler(config.schedulerPath).read()).state!.entries.some(entry => entry.work.id.includes(":local-revision-")), false);
+      assert.equal((await readdir(config.outputDir)).some(name => /^(revision-\d|verification-r\d|review-result-r\d|review-manifest-r\d|review-current)/.test(name)), false);
+      assert.equal((await service.snapshot(before.id)).resultRevisionCount, 0); assert.equal(dispatches, 1);
+      assert.deepEqual(await readFile(join(config.outputDir, "review-result.md")), previewA);
+      await service.close(); return;
+    }
     if(revisionMode==="omitted-correction"){
       await reviews.feedback(reviewA.id,{artifactSha256:reviewA.artifactSha256,requestId:randomUUID(),text:"Another current correction",
         kind:"correction",scope:"current_task"});

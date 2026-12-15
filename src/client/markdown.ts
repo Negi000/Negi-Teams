@@ -135,7 +135,8 @@ export function parseMarkdown(src: string): MdBlock[] {
       const lang = fence[3].trim() || null;
       const body: string[] = [];
       i++;
-      while (i < lines.length && !new RegExp(`^\\s*${marker === "`" ? "```+" : "~~~+"}\\s*$`).test(lines[i])) {
+      const closingFence = new RegExp(`^\\s*${marker}{${fence[2].length},}\\s*$`);
+      while (i < lines.length && !closingFence.test(lines[i])) {
         body.push(lines[i]);
         i++;
       }

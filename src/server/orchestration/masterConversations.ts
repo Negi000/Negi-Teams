@@ -6,15 +6,20 @@ import { isDeepStrictEqual } from "node:util";
 import type { CodexThreadIdentity } from "../master/appServerClient.ts";
 import { assertMasterIdleEvidence } from "./masterIdleEvidence.ts";
 import { readMasterTurnArtifact as artifact, verifyMasterTurnDirectory as directory } from "./masterTurnRecords.ts";
-import { FileScheduler } from "./scheduler.ts";
+import { FileScheduler, type ProjectTaskStatusRead, type SchedulerSnapshot } from "./scheduler.ts";
 import { masterOwnerAuxiliary, masterOwnerEvidence, signedMasterOwner, validatedMasterOwner, type MasterOwnerKind, type MasterOwner } from "./masterConversationOwner.ts";
 import { observeWriter, recoverWriter, type WriterOperation } from "./writerRecovery.ts";
 import { guardMasterAdmission, scheduledMasterTurns, type MasterTurnRequest, type MasterTurnLease } from "./masterTurnAdmission.ts";
 import { MasterStorageHeldError, masterStorageTicket, withMasterStorageGuard } from "./masterStorageGuard.ts";
-import { MasterConversationInventory } from "./masterConversationInventory.ts";
+import { MasterConversationInventory, type MasterInventoryAudit } from "./masterConversationInventory.ts";
 import { RuntimeJournalInventory } from "./runtimeJournalInventory.ts";
+import { IndexedInventoryRead } from "./indexedInventoryRead.ts";
 
 type Stage = "requested" | "old_idle" | "start_dispatched" | "bound" | "completed" | "cancelled" | "needs_reconciliation";
+type RecordedMasterTurn = {
+  phase: "completed" | "failed" | "interrupted" | "not-sent" | "needs-reconciliation";
+  text: string;
+};
 export interface MasterConversationRequest {
   requestId: string; masterId: string; mode: "start" | "rotate"; oldThreadId: string | null;
   cwd: string; model: string; effort: string; provider: string | null; settingsSha256: string;
@@ -82,6 +87,7 @@ export class MasterConversationAuthority {
   private readonly root: string;
   private readonly stageInventory: MasterConversationInventory | null;
   private readonly runtimeInventory: RuntimeJournalInventory | null;
+  private readonly inventoryRead: IndexedInventoryRead | null;
   private readonly schedulerPath: string;
   constructor(private readonly options: { root: string; turnRoot: string; masterId: string; scheduler: FileScheduler; onReleased?: () => Promise<void>;
     stageStorage?: "indexed"; runtimeStorage?: "indexed" }) {
@@ -95,9 +101,19 @@ export class MasterConversationAuthority {
     // Construct both writers from this fixed registration. Do not trust a caller
     // to pair arbitrary scheduler/turn journal callbacks with different roots.
     this.options = Object.freeze({ ...options, root: this.root, turnRoot: resolve(options.turnRoot),
-      scheduler: this.runtimeInventory ? new FileScheduler(this.schedulerPath, { journal: this.runtimeInventory.schedulerJournal() }) : options.scheduler });
+      scheduler: this.runtimeInventory ? options.scheduler.usingJournal(this.runtimeInventory.schedulerJournal()) : options.scheduler });
     this.stageInventory = options.stageStorage === "indexed" ? new MasterConversationInventory({ root: this.root, masterId: options.masterId,
       recoveryContext: { turnRoot: this.options.turnRoot, schedulerPath: this.schedulerPath } }) : null;
+    this.inventoryRead = this.runtimeInventory ? new IndexedInventoryRead({ root: this.root, masterId: options.masterId,
+      turnRoot: this.options.turnRoot, schedulerPath: this.schedulerPath }) : null;
+  }
+
+  /** Compare host-created registrations, never a caller-supplied identity. */
+  sameSourceRegistration(other: MasterConversationAuthority): boolean {
+    const path = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+    return path(this.root) === path(other.root) && path(this.options.turnRoot) === path(other.options.turnRoot) &&
+      path(this.schedulerPath) === path(other.schedulerPath) && this.options.masterId === other.options.masterId &&
+      this.options.stageStorage === other.options.stageStorage && this.options.runtimeStorage === other.options.runtimeStorage;
   }
 
   private async legacyInventoryAbsent(): Promise<boolean> {
@@ -122,14 +138,24 @@ export class MasterConversationAuthority {
     throw new MasterConversationHeldError("会話の保存記録を照合してください。新しい操作は保留されています。");
   }
 
-  private async requireStageStorage(): Promise<void> {
-    if (!this.stageInventory) return this.requireLegacyInventoryAbsent();
+  private async requireStageStorage(stageOnly = false): Promise<MasterInventoryAudit | null> {
+    if (!this.stageInventory) { await this.requireLegacyInventoryAbsent(); return null; }
     try {
-      if (this.runtimeInventory) check((await this.runtimeInventory.audit()).state === "clean", "runtime intent has not been materialized");
-      else await new FileScheduler(this.schedulerPath).assertStorageCompatible();
+      let stage: MasterInventoryAudit;
+      if (this.inventoryRead && !stageOnly) {
+        this.assertIndexedRecoveryContext();
+        const snapshot = await this.inventoryRead.audit();
+        check(snapshot.runtime.state === "clean", "runtime intent has not been materialized");
+        check(snapshot.stage.state === "clean", "stage intent has not been materialized");
+        stage = snapshot.stage;
+      } else {
+        if (!stageOnly) await new FileScheduler(this.schedulerPath).assertStorageCompatible();
+        this.assertIndexedRecoveryContext();
+        stage = await this.stageInventory.audit();
+        check(stage.state === "clean", "stage intent has not been materialized");
+      }
       this.assertIndexedRecoveryContext();
-      check((await this.stageInventory.audit()).state === "clean", "stage intent has not been materialized");
-      this.assertIndexedRecoveryContext();
+      return stage;
     }
     catch { throw new MasterConversationHeldError("会話の保存記録を照合してください。未完了の保存を保持しています。"); }
   }
@@ -138,8 +164,103 @@ export class MasterConversationAuthority {
   async assertStorageCompatible(): Promise<void> {
     if (this.runtimeInventory) await this.withStorage(() => this.requireStageStorage()); else await this.requireLegacyInventoryAbsent();
   }
-  async withStorage<T>(run: () => Promise<T>): Promise<T> {
-    try { return await withMasterStorageGuard(this.root, run, { createIfMissing: this.stageInventory === null }); }
+  /** Read one original request by its signed intake identity. This never
+   * resumes a provider or infers a live process from a retained running claim. */
+  async recordedTurn(requestId: string, expected: { text: string; cwd: string; model: string; effort: string },
+    projectTask?: ProjectTaskStatusRead): Promise<RecordedMasterTurn | null> {
+    check(uuid.test(requestId) && this.runtimeInventory && this.stageInventory, "indexed turn reader registration required");
+    const pinned = structuredClone(expected), workId = "master-" + requestId;
+    check(typeof pinned.text === "string" && pinned.text.length <= 200_000 && typeof pinned.cwd === "string" &&
+      typeof pinned.model === "string" && typeof pinned.effort === "string", "original input required");
+    return this.withStorage(async () => {
+      // The registered scheduler audits the original runtime before inspection
+      // and after its Task3 authority closes. Start the independent stage audit
+      // alongside scheduler opening; inspection must wait for both.
+      this.assertIndexedRecoveryContext();
+      let open!: (audit: MasterInventoryAudit) => void, rejectOpening!: (error: unknown) => void;
+      const initial = new Promise<MasterInventoryAudit>((accept, reject) => { open = accept; rejectOpening = reject; });
+      void initial.catch(() => {});
+      let finishInspection!: () => void;
+      const inspectionDone = new Promise<void>(accept => { finishInspection = accept; });
+      const observation = this.stageInventory!.observeAudit(async opening => {
+        this.assertIndexedRecoveryContext();
+        check(opening.state === "clean", "stage intent has not been materialized");
+        open(opening);
+        await inspectionDone;
+      }).catch(() => {
+        const error = new MasterConversationHeldError("会話の保存記録を照合してください。未完了の保存を保持しています。");
+        rejectOpening(error);
+        throw error;
+      });
+      void observation.catch(() => {});
+      try {
+        const rootIdentity = await directory(this.options.turnRoot);
+        const path = join(this.options.turnRoot, workId);
+        let result: RecordedMasterTurn | null = null;
+        let turnIdentity: string | undefined;
+        await this.options.scheduler.inspectStableState(async state => {
+          await initial;
+          const entry = state?.entries.find(row => row.work.id === workId);
+          if (!entry) {
+            try { await lstat(path); throw Error("Unindexed turn directory requires inspection"); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+            return;
+          }
+          turnIdentity = await directory(path);
+          const request = await artifact(join(path, "request.json"), 1_000_000);
+          check(request && entry.work.masterOwner?.masterId === this.options.masterId && entry.work.masterOwner.requestSha256 === hash(request.bytes) &&
+            entry.work.role === "astra" && entry.work.checkoutMode === "read", "turn owner differs");
+          const r = request.value;
+          check(Object.keys(r).sort().join() === "at,cwd,effort,inputSha256,masterId,model,schemaVersion,text,threadId,workId" &&
+            r.schemaVersion === "negi-master-turn/1" && r.workId === workId && r.masterId === this.options.masterId &&
+            r.text === pinned.text && r.inputSha256 === hash(pinned.text) && typeof r.cwd === "string" &&
+            (process.platform === "win32" ? resolve(r.cwd).toLowerCase() === resolve(pinned.cwd).toLowerCase() : r.cwd === pinned.cwd) && entry.work.checkout === r.cwd &&
+            r.model === pinned.model && r.effort === pinned.effort && token(r.threadId) && typeof r.at === "string" && Number.isFinite(Date.parse(r.at)), "original turn request differs");
+          const dispatch = await artifact(join(path, "dispatch.json"), 8000), provider = await artifact(join(path, "provider.json"), 8000),
+            outcome = await artifact(join(path, "outcome.json"), 2_000_000), notSent = await artifact(join(path, "not-sent.json"), 8000);
+          let phase: RecordedMasterTurn["phase"] = "needs-reconciliation", text = "";
+          if (notSent) {
+            check(!dispatch && !provider && !outcome && entry.status === "failed" &&
+              entry.evidenceRef === join(path, "not-sent.json") + "#sha256=" + hash(notSent.bytes) &&
+              Object.keys(notSent.value).sort().join() === "at,reason,workId" && notSent.value.workId === workId &&
+              notSent.value.reason === "Master stopped before turn/start" && typeof notSent.value.at === "string" && Number.isFinite(Date.parse(notSent.value.at)), "unsent evidence differs");
+            phase = "not-sent";
+          } else if (outcome) {
+            const d = dispatch?.value, p = provider?.value, t = outcome.value;
+            check(d && p && Object.keys(d).sort().join() === "at,threadId,workId" && d.workId === workId && d.threadId === r.threadId &&
+              typeof d.at === "string" && Number.isFinite(Date.parse(d.at)) && Object.keys(p).sort().join() === "threadId,turnId,workId" &&
+              p.workId === workId && p.threadId === r.threadId && token(p.turnId), "provider turn differs");
+            check(Object.keys(t).length === 10 && t.workId === workId && t.threadId === r.threadId && t.turnId === p.turnId &&
+              ["completed", "failed", "interrupted"].includes(String(t.status)) && (t.finalText === null || typeof t.finalText === "string") &&
+              (t.status !== "completed" || typeof t.finalText === "string") && t.humanAcceptance === null &&
+              t.verification === "provider terminal response only; not Task quality or human acceptance" &&
+              entry.status === (t.status === "completed" ? "verified" : "failed") &&
+              entry.evidenceRef === join(path, "outcome.json") + "#sha256=" + hash(outcome.bytes), "terminal evidence differs");
+            phase = t.status as typeof phase; text = typeof t.finalText === "string" ? t.finalText.slice(0, 64_000) : "";
+          }
+          for (const [name, original, bound] of [["request.json", request, 1_000_000], ["dispatch.json", dispatch, 8000],
+            ["provider.json", provider, 8000], ["outcome.json", outcome, 2_000_000], ["not-sent.json", notSent, 8000]] as const)
+            check(original?.bytes === (await artifact(join(path, name), bound))?.bytes, "turn evidence changed during read");
+          result = { phase, text };
+        }, { auditAfterAuthority: true, projectTask });
+        finishInspection();
+        const { closing } = await observation;
+        this.assertIndexedRecoveryContext();
+        check(isDeepStrictEqual(await initial, closing) && rootIdentity === await directory(this.options.turnRoot) &&
+          (turnIdentity === undefined || turnIdentity === await directory(path)), "turn authority changed during read");
+        return result;
+      } finally { finishInspection(); await Promise.allSettled([initial, observation]); }
+    });
+  }
+  /** Host-only historical reads may share the registered storage guard. Each
+   * participant still performs its own independent opening and closing audit. */
+  withRecordedTurnRead<T>(read: () => Promise<T>): Promise<T> {
+    check(this.runtimeInventory && this.stageInventory, "indexed turn reader registration required");
+    return this.withStorage(read, true);
+  }
+  async withStorage<T>(run: () => Promise<T>, reuseHelper = false): Promise<T> {
+    const indexed = this.stageInventory !== null;
+    try { return await withMasterStorageGuard(this.root, run, { createIfMissing: !indexed, reuseHelper: indexed && reuseHelper }); }
     catch (error) { if (error instanceof MasterStorageHeldError) throw new MasterConversationHeldError(); throw error; }
   }
 
@@ -578,9 +699,7 @@ export class MasterConversationAuthority {
 
   /** Read the signed conversation chain and all local turns; never infer an ID from the display log. */
   async resident(cwd: string): Promise<{ current: MasterConversationResult | null; turns: Array<{ id: string; status: string }> }> {
-    return this.withStorage(async () => {
-      await this.assertStartupSafeHeld(cwd);
-      const before = await this.startupEvidence();
+    return this.withStorage(() => this.observeStartupSafeHeld(cwd, async before => {
       const current = this.conversationChain(before?.operations ?? []);
       const canonical = await realpath(resolve(cwd));
       check(!current || current.request.cwd === canonical, "resident checkout differs");
@@ -595,15 +714,14 @@ export class MasterConversationAuthority {
         check(knownThreads.has(request.value.threadId as string), "unregistered historical resident thread requires explicit migration");
         if (request.value.threadId !== current?.identity?.threadId) continue;
         const binding = await artifact(join(path, "provider.json"), 8000);
-        if (!binding) continue; // assertStartupSafe already proves an unsent cancellation.
+        if (!binding) continue; // The idle audit already proves an unsent cancellation.
         const outcome = await artifact(join(path, "outcome.json"), 2_000_000);
         check(outcome && token(binding.value.turnId), "resident terminal evidence missing");
         turns.push({ id: binding.value.turnId, status: String(outcome.value.status) });
       }
       check(new Set(turns.map(turn => turn.id)).size === turns.length, "resident turn identity duplicated");
-      check(isDeepStrictEqual(before, await this.startupEvidence()), "resident identity changed during observation");
       return { current, turns: turns.sort((a, b) => a.id.localeCompare(b.id)) };
-    });
+    }));
   }
 
   /** Candidate writer audit; not used by production startup or normal turn dispatch. */
@@ -631,7 +749,7 @@ export class MasterConversationAuthority {
   }
 
   private async startupEvidence() {
-    await this.assertStorageCompatible();
+    check(!this.runtimeInventory || masterStorageTicket(this.root), "startup observation requires its native storage guard");
     await directory(dirname(this.root));
     let rootIdentity: string;
     try { rootIdentity = await directory(this.root); }
@@ -657,22 +775,32 @@ export class MasterConversationAuthority {
     check(rootIdentity === await directory(this.root) && mastersIdentity === await directory(masters) &&
       isDeepStrictEqual(names, (await readdir(this.root)).sort()) && isDeepStrictEqual(mastersNames, (await readdir(masters)).sort()) &&
       (await artifact(join(this.root, "signing-key.json"), 1000))?.bytes === key.bytes, "startup authority changed");
-    await this.assertStorageCompatible();
     return { rootIdentity, mastersIdentity, mastersNames, masterIdentity, keyBytes: key.bytes, operations };
   }
 
   /** Production bootstrap audit. Read-only: no signing key, journal, owner lock or repair. */
-  async assertStartupSafe(cwd: string): Promise<void> {
-    if (this.runtimeInventory) return this.withStorage(() => this.assertStartupSafeHeld(cwd));
-    return this.assertStartupSafeHeld(cwd);
+  async assertStartupSafe(cwd: string, inspect?: (state: SchedulerSnapshot | null) => void): Promise<void> {
+    const inspectStartup = () => this.observeStartupSafeHeld(cwd, async () => {}, inspect);
+    if (this.runtimeInventory) await this.withStorage(inspectStartup);
+    else await inspectStartup();
   }
-  private async assertStartupSafeHeld(cwd: string): Promise<void> {
+  /** One local read observation under the existing guard. Fresh native audits
+   * bracket the idle and optional resident scan; no snapshot crosses provider
+   * I/O, another observation, admission, or a durable write. */
+  private async observeStartupSafeHeld<T>(cwd: string,
+    observe: (snapshot: Awaited<ReturnType<MasterConversationAuthority["startupEvidence"]>>) => Promise<T>,
+    inspect?: (state: SchedulerSnapshot | null) => void) {
     try {
       const canonical = await realpath(resolve(cwd));
       check(!inside(canonical, this.root) && !inside(canonical, this.options.turnRoot) && !inside(canonical, this.options.scheduler.path), "state inside checkout");
+      await this.assertStorageCompatible();
       const before = await this.startupEvidence();
-      await assertMasterIdleEvidence(this.options.turnRoot, this.options.masterId, this.options.scheduler);
-      check(isDeepStrictEqual(before, await this.startupEvidence()), "startup authority changed during turn audit");
+      await assertMasterIdleEvidence(this.options.turnRoot, this.options.masterId, this.options.scheduler, inspect);
+      const result = await observe(before);
+      const after = await this.startupEvidence();
+      check(isDeepStrictEqual(before, after), "startup authority changed during turn audit");
+      await this.assertStorageCompatible();
+      return result;
     } catch { throw new MasterConversationHeldError(); }
   }
 
@@ -680,6 +808,38 @@ export class MasterConversationAuthority {
   async status(requestId: string): Promise<MasterConversationStatus | null> {
     check(uuid.test(requestId), "request ID invalid");
     if (this.stageInventory) return this.indexedStatus(requestId);
+    return this.legacyStatus(requestId);
+  }
+
+  /** Read only the signed conversation source used by historical planner replay.
+   * Indexed registrations deliberately observe the stage inventory directly so
+   * replay does not re-observe the live runtime scheduler. */
+  async sourceStatus(requestId: string): Promise<MasterConversationStatus | null> {
+    check(uuid.test(requestId), "request ID invalid");
+    if (this.stageInventory) return this.indexedSourceStatus(requestId, async status => status);
+    return this.legacyStatus(requestId);
+  }
+
+  /** Indexed history readers may share the opening only while the native
+   * observation is live. Its independent closing audit precedes publication. */
+  async withSourceStatus<T>(requestId: string, inspect: (read: () => Promise<MasterConversationStatus | null>) => Promise<T>): Promise<T> {
+    check(uuid.test(requestId), "request ID invalid");
+    if (!this.stageInventory) return inspect(() => this.legacyStatus(requestId));
+    const result = await this.indexedSourceStatus(requestId, async opening => {
+      let active = true;
+      try {
+        return { ok: true as const, value: await inspect(async () => {
+          check(active, "source status observation ended");
+          return structuredClone(opening);
+        }) };
+      } catch (error) { return { ok: false as const, error }; }
+      finally { active = false; }
+    });
+    if (!result.ok) throw result.error;
+    return result.value;
+  }
+
+  private async legacyStatus(requestId: string): Promise<MasterConversationStatus | null> {
     try {
       let rootIdentity: string;
       try { rootIdentity = await directory(this.root); }
@@ -716,9 +876,17 @@ export class MasterConversationAuthority {
   private async indexedStatus(requestId: string): Promise<MasterConversationStatus | null> {
     try {
       return await this.withStorage(async () => {
-        const runtime = this.runtimeInventory ? await this.runtimeInventory.audit() : null;
-        const indexed = await this.stageInventory!.latestStage(requestId);
-        if (!indexed.latest) return null;
+        const before = this.inventoryRead ? await this.inventoryRead.latestStage(requestId, "runtime-stage") : null;
+        const runtime = before?.runtime ?? null;
+        const indexed = before?.stage ?? await this.stageInventory!.latestStage(requestId);
+        if (!indexed.latest) {
+          if (this.inventoryRead) {
+            const closing = await this.inventoryRead.latestStage(requestId, "stage-runtime");
+            check(isDeepStrictEqual(indexed, closing.stage), "empty indexed status changed during observation");
+            check(isDeepStrictEqual(runtime, closing.runtime), "empty runtime status changed during observation");
+          }
+          return null;
+        }
         const envelope = JSON.parse(indexed.latest.bytes), last = envelope.payload as RecordPayload;
         check(last && validRequest(last.request) && last.request.requestId === requestId && last.request.masterId === this.options.masterId,
           "indexed conversation registration invalid");
@@ -727,13 +895,59 @@ export class MasterConversationAuthority {
           timingSafeEqual(createHmac("sha256", state.key).update(JSON.stringify(last)).digest(), Buffer.from(envelope.signature, "hex")), "indexed stage signature invalid");
         const owner = await artifact(join(state.master, "owner.lock"), 8000);
         if (owner) validatedMasterOwner(owner.value, this.options.masterId, state.key);
-        const after = await this.stageInventory!.latestStage(requestId);
+        const closing = this.inventoryRead ? await this.inventoryRead.latestStage(requestId, "stage-runtime") : null;
+        const after = closing?.stage ?? await this.stageInventory!.latestStage(requestId);
         check(isDeepStrictEqual(indexed, after), "indexed status changed during observation");
-        if(this.runtimeInventory)check(isDeepStrictEqual(runtime,await this.runtimeInventory.audit()),"runtime status changed during observation");
+        if (closing) check(isDeepStrictEqual(runtime, closing.runtime), "runtime status changed during observation");
         const pending = indexed.state === "pending" || runtime?.state === "pending";
         return structuredClone({ request: last.request, stage: pending ? "needs_reconciliation" : last.stage,
           identity: last.identity, reason: pending ? "会話の保存が途中です。記録を保持して照合してください。" : last.reason,
           exclusionHeld: owner !== null || pending });
+      });
+    } catch { throw new MasterConversationHeldError(); }
+  }
+
+  private async indexedSourceStatus<T>(requestId: string, inspect: (status: MasterConversationStatus | null) => Promise<T>): Promise<T> {
+    try {
+      return await this.withStorage(async () => {
+        this.assertIndexedRecoveryContext();
+        const { opening, closing, value } = await this.stageInventory!.observeLatestStage(requestId, async indexed => {
+          if (indexed.state === "pending") throw Error("historical indexed source is pending");
+          if (!indexed.latest) {
+            this.assertIndexedRecoveryContext();
+            return { inspected: await inspect(null), source: null };
+          }
+          const envelope = JSON.parse(indexed.latest.bytes), last = envelope.payload as RecordPayload;
+          check(last && validRequest(last.request) && last.request.requestId === requestId && last.request.masterId === this.options.masterId,
+            "historical indexed conversation registration invalid");
+          const authorityDirectories = {
+            root: await directory(this.root),
+            masters: await directory(join(this.root, "masters")),
+            master: await directory(join(this.root, "masters", this.options.masterId)),
+          };
+          const state = await this.recoveryState(last.request.cwd);
+          check(state && Object.keys(envelope).length === 2 && typeof envelope.signature === "string" && /^[a-f0-9]{64}$/.test(envelope.signature) &&
+            timingSafeEqual(createHmac("sha256", state.key).update(JSON.stringify(last)).digest(), Buffer.from(envelope.signature, "hex")), "historical indexed stage signature invalid");
+          const owner = await artifact(join(state.master, "owner.lock"), 8000);
+          if (owner) validatedMasterOwner(owner.value, this.options.masterId, state.key);
+          this.assertIndexedRecoveryContext();
+          const status = structuredClone({ request: last.request, stage: last.stage, identity: last.identity, reason: last.reason,
+            exclusionHeld: owner !== null });
+          return { inspected: await inspect(status), source: { last, state, owner, authorityDirectories } };
+        });
+        check(isDeepStrictEqual(opening, closing), "historical indexed source changed during observation");
+        if (!value.source) return value.inspected;
+        const { last, state, owner, authorityDirectories } = value.source;
+        const closingState = await this.recoveryState(last.request.cwd);
+        check(closingState && closingState.canonicalCwd === state.canonicalCwd && closingState.master === state.master &&
+          closingState.keyBytes === state.keyBytes, "historical signing authority changed during observation");
+        const closingOwner = await artifact(join(closingState.master, "owner.lock"), 8000);
+        check((closingOwner?.bytes ?? null) === (owner?.bytes ?? null) &&
+          authorityDirectories.root === await directory(this.root) &&
+          authorityDirectories.masters === await directory(join(this.root, "masters")) &&
+          authorityDirectories.master === await directory(state.master), "historical owner or authority directory changed during observation");
+        this.assertIndexedRecoveryContext();
+        return value.inspected;
       });
     } catch { throw new MasterConversationHeldError(); }
   }
@@ -766,24 +980,25 @@ export class MasterConversationAuthority {
       check(ownerBytes, "conversation owner missing");
       const append = async (stage: Stage, identity: CodexThreadIdentity | null = null, reason: string | null = null) => this.withStorage(async () => {
         check((await artifact(join(state.master, "owner.lock"), 8000))?.bytes === ownerBytes, "conversation owner changed");
-        if (this.stageInventory) await this.stageInventory.ownerBaseline(hash(ownerBytes));
         if (options?.resident && stage === "bound") await assertMasterIdleEvidence(this.options.turnRoot, this.options.masterId, this.options.scheduler);
         check(nextStage(operation.records.at(-1)?.stage ?? null, stage), "invalid transition");
         check((await artifact(join(this.root, "signing-key.json"), 1000))?.bytes === state.keyBytes, "signing key changed");
-        await this.requireStageStorage();
+        const before = await this.requireStageStorage();
         const payload: RecordPayload = { schemaVersion: "negi-master-conversation/1", request, stage,
           previousSha256: operation.bytes.length ? hash(operation.bytes.at(-1)!) : null, identity, reason, at: new Date().toISOString() };
         const signature = createHmac("sha256", state.key).update(JSON.stringify(payload)).digest("hex");
         const bytes = JSON.stringify({ payload, signature }) + "\n";
         const filename = `0${operation.records.length}-${stage}.json`;
         if (this.stageInventory) {
-          const before = await this.stageInventory.audit();
-          check(before.state === "clean", "previous indexed stage is incomplete");
+          // Use this observation's clean head only in the same guarded append.
+          // The native commit freshly rechecks exact owner/process, its signed
+          // stage/runtime baseline, all artifacts, transition and expected head.
+          check(before && before.state === "clean", "previous indexed stage is incomplete");
           const owner = await artifact(join(state.master, "owner.lock"), 2000);
-          check(owner, "exact indexed stage owner missing");
+          check(owner?.bytes === ownerBytes, "exact indexed stage owner changed");
           // Persist the signed intent/head together before the first mkdir or
           // create-only stage file. An uncertain ACK must not materialize/replay.
-          await this.stageInventory.appendStageIntent({ expectedHead: before.head, ownerSha256: hash(owner.bytes),
+          await this.stageInventory.appendStageIntent({ expectedHead: before.head, ownerSha256: hash(ownerBytes),
             relativePath: request.requestId + "/" + filename, bytes });
           if (!operation.records.length) await mkdir(path);
         }

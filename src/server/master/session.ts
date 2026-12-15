@@ -267,6 +267,7 @@ export class MasterSession {
   private launching = false;
   private startInvoked = false;
   private startFinished: Promise<void> = Promise.resolve();
+  private startupFailureValue: unknown = null;
   private launchFinished: Promise<void> = Promise.resolve();
   private resetFinished: Promise<void> = Promise.resolve();
   private readonly brainStops = new WeakMap<MasterBrain, Promise<void>>();
@@ -290,6 +291,10 @@ export class MasterSession {
 
   get pendingCount(): number {
     return this.pending;
+  }
+  /** Host-only startup diagnosis. Never included in registry or chat snapshots. */
+  get startupFailure(): unknown {
+    return this.startupFailureValue;
   }
   get currentThreadId(): string | null {
     // A provider can create a thread before its durable binding is confirmed.
@@ -356,6 +361,7 @@ export class MasterSession {
     options: { onReady?: () => void; allowRestart?: boolean } = {}): Promise<boolean> {
     if (this.shutdownRequested || this.launching) return false;
     this.launching = true;
+    this.startupFailureValue = null;
     const generation = ++this.brainGeneration;
     let finishLaunch!: () => void;
     this.launchFinished = new Promise(resolve => { finishLaunch = resolve; });
@@ -374,6 +380,7 @@ export class MasterSession {
           includePartialMessages: true,
         });
       } catch (err) {
+        this.startupFailureValue = err;
         this.fail(`master 頭脳（${this.opts.brainId}）を作れませんでした: ${(err as Error).message}`);
         return false;
       }
@@ -391,9 +398,11 @@ export class MasterSession {
           extraArgs: this.opts.extraArgs,
         });
       } catch (err) {
+        this.startupFailureValue = err;
         // A rejected start can still have created a process. Keep it owned until stop finishes.
         try { await this.stopBrain(brain); }
         catch (stopError) {
+          this.startupFailureValue = stopError;
           this.stopping = true;
           this.fail(`起動失敗後の統括の終了を確認できません: ${(stopError as Error).message}`);
           return false;

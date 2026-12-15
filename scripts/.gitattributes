@@ -1,0 +1,2 @@
+# The Core verifies SHA-256 fingerprints of these helpers using LF.
+negi_*.py text eol=lf

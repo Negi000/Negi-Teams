@@ -1,6 +1,22 @@
 # 登録した保存先から通常起動する
 
-2026-10-03。Phase 0–8、NT-001–073の範囲を維持する。初回設定と保存状態のMaterial 3画面を、通常の統括チャット・Task受付へ接続する。
+## 統括準備の詳細診断と観測の境界
+
+固定phaseとしてidle/storage互換照合、初回resident読取、client initialize/catalog、provider前のfresh resident、初回会話取引/resume、resume後のfresh residentと終了storage照合を記録する。診断は要求設定や保存会話のsettings hashへ含めない。既定無効と、元の順序・一回実行・情報非公開を維持する。
+
+indexed startup/residentのローカル読取は、既存native guard内の一観測として開始/終了のfresh auditで囲む。二つの署名済みraw snapshot、idle scheduler/turnと必要なresident scanを照合してから返す。次の観測、provider I/O、admission、durable writeの後は新たに照合する。writerの段階保存、途中保存の保持、結果不明時の非再送を省略しない。観測時間の比較は[実ログと限界](negi-teams-implementation-status.md#2026-10-12-起動の重複監査を削減し初回再起動を実測)を参照する。
+
+初回会話の各stageは同じnative guard内のfresh clean headを使う。standaloneの重複照合だけを減らし、native intentのowner/process/署名付きstage/runtime baseline/artifact/transition/head CAS、acquisition/release、dispatch前/応答後と書込後の監査を維持する。別guardやprovider I/O後は新たに照合する。import後の初回HTTP待受28.794秒/受付可能156.362秒、再起動27.150秒/82.050秒。統括準備は初回124.038秒/再起動51.799秒。 初回会話取引 `master-thread-start` は前回59.197秒→今回78.916秒。 各1回のsource/trace有効/実Windows/合成providerの観測で、OS/filesystem cache・host負荷を固定していない。HTTP待受前と再起動のresumeは本変更の主範囲外であり、全時間差を変更の効果と断定しない。今回の初回/再起動と会話取引は前回より長く、速度改善は証明できていない。起動15秒は未達、p95は未測定。built server起動、実provider・通常修正/復元一巡は未確認。 [実ログと境界](negi-teams-implementation-status.md#2026-10-12-会話開始の段階保存で重複native照合を削減)を参照する。
+
+2026-10-12。Phase 0–8、NT-001–073の範囲を維持する。初回設定と保存状態のMaterial 3画面を、通常の統括チャット・Task受付へ接続する。
+
+## 起動の待ち時間を診断する
+
+管理者が起動環境に `NEGI_STARTUP_TRACE=1` を指定すると、stderrへ `negi-startup-trace/1` のJSON行を出す。未指定/その他の値では出力しない。HTTPやモデルtoolから有効化する入口はない。値・path・token・会話・model/account・例外本文は出さず、固定されたphase、開始/終了、span番号、所要時間、`returned` / `threw`だけを記録する。出力やclockが失敗しても処理を再送せず、元の結果/例外を維持する。
+
+host lease、設定読取、保存監査、versioned構成、Task/Review/Knowledge、結果通知の復元、統括のadmission/準備を区別する。`http-listening`はHTTPが待受を始めた観測で、作業開始可能を意味しない。`execution-ready`は設定admission・統括準備・結果表示から戻り、開始保留を解除した後に記録する。起動を保留した場合、このpointは出ない。`returned`は対象関数が戻ったことを示し、監査結果やモデル成果の合格を示すものではない。
+
+traceの起点はmodule import完了後である。Node/loader/importを含む起動全体は、起動側のwall timeと併せて測る。親子spanは重なるので時間を合算しない。診断の有効/無効、source/built、cold start/restart、保存件数、対象環境とproviderを記録し、一回の成功をp95や通常性能の合格にしない。測定中の状態GETもnative監査を行うため、その頻度を測定条件に含める。
 
 ## 起動の選択
 

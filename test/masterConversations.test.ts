@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, symlink, link, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile, symlink, link, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { MasterConversationAuthority, MasterConversationHeldError, type MasterConversationRequest } from "../src/server/orchestration/masterConversations.ts";
 import { MasterConversationInventory } from "../src/server/orchestration/masterConversationInventory.ts";
+import { signedMasterOwner } from "../src/server/orchestration/masterConversationOwner.ts";
+import { RuntimeJournalInventory } from "../src/server/orchestration/runtimeJournalInventory.ts";
 import { scheduledMasterTurns } from "../src/server/orchestration/masterTurnAdmission.ts";
 import { FileScheduler } from "../src/server/orchestration/scheduler.ts";
 import type { CodexThreadIdentity, CodexTurnObservation } from "../src/server/master/appServerClient.ts";
@@ -29,6 +31,14 @@ async function fixture(run: (data: { dir: string; cwd: string; root: string; tur
 }
 const turnRequest=(cwd:string)=>({cwd,model:"fixture-astra",effort:"low",threadId:"old-thread",text:"Fixture input"});
 const operationPath=(root:string,request:MasterConversationRequest)=>join(root,"masters",request.masterId,request.requestId);
+
+test("historical shared read requires indexed registration without creating legacy storage", async () => fixture(async f => {
+ let calls = 0;
+ assert.throws(() => f.authority.withRecordedTurnRead(async () => { calls++; }), /indexed turn reader registration required/);
+ assert.equal(calls, 0);
+ await assert.rejects(readdir(f.root), { code: "ENOENT" });
+ await assert.rejects(readdir(f.turnRoot), { code: "ENOENT" });
+}));
 
 for (const [label,suffix,bytes] of [
  ["empty database","",""], ["partial database","","SQLite format 3\0partial"],
@@ -241,6 +251,110 @@ test("read-only status of absent authority does not create files",async()=>fixtu
  assert.equal(await f.authority.status(f.request.requestId),null);await assert.rejects(readdir(f.root),{code:"ENOENT"});
 }));
 
+test("historical indexed source remains readable when the paired runtime observation is unavailable", async () => {
+ const dir = await mkdtemp(join(tmpdir(), "negi-conversation-source-")), cwd = join(dir, "checkout"), root = join(dir, "state", "conversations"), turnRoot = join(dir, "state", "turns"), schedulerPath = join(dir, "state", "scheduler.jsonl");
+ await mkdir(cwd); await mkdir(join(dir, "state")); await mkdir(turnRoot);
+ const scheduler = new FileScheduler(schedulerPath), defaults = { root, turnRoot, masterId: "master", scheduler };
+ try {
+  const legacy = new MasterConversationAuthority(defaults); await legacy.assertIdle(cwd); await scheduler.ensureSubscriptionConfiguration();
+  const stage = new MasterConversationInventory({ root, masterId: "master", recoveryContext: { turnRoot, schedulerPath } }); await stage.initialize();
+  const runtime = new RuntimeJournalInventory({ root, turnRoot, schedulerPath }), preview = await runtime.previewBaseline();
+  await runtime.adoptBaseline({ decisionId: randomUUID(), expectedProofSha256: preview.proofSha256 });
+  const authority = new MasterConversationAuthority({ ...defaults, scheduler: new FileScheduler(schedulerPath, { journal: runtime.schedulerJournal() }), stageStorage: "indexed", runtimeStorage: "indexed" });
+  const request = { requestId: randomUUID(), masterId: "master" as const, mode: "rotate" as const, oldThreadId: "old-thread", cwd,
+   model: "fixture-astra", effort: "low", provider: "fixture", settingsSha256: "a".repeat(64) };
+  await authority.start(request, async mark => { await mark(); return identity; });
+  assert.equal((await authority.status(request.requestId))?.stage, "completed");
+  assert.equal((await authority.sourceStatus(request.requestId))?.stage, "completed");
+  assert.equal(await authority.sourceStatus(randomUUID()), null);
+  let retained: (() => Promise<unknown>) | undefined;
+  assert.equal(await authority.withSourceStatus(request.requestId, async read => {
+   retained = read;
+   const first = await read(); assert.equal(first?.stage, "completed");
+   first.request.model = "fixture-mutation";
+   assert.equal((await read())?.request.model, request.model);
+   return "read complete";
+  }), "read complete");
+  assert.ok(retained);
+  await assert.rejects(retained, /source status observation ended/);
+  await assert.rejects(stage.observeLatestStage(request.requestId, async () => { throw Error("fixture stopped observation"); }), /fixture stopped observation/);
+  await unlink(runtime.databasePath);
+  assert.equal((await authority.sourceStatus(request.requestId))?.stage, "completed");
+  await assert.rejects(authority.status(request.requestId), MasterConversationHeldError);
+  const completed = join(root, "masters", "master", request.requestId, "04-completed.json"), observe = MasterConversationInventory.prototype.observeLatestStage;
+  let inspections = 0;
+  MasterConversationInventory.prototype.observeLatestStage = async function (requestId, inspect) {
+   return observe.bind(this)(requestId, async opening => {
+    const result = await inspect(opening);
+    inspections++; await writeFile(completed, "fixture stage drift\n");
+    return result;
+   });
+  };
+  try {
+   await assert.rejects(authority.withSourceStatus(request.requestId, async read => {
+    assert.equal((await read())?.stage, "completed");
+    return "must not be returned after closing audit fails";
+   }), MasterConversationHeldError);
+   assert.equal(inspections, 1);
+  } finally { MasterConversationInventory.prototype.observeLatestStage = observe; }
+  await unlink(completed);
+  await assert.rejects(authority.sourceStatus(request.requestId), MasterConversationHeldError);
+ } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("historical indexed source closes signing authority and owner after the closing stage", async t => fixture(async f => {
+ await mkdir(f.turnRoot); await f.authority.assertIdle(f.cwd); await f.scheduler.ensureSubscriptionConfiguration();
+ const defaults = { root: f.root, turnRoot: f.turnRoot, masterId: "master", scheduler: f.scheduler };
+ const stage = new MasterConversationInventory({ root: f.root, masterId: "master", recoveryContext: { turnRoot: f.turnRoot, schedulerPath: f.scheduler.path } });
+ await stage.initialize();
+ const runtime = new RuntimeJournalInventory({ root: f.root, turnRoot: f.turnRoot, schedulerPath: f.scheduler.path }), preview = await runtime.previewBaseline();
+ await runtime.adoptBaseline({ decisionId: randomUUID(), expectedProofSha256: preview.proofSha256 });
+ const authority = new MasterConversationAuthority({ ...defaults, scheduler: new FileScheduler(f.scheduler.path, { journal: runtime.schedulerJournal() }), stageStorage: "indexed", runtimeStorage: "indexed" });
+ await authority.start(f.request, async mark => { await mark(); return identity; });
+ const master = join(f.root, "masters", "master"), ownerPath = join(master, "owner.lock"), keyPath = join(f.root, "signing-key.json");
+ const keyBytes = await readFile(keyPath, "utf8"), key = Buffer.from(JSON.parse(keyBytes).key, "hex");
+ const completed = join(master, f.request.requestId, "04-completed.json"), stageBytes = await readFile(completed, "utf8");
+ const ownerBytes = () => signedMasterOwner({ schema: "negi-master-conversation-owner/2", pid: process.pid, owner: randomUUID(), createdAt: new Date().toISOString(),
+  masterId: "master", kind: "inspection", cwdSha256: "a".repeat(64), operation: { domain: "master-conversation", requestId: f.request.requestId, hash: "b".repeat(64) }, evidenceSha256: "c".repeat(64) }, key);
+ const observe = MasterConversationInventory.prototype.observeLatestStage;
+ for (const mode of ["signing-key", "root", "masters", "master", "owner-added", "owner-removed", "owner-replaced"] as const) await t.test(mode, async () => {
+  const existingOwner = mode === "owner-removed" || mode === "owner-replaced" ? ownerBytes() : null;
+  if (existingOwner) await writeFile(ownerPath, existingOwner);
+  assert.equal((await authority.sourceStatus(f.request.requestId))?.exclusionHeld, existingOwner !== null);
+  let observations = 0, replacedDirectory: string | null = null;
+  MasterConversationInventory.prototype.observeLatestStage = async function (requestId, inspect) {
+   const result = await observe.bind(this)(requestId, inspect);
+   if (++observations === 1) {
+    if (mode === "signing-key") await writeFile(keyPath, JSON.stringify({ schemaVersion: "negi-master-conversation-key/1", key: "9".repeat(64) }) + "\n");
+    else if (mode === "owner-added" || mode === "owner-replaced") await writeFile(ownerPath, ownerBytes());
+    else if (mode === "owner-removed") await unlink(ownerPath);
+    else {
+     replacedDirectory = mode === "root" ? f.root : mode === "masters" ? join(f.root, "masters") : master;
+     const retained = replacedDirectory + "-retained";
+     await rename(replacedDirectory, retained); await mkdir(replacedDirectory);
+     for (const name of await readdir(retained)) await rename(join(retained, name), join(replacedDirectory, name));
+    }
+   }
+   return result;
+  };
+  try {
+   await assert.rejects(authority.sourceStatus(f.request.requestId), MasterConversationHeldError);
+   assert.equal(observations, 1);
+   assert.equal(await readFile(completed, "utf8"), stageBytes, "stage bytes remain unchanged; authority drift alone must hold");
+  } finally {
+   MasterConversationInventory.prototype.observeLatestStage = observe;
+   if (replacedDirectory) {
+    const retained = replacedDirectory + "-retained";
+    for (const name of await readdir(replacedDirectory)) await rename(join(replacedDirectory, name), join(retained, name));
+    await rmdir(replacedDirectory); await rename(retained, replacedDirectory);
+   }
+   await writeFile(keyPath, keyBytes);
+   try { await unlink(ownerPath); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+ });
+ assert.equal((await authority.sourceStatus(f.request.requestId))?.stage, "completed");
+}));
+
 test("startup audit of absent authority leaves all state unchanged",async()=>fixture(async f=>{
  const before=await readdir(join(f.dir,"state"));
  await f.authority.assertStartupSafe(f.cwd);
@@ -281,6 +395,40 @@ test("startup audit holds a previously absent conversation root that appears dur
  f.scheduler.read=async()=>{if(!changed){changed=true;await mkdir(f.root);}return read();};
  await assert.rejects(f.reopen().assertStartupSafe(f.cwd),MasterConversationHeldError);
  assert.deepEqual(await readdir(f.root),[]);
+}));
+
+test("resident observation restores signed identity and terminal turns without writing state",async()=>fixture(async f=>{
+ const request={...f.request,mode:"start" as const,oldThreadId:null};
+ await f.authority.start(request,async mark=>{await mark();return identity;});
+ const admission=scheduledMasterTurns({root:f.turnRoot,masterId:"master",scheduler:f.scheduler});
+ const lease=await admission.reserve({...turnRequest(f.cwd),threadId:identity.threadId});
+ await lease.dispatching();await lease.bind(outcome.turnId);await lease.complete(outcome);
+ const stage=join(operationPath(f.root,request),"04-completed.json"),key=join(f.root,"signing-key.json");
+ const before=await Promise.all([stage,key,f.scheduler.path].map(path=>readFile(path)));
+ assert.deepEqual(await f.reopen().resident(f.cwd),{current:{request,stage:"completed",identity,reason:null},turns:[{id:outcome.turnId,status:"completed"}]});
+ assert.deepEqual(await Promise.all([stage,key,f.scheduler.path].map(path=>readFile(path))),before);
+ await assert.rejects(readFile(join(f.root,"masters","master","owner.lock")),{code:"ENOENT"});
+}));
+
+test("resident observation holds a lock introduced during the idle audit",async()=>fixture(async f=>{
+ await f.authority.start({...f.request,mode:"start",oldThreadId:null},async mark=>{await mark();return identity;});
+ const read=f.scheduler.read.bind(f.scheduler),path=join(f.root,"masters","master","owner.lock");let changed=false;
+ f.scheduler.read=async()=>{if(!changed){changed=true;await writeFile(path,"fixture foreign owner\n");}return read();};
+ await assert.rejects(f.reopen().resident(f.cwd),MasterConversationHeldError);
+ assert.equal(await readFile(path,"utf8"),"fixture foreign owner\n");
+}));
+
+test("resident observation rechecks authority after the verified idle snapshot",async()=>fixture(async f=>{
+ const request={...f.request,mode:"start" as const,oldThreadId:null};
+ await f.authority.start(request,async mark=>{await mark();return identity;});
+ const authority=f.reopen(),path=join(operationPath(f.root,request),"04-completed.json"),original=await readFile(path,"utf8");
+ // Inject external drift at the idle audit's closing scheduler read.
+ const read=f.scheduler.read.bind(f.scheduler);let reads=0;
+ f.scheduler.read=async()=>{const snapshot=await read();if(++reads===2)await writeFile(path,"fixture changed stage\n");return snapshot;};
+ await assert.rejects(authority.resident(f.cwd),MasterConversationHeldError);
+ assert.equal(reads,2);
+ assert.equal(await readFile(path,"utf8"),"fixture changed stage\n");
+ assert.notEqual(await readFile(path,"utf8"),original);
 }));
 
 test("production startup guard rejects unknown claim before any provider process launch",async()=>fixture(async f=>{

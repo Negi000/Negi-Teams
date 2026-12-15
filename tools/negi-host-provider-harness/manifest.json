@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "status": "candidate-not-adopted",
+  "upstreamUrl": "https://github.com/openai/codex.git",
+  "upstreamTag": "rust-v0.162.0-alpha.17.2",
+  "upstreamCommit": "740e5af33c71225640e0c1c1555c514c2c93ab74",
+  "rustToolchain": "1.95.0",
+  "containerImage": "messense/cargo-xwin:0.23.1@sha256:9856b895265d4966f212228ba64802cf89337e2a2a537aa2533c1b8784cbc81b",
+  "target": "x86_64-pc-windows-msvc",
+  "profile": "dev-small",
+  "binaryName": "negi-host-app-server.exe",
+  "patchSha256": "b64472fed2c7213be2fe90a64e7bf8af13b4704d3b7ebb8d4f705718e2379b28",
+  "lockSha256": "49575eeb44a747925fd1acef51bff88316f728b77d7f63d989835c8623c344cb",
+  "isolationDescriptorVersion": 1,
+  "registered": false,
+  "executionEnabled": false,
+  "nativeFixtureCandidateSha256": "742802309a2ba7cd2a9e3a46ad82dee4746158be21c039f018c02846e3422709",
+  "metadataHistorySupport": "metadata-only-thread-read;paginated-and-includeTurns-held"
+}

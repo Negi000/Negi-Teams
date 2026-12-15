@@ -1,0 +1,240 @@
+{
+  "schema": "negi-account-identity-candidate/1",
+  "recordedAt": "2026-10-15T13:20:35.809363+00:00",
+  "status": "built-and-synthetic-validated-source-candidate",
+  "goalStatus": "active",
+  "roadmap": {
+    "planVersion": 70,
+    "executionPlanVersion": 47,
+    "modelDesignVersion": 29,
+    "allR1toR7S01toS12Retained": true
+  },
+  "sourceDelta": {
+    "path": "account-v14/source-delta-manifest.json",
+    "sha256": "1aad9e1f1dd560caaffe74f9c1de44a0b78dbcf56334db237d40fcac2fa0b1a9",
+    "bytes": 5530
+  },
+  "fullSource": {
+    "path": "account-v14/full-source-manifest.json",
+    "sha256": "782a8393d3c8d5ca0ad9a61b423ffbdcc784bd6b2e03da055d316533d9e27e10",
+    "bytes": 1804222
+  },
+  "fullForkVerification": {
+    "path": "account-v14/full-fork-verification.json",
+    "sha256": "aeeb644ebbe7171b7ca180216f143e3c0a759ab965a4b3400d127c04d49e7259",
+    "bytes": 1823
+  },
+  "sourceAudit": {
+    "path": "account-v14/independent-source-audit.md",
+    "sha256": "cc2a6974b7d5b25fcd198d7c1cc27ad82c7711c7d600bb50f0bc238f6ae6329d",
+    "bytes": 2607
+  },
+  "candidateImage": {
+    "path": "account-v14/negi-host-app-server-a1.exe",
+    "sha256": "429b406de351ed4b0fbc0ab681f9ab4b1ece51343f64aadbe899ee6f1fec6b7a",
+    "bytes": 274948608
+  },
+  "buildLog": {
+    "path": "account-v14/host-build-a1.log",
+    "sha256": "435ba8b444f96c9d50ae86540e393b549be9dedd7b0e7934fb0be89044972dbc",
+    "bytes": 35046
+  },
+  "buildEnvironment": {
+    "path": "account-v14/host-build-environment.json",
+    "sha256": "275ecfa4e0aca1ae702713e140b9314c0d82fb92d614f9fb37468970a97213c3",
+    "bytes": 1179
+  },
+  "validation": {
+    "focusedTests": 17,
+    "failed": 0,
+    "ignored": 0,
+    "groups": [
+      {
+        "kind": "http",
+        "tests": 9,
+        "record": {
+          "path": "account-v14/native-http-a4/record.json",
+          "sha256": "0f727648f56c8c16269ab40d437ef43154b2a7c01dcfbfd7865e494ead70f8ee",
+          "bytes": 320
+        },
+        "log": {
+          "path": "account-v14/native-http-a4/stdout.log",
+          "sha256": "8c91c17ef7b727dd600c4682c53fce6aad7ead698748356a096daffac0747a74",
+          "bytes": 876
+        }
+      },
+      {
+        "kind": "protocol",
+        "tests": 2,
+        "record": {
+          "path": "account-v14/native-protocol-a4/record.json",
+          "sha256": "07f04fe5c92dc117207ca0e0e74c31bdc3295cb289288c9b967158ded8aca590",
+          "bytes": 324
+        },
+        "log": {
+          "path": "account-v14/native-protocol-a4/stdout.log",
+          "sha256": "b5141c473d692b993d05c46d2ee5c8e3ca9329ee6861fecfe3641ff6f88de08d",
+          "bytes": 335
+        }
+      },
+      {
+        "kind": "schema-check",
+        "tests": 4,
+        "record": {
+          "path": "account-v14/native-schema-check-a5/record.json",
+          "sha256": "b81f3dca25862ef14fa63d45d308f51b58afb2f5540f2af8e1b5f726e70b41a3",
+          "bytes": 329
+        },
+        "log": {
+          "path": "account-v14/native-schema-check-a5/stdout.log",
+          "sha256": "2b3c56ebcac73d62114cfadbde79b6c03261900851c21da057e984a339fb60ce",
+          "bytes": 434
+        }
+      },
+      {
+        "kind": "exports-check",
+        "tests": 2,
+        "record": {
+          "path": "account-v14/native-exports-check-a5/record.json",
+          "sha256": "3ec50a7fb15cbb4ef2a1dd166f6df71c642127c9a6d637001dbfc048e2a05850",
+          "bytes": 329
+        },
+        "log": {
+          "path": "account-v14/native-exports-check-a5/stdout.log",
+          "sha256": "55c7185d88fa7e3b021c0d92bb85f2f62777b3cac1a1221e2658eb489bc2c5cc",
+          "bytes": 287
+        }
+      }
+    ],
+    "schemaGenerationRuns": 2,
+    "schemaGenerationNotAddedToTestCount": true,
+    "nativePolicyGroups": 4,
+    "nativePolicy": {
+      "path": "account-v14/native-policy-a1/record.json",
+      "sha256": "a2b7fdb60c56087b0b4666ae410cc0a62751da4f2ba222f0f67d39c8624e6050",
+      "bytes": 1498
+    },
+    "compiledSourceWithFinalSchemas": true,
+    "mainTypeScriptTestsRerun": false
+  },
+  "preservation": {
+    "schema": "negi-account-v14-preservation/1",
+    "retainedMainFiles": 18,
+    "frozenV8SourceFiles": 65,
+    "oldProviderPackageFiles": 13,
+    "v8ImagesUnchanged": true,
+    "statusPreimageSha256": "00ff28334872d7f2fc3ec9f306cff79905649c79cab60b3e833f8ef4d08d99db",
+    "previousStatusBytesPreserved": true,
+    "head": "7c31c7dde90a12e6fcc9bffe88cd7c67318fa876",
+    "mainRuntimeModified": false
+  },
+  "priorStatusPreimage": {
+    "path": "account-v14/preimages/negi-teams-implementation-status.md",
+    "sha256": "00ff28334872d7f2fc3ec9f306cff79905649c79cab60b3e833f8ef4d08d99db",
+    "bytes": 874243
+  },
+  "drivers": [
+    {
+      "path": "account-v14/build-a1.sh",
+      "sha256": "2809ab453469f65bbe0a5b1a6b458db880dd82a603fc9941ea9371a8b6c4e24a",
+      "bytes": 1339
+    },
+    {
+      "path": "account-v14/build-host-a1.sh",
+      "sha256": "1ce8c0e4717f8fa31913346612bf08a84062bb26ae7a67a3ff928577480ea647",
+      "bytes": 790
+    },
+    {
+      "path": "account-v14/prepare-build-a1.sh",
+      "sha256": "0e95683328c2c6d8d15d9a7be1025ff3b5431b2d7091cbded6c9f851cd57680c",
+      "bytes": 403
+    },
+    {
+      "path": "account-v14/prepare-build-a2.sh",
+      "sha256": "71e476d4d21b0cd4c0da6b8729e10441821881672b10bff1896ab1220af1248c",
+      "bytes": 415
+    },
+    {
+      "path": "account-v14/prepare-registry-a1.sh",
+      "sha256": "7a1be98432dec0bac411003a9d2b10e18c5c0356605d4b8129618a2b695d175f",
+      "bytes": 608
+    },
+    {
+      "path": "account-v14/run-native-tests.py",
+      "sha256": "fe64dd3e3e11b352ba4d6cdcfcbcd0462f37bd97058166d4518b1e5cb3aaea4b",
+      "bytes": 3830
+    },
+    {
+      "path": "account-v14/native-policy.py",
+      "sha256": "96c6f87faabecfc64bab8d172e1f496d4b66bd271d2a2e288d5d4bb9a80ac687",
+      "bytes": 8277
+    },
+    {
+      "path": "account-v14/source-delta.py",
+      "sha256": "d6b32ca0892394ed3e8cb8a81b562e5dc77468af08f244292636a94c9bea419e",
+      "bytes": 2725
+    },
+    {
+      "path": "account-v14/copy-generated-schema.py",
+      "sha256": "54a1d43a6d6ce86aeb9c9ed39ef83645b328c1c52f6bc9d7f5e2fbfe2bc114bd",
+      "bytes": 2019
+    },
+    {
+      "path": "account-v14/verify-full-fork.py",
+      "sha256": "e39baf1df46cfe09ddd25d3388161ecd18dd780ba74d0251ba7fac9ceef15f68",
+      "bytes": 2943
+    },
+    {
+      "path": "account-v14/preserve-baseline.py",
+      "sha256": "2cb221905d9f416dd564c01011ca4808a75d438cf6ed23a9b7137222e4dffdec",
+      "bytes": 2327
+    }
+  ],
+  "boundaries": {
+    "mainRuntimeIntegrated": false,
+    "registered": false,
+    "executionEnabled": false,
+    "defaultNativeLaunchHold": true,
+    "nativeCredentialPinImplemented": false,
+    "accountProvenanceVerified": false,
+    "configuredAccountMatched": false,
+    "originalDispatchAccountVerified": false,
+    "canClose": false,
+    "schedulerSettled": false,
+    "automaticResend": false,
+    "realHomeUsed": false,
+    "realAccountUsed": false,
+    "realBackendAccountCall": false,
+    "modelTurnsStarted": 0,
+    "humanAcceptance": false,
+    "productionRelease": false,
+    "committed": false,
+    "pushed": false
+  },
+  "limitations": [
+    "HTTP tests use loopback TLS; RPC native tests deny synthetic invalid cached token before any backend request",
+    "candidate Popen root exits are not native signed Job0 receipts or descendant containment evidence",
+    "File store mode alone does not prove credential-file origin, native identity, or handle lifetime",
+    "backend identity observation alone cannot prove original Task dispatch/account provenance or grant settlement",
+    "64KiB bounds decoded body; header totals use reqwest/hyper defaults under fixed public-WebPKI endpoint assumption",
+    "public Rust enum variant can require external exhaustive-match updates"
+  ],
+  "buildHistory": [
+    "full incremental copy stopped after host memory pressure; only this owned preparation container stopped",
+    "a1/a2 SDK setup attempts were blocked by network:none; corrected explicit x86_64 cached SDK selection",
+    "a3 native dependency wanted source-local assembly output; provided owned mutable registry copy, frozen cache stayed read-only",
+    "a4 tests and schema generation passed; a5 embeds regenerated schemas; source-code tests are not double-counted",
+    "clean unmapped cache pages of these owned build files were advised reclaimable; no files deleted or global settings changed"
+  ],
+  "nextBoundary": {
+    "path": "account-v14/credential-pin-next-packet.md",
+    "sha256": "2a5e0b2ac46f1467d27ebb99d2c66537dab4d5d4aa114be83337757e4d4bcc80",
+    "bytes": 3475
+  },
+  "remaining": [
+    "native credential/HOME pin before auth read through signed Job0 and private current-account observation",
+    "new real Task dispatch/account/process provenance; signed idempotent settlement and interrupted-save recovery",
+    "R1 speed/scale; five independent settings real dispatch; daily inputs/context/tools/parallel work",
+    "Windows operations/Material3/device acceptance; two repositories/five workdays/ten completed real Tasks/user acceptance"
+  ]
+}

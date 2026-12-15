@@ -141,9 +141,19 @@ test("login return path is limited to local task and review pages", () => {
   assert.match(loginPageHtml("/reviews"), /location.href = "\/reviews"/);
   assert.match(loginPageHtml("/tasks"), /location.href = "\/tasks"/);
   assert.ok(loginPageHtml("/tasks?run=saved-task.1").includes('location.href = "/tasks?run=saved-task.1"'));
+  assert.ok(loginPageHtml("/task-application?run=saved-task.1").includes('location.href = "/task-application?run=saved-task.1"'));
+  assert.ok(loginPageHtml("/task-application-recovery?run=saved-task.1").includes('location.href = "/task-application-recovery?run=saved-task.1"'));
+  for (const path of ["/task-application-recovery?run=x&run=y", "/task-application-recovery?run=x&next=https://outside.example", "/task-application-recovery?run=x#outside"])
+    assert.match(loginPageHtml(path), /location.href = "\/"/);
+  for (const path of ["/task-application?run=x&run=y", "/task-application?run=x&next=https://outside.example", "/task-application?run=x#outside"])
+    assert.match(loginPageHtml(path), /location.href = "\/"/);
   for(const path of ['/tasks?run=x&next=https://outside.example','/tasks?run=";alert(1)//','/tasks?run=x#fragment'])
     assert.match(loginPageHtml(path),/location.href = "\/"/);
   for(const path of ["/setup","/storage","/task-plans","/integrations"])assert.ok(loginPageHtml(path).includes(`location.href = "${path}"`));
+  const v2 = "/task-plans/v2?id=00000000-0000-4000-8000-000000000001";
+  assert.ok(loginPageHtml(v2).includes(`location.href = "${v2}"`));
+  for (const path of [v2 + "&id=00000000-0000-4000-8000-000000000002", v2 + "&next=https://outside.example", v2 + "#outside", "/task-plans/v2?id=../outside"])
+    assert.match(loginPageHtml(path), /location.href = "\/"/);
   for(const path of ["//outside.example/setup","/setup?next=https://outside.example","/setup\";alert(1)//"])assert.match(loginPageHtml(path),/location.href = "\/"/);
   assert.match(loginPageHtml("https://outside.example/"), /location.href = "\/"/);
 });

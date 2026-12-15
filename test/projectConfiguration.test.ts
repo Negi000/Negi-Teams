@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { copyFile, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { copyFile, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LocalProjectSetup } from "../src/server/orchestration/projectSetup.ts";
 import { LocalProjectConfiguration } from "../src/server/orchestration/projectConfiguration.ts";
+import { createProjectSetupHttp } from "../src/server/orchestration/projectSetupHttp.ts";
+import { savedSetupCodexCatalog } from "../src/server/orchestration/modelRegistry.ts";
 import { LocalTaskService } from "../src/server/orchestration/taskService.ts";
 import { LocalTaskAuthoringService } from "../src/server/orchestration/taskAuthoring.ts";
 import { startConfirmedSetupMaster } from "../src/server/orchestration/projectSetupStartup.ts";
@@ -21,6 +24,260 @@ async function fixture(verification?:Parameters<typeof setup>[0]){const f=await 
 }
 async function publish(f:Awaited<ReturnType<typeof fixture>>,change:unknown){const current=(await f.manager.current())!;
   const p=await f.manager.preview(change,current.hash);return f.manager.save(p.change,current.hash,p.configuration.hash,randomUUID());}
+
+const modelCatalog=()=>savedSetupCodexCatalog([{model:"synthetic-next-model",efforts:["medium","future-effort"],inputModalities:["text","image"]}],"2026-10-09T00:00:00.000Z");
+const modelProfile=(version=1,effort="future-effort")=>({id:"configurable-worker",version,adapterId:"codex-app-server",adapterVersion:"negi-codex-adapter.1",
+  providerId:"openai",accountRef:"saved-setup-chatgpt",model:"synthetic-next-model",effort,requiredInputModalities:["text"]});
+async function publishModels(f:Awaited<ReturnType<typeof fixture>>,change:unknown){const current=(await f.manager.current())!;
+  const p=await f.manager.preview(change,current.hash,[modelCatalog()]);return f.manager.save(p.change,current.hash,p.configuration.hash,randomUUID(),[modelCatalog()]);}
+
+test("signed setup derives a stable account reference without changing settings, Vault or model state",async()=>{
+  const f=await fixture();try{
+    const before=(await f.manager.current())!,setupBytes=await readFile(join(f.manager.setup.root,"setup.json")),specBytes=await readFile(f.spec);
+    const accountRef=await f.manager.setup.accountReference("openai","private-backend-id");
+    assert.match(accountRef,/^account-[0-9a-f]{64}$/);
+    const reopened=await LocalProjectSetup.open(f.manager.setup.root,[f.repo]);
+    assert.equal(await reopened.accountReference("openai","private-backend-id"),accountRef);
+    const native=savedSetupCodexCatalog(modelCatalog().models,modelCatalog().observedAt,accountRef);
+    const current=(await f.manager.current())!,p=await f.manager.preview({kind:"register_profile",profile:{...modelProfile(),accountRef}},current.hash,[native]);
+    assert.equal(p.modelChanges!.appliedToExecution,false);assert.equal((await f.manager.current())!.hash,before.hash);
+    assert.deepEqual(await readFile(join(f.manager.setup.root,"setup.json")),setupBytes);
+    assert.deepEqual(await readFile(f.spec),specBytes);assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await f.close()}
+});
+
+test("a signed initial approval without its publication still holds new admission", async () => {
+  const f = await fixture();
+  try {
+    const current = (await f.manager.current())!;
+    const publication = join(f.manager.setup.root, "setup.json"), retained = publication + ".fixture-retained";
+    const original = await readFile(publication);
+    let admitted = false;
+    const operation = async () => { admitted = true; };
+    await rename(publication, retained);
+    try {
+      await assert.rejects(f.manager.admit(current.hash, operation), /Initial setup approval requires completion/);
+      assert.equal(admitted, false);
+      assert.deepEqual(await readFile(retained), original);
+    } finally { await rename(retained, publication); }
+    await f.manager.admit(current.hash, operation);
+    assert.equal(admitted, true);
+  } finally { await f.close(); }
+});
+
+test("new Task role pins resolve from the exact signed settings revision without changing prior pins",async()=>{
+  const f=await fixture();try{
+    const accountRef=await f.manager.setup.accountReference("openai","private-task-account");
+    const catalog=savedSetupCodexCatalog(modelCatalog().models,modelCatalog().observedAt,accountRef);
+    const apply=async(change:unknown)=>{const current=(await f.manager.current())!;
+      const p=await f.manager.preview(change,current.hash,[catalog]);
+      return f.manager.save(p.change,current.hash,p.configuration.hash,randomUUID(),[catalog]);};
+    await apply({kind:"register_profile",profile:{...modelProfile(),accountRef}});
+    await apply({kind:"register_profile",profile:{...modelProfile(2,"medium"),accountRef}});
+    let current=(await f.manager.current())!;
+    if(current.schema!=="negi-project-configuration/2")throw Error("fixture registry missing");
+    const [first,second]=current.modelRegistry.profiles;
+    const binding=(role:"coordinator"|"implementer",profile=first)=>({scope:{kind:"global"},role,
+      profileId:profile.id,profileVersion:profile.version,profileHash:profile.hash});
+    await apply({kind:"set_role_binding",binding:binding("coordinator")});
+    await apply({kind:"set_role_binding",binding:binding("implementer")});
+    current=(await f.manager.current())!;
+    const request={configurationHash:current.hash,projectId:"docs-project"};
+    const setupBytes=await readFile(join(f.manager.setup.root,"setup.json")),specBytes=await readFile(f.spec);
+    const pinned=await f.manager.resolveTaskModelSettings(request,[catalog]),bytes=JSON.stringify(pinned);
+    assert.deepEqual(pinned.configuration,{version:current.version,hash:current.hash});
+    assert.equal(pinned.roles.coordinator.profile.hash,first.hash);assert.equal(pinned.roles.implementer.profile.hash,first.hash);
+    assert.equal(pinned.roles.implementer.selectionSource,"global");assert.equal((await f.manager.current())!.hash,current.hash);
+    await apply({kind:"set_role_binding",binding:binding("implementer",second)});
+    await assert.rejects(f.manager.resolveTaskModelSettings(request,[catalog]),/設定を保存済み/);
+    const nextRequest={...request,configurationHash:(await f.manager.current())!.hash};
+    const next=await f.manager.resolveTaskModelSettings(nextRequest,[catalog]);
+    assert.equal(next.roles.implementer.profile.hash,second.hash);assert.equal(next.roles.coordinator.profile.hash,first.hash);
+    assert.equal(JSON.stringify(pinned),bytes);
+    const override={profileId:first.id,profileVersion:first.version,profileHash:first.hash};
+    const selected=await f.manager.resolveTaskModelSettings({...nextRequest,overrides:{implementer:override}},[catalog]);
+    assert.equal(selected.roles.implementer.profile.hash,first.hash);assert.equal(selected.roles.implementer.selectionSource,"task");
+    await assert.rejects(f.manager.resolveTaskModelSettings({...nextRequest,projectId:"missing"},[catalog]),/not active/);
+    await assert.rejects(f.manager.resolveTaskModelSettings(nextRequest,[modelCatalog()]),/catalog/);
+    await assert.rejects(f.manager.resolveTaskModelSettings({...nextRequest,overrides:{implementer:{...override,profileHash:"0".repeat(64)}}},[catalog]),/exact profile/);
+    await assert.rejects(f.manager.resolveTaskModelSettings({...nextRequest,overrides:{reviewer:override}} as never,[catalog]),/selection invalid/);
+    assert.deepEqual(await readFile(join(f.manager.setup.root,"setup.json")),setupBytes);assert.deepEqual(await readFile(f.spec),specBytes);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await f.close()}
+});
+
+test("signed model registry revisions keep initial V1 setup, execution IDs and Task configuration unchanged",async()=>{
+  const f=await fixture();try{
+    const before=(await f.manager.current())!,runtime=await f.manager.startup(before),path=join(f.manager.setup.root,"setup.json"),original=await readFile(path);
+    const p=await publishModels(f,{kind:"register_profile",profile:modelProfile()});
+    assert.equal(p.configuration.schema,"negi-project-configuration/2");assert.deepEqual(p.affected,[]);
+    assert.equal(p.modelChanges!.appliedToExecution,false);
+    assert.equal(p.configuration.projects[0].executionId,before.projects[0].executionId);
+    const profile=p.configuration.schema==="negi-project-configuration/2"?p.configuration.modelRegistry.profiles[0]:null;
+    const next=await publishModels(f,{kind:"set_role_binding",binding:{scope:{kind:"project",projectId:f.settings.id},role:"implementer",
+      profileId:profile!.id,profileVersion:profile!.version,profileHash:profile!.hash}});
+    const restarted=await f.manager.startup(next.configuration);
+    assert.deepEqual(restarted.config,runtime.config);assert.deepEqual(restarted.requiredModels,runtime.requiredModels);
+    assert.equal(restarted.registeredModelSettings.appliedToExecution,false);
+    assert.equal(restarted.registeredModelSettings.registry.bindings[0].profileHash,profile!.hash);
+    assert.deepEqual(await readFile(path),original);assert.equal((await f.manager.history())[0].hash,before.hash);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await f.close()}
+});
+
+test("profile addition and binding rollback retain immutable versions; restoring project settings retains the registry",async()=>{
+  const f=await fixture();try{
+    const first=await publishModels(f,{kind:"register_profile",profile:modelProfile()});
+    const second=await publishModels(f,{kind:"register_profile",profile:modelProfile(2,"medium")});
+    assert.equal(second.configuration.schema,"negi-project-configuration/2");
+    if(second.configuration.schema!=="negi-project-configuration/2")throw Error("expected registry");
+    const bind=(index:number)=>({kind:"set_role_binding",binding:{scope:{kind:"global"},role:"implementer",
+      profileId:second.configuration.modelRegistry.profiles[index].id,profileVersion:second.configuration.modelRegistry.profiles[index].version,
+      profileHash:second.configuration.modelRegistry.profiles[index].hash}});
+    await publishModels(f,bind(1));await publishModels(f,bind(0));
+    await assert.rejects(publishModels(f,{kind:"register_profile",profile:modelProfile(1,"medium")}));
+    const restored=await publish(f,{kind:"upsert",settings:{...f.settings,title:"Changed title"}});
+    const old=await publish(f,{kind:"restore",version:1});
+    assert.equal(old.configuration.schema,"negi-project-configuration/2");
+    if(old.configuration.schema!=="negi-project-configuration/2"||restored.configuration.schema!=="negi-project-configuration/2")throw Error("expected registry");
+    assert.deepEqual(old.configuration.modelRegistry,restored.configuration.modelRegistry);
+    assert.equal(old.configuration.modelRegistry.profiles.length,2);assert.equal(old.configuration.modelRegistry.bindings[0].profileVersion,1);
+    assert.equal(first.configuration.projects[0].id,old.configuration.projects[0].id);
+    // A restored project setting receives a new immutable execution version;
+    // registered model versions themselves remain unchanged.
+    assert.notEqual(restored.configuration.projects[0].executionId,old.configuration.projects[0].executionId);
+  }finally{await f.close()}
+});
+
+test("model registry preview uses canonical fields, rejects stale CAS and does not accept a browser catalog",async()=>{
+  const f=await fixture();try{
+    const current=(await f.manager.current())!,profile=modelProfile(),reordered=Object.fromEntries(Object.entries(profile).reverse());
+    const one=await f.manager.preview({kind:"register_profile",profile},current.hash,[modelCatalog()]);
+    const two=await f.manager.preview({kind:"register_profile",profile:reordered},current.hash,[modelCatalog()]);
+    assert.equal(one.configuration.hash,two.configuration.hash);
+    await assert.rejects(f.manager.preview({kind:"register_profile",profile},current.hash));
+    await assert.rejects(f.manager.preview({kind:"register_profile",profile,catalog:[modelCatalog()]},current.hash,[modelCatalog()]));
+    await f.manager.save(one.change,current.hash,one.configuration.hash,randomUUID(),[modelCatalog()]);
+    await assert.rejects(f.manager.preview({kind:"register_profile",profile:modelProfile(2)},current.hash,[modelCatalog()]));
+    assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await f.close()}
+});
+
+test("V2 pending publication can be completed exactly; tampered profile or binding cannot be read or recovered",async()=>{
+  const f=await fixture();try{
+    const saved=await publishModels(f,{kind:"register_profile",profile:modelProfile()}),root=join(f.manager.setup.root,"configuration-revisions");
+    const final=join(root,"00002.json"),pending=join(root,"00002.pending.json"),original=await readFile(final,"utf8"),publication=JSON.parse(original);
+    await rename(final,pending);await assert.rejects(f.manager.current());
+    const partial=await f.manager.recovery();assert.equal(partial!.preview.configuration.hash,saved.configuration.hash);
+    assert.deepEqual(await f.manager.recover(publication.requestId,saved.configuration.hash),saved.configuration);
+    const tampered=JSON.parse(original);tampered.preview.configuration.modelRegistry.profiles[0].effort="medium";
+    await writeFile(final,JSON.stringify(tampered));await assert.rejects(f.manager.current());await assert.rejects(f.manager.startup(saved.configuration));
+    await writeFile(final,original);await rename(final,pending);await writeFile(pending,JSON.stringify(tampered));
+    await assert.rejects(f.manager.recovery());await assert.rejects(f.manager.recover(publication.requestId,saved.configuration.hash));
+    await writeFile(pending,original);await f.manager.recover(publication.requestId,saved.configuration.hash);
+    assert.equal((await f.manager.current())!.hash,saved.configuration.hash);
+  }finally{await f.close()}
+});
+
+test("model settings HTTP is authenticated and metadata-only; registration cannot spoof catalog or start a model",async()=>{
+  const f=await fixture();const current=(await f.manager.current())!,auth={token:"model-registry-http"};let legacy=false,catalogReads=0;
+  const taskDirectory=join(f.vault,"80_Tasks"),beforeTasks=await readdir(taskDirectory);
+  const beforeTemplate=await readFile(join(taskDirectory,"template.md"));
+  const handler=createProjectSetupHttp(f.manager.setup,auth,()=>({legacyConfigured:legacy,active:false,bootHash:current.hash}),f.manager,
+    ()=>{catalogReads++;return [modelCatalog()]});
+  const server=createServer((req,res)=>{void handler(req,res,new URL(req.url!,"http://127.0.0.1")).then(done=>{if(!done){res.statusCode=404;res.end()}})});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));const base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const headers={cookie:"ebi_auth="+auth.token,Origin:base,"Content-Type":"application/json"};
+  const post=(path:string,value:unknown,h=headers)=>fetch(base+path,{method:"POST",headers:h,body:JSON.stringify(value)});
+  try{
+    assert.equal((await fetch(base+"/api/setup/models")).status,401);assert.equal(catalogReads,0);
+    const result=await(await fetch(base+"/api/setup/models",{headers})).json();assert.equal(result.appliedToExecution,false);
+    assert.equal(result.catalogs[0].models[0].model,"synthetic-next-model");
+    const change={kind:"register_profile",profile:modelProfile()},body={change,expectedCurrentHash:current.hash};
+    assert.equal((await post("/api/setup/configuration-preview",body,{...headers,Origin:"https://untrusted.invalid"})).status,403);
+    assert.equal((await post("/api/setup/configuration-preview",{...body,catalogs:[modelCatalog()]})).status,409);
+    const preview=await(await post("/api/setup/configuration-preview",body)).json();assert.equal(preview.modelChanges.appliedToExecution,false);
+    const saved=await(await post("/api/setup/configuration-save",{...body,expectedHash:preview.configuration.hash,requestId:randomUUID()})).json();
+    assert.equal(saved.executionStarted,false);assert.equal(saved.preview.configuration.schema,"negi-project-configuration/2");
+    legacy=true;assert.equal((await fetch(base+"/api/setup/models",{headers})).status,409);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});assert.deepEqual(await readdir(taskDirectory),beforeTasks);
+    assert.deepEqual(await readFile(join(taskDirectory,"template.md")),beforeTemplate);
+  }finally{await new Promise<void>(r=>server.close(()=>r()));await f.close()}
+});
+
+test("atomic human model choices publish one signed revision, preserve old pins and expose restart admission",async()=>{
+  const f=await fixture();const auth={token:"atomic-model-http"};let bootHash=(await f.manager.current())!.hash,versionedModels=false;
+  const accountRef=await f.manager.setup.accountReference("openai","private-model-choice-fixture");
+  const catalog=savedSetupCodexCatalog(modelCatalog().models,modelCatalog().observedAt,accountRef);
+  const originalSetup=await readFile(join(f.manager.setup.root,"setup.json")),originalSpec=await readFile(f.spec),originalTasks=await readdir(join(f.vault,"80_Tasks"));
+  const handler=createProjectSetupHttp(f.manager.setup,auth,()=>({legacyConfigured:false,active:true,bootHash,versionedModels}),f.manager,()=>[catalog]);
+  const server=createServer((req,res)=>{void handler(req,res,new URL(req.url!,"http://127.0.0.1")).then(done=>{if(!done){res.statusCode=404;res.end()}})});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));const base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const headers={cookie:"ebi_auth="+auth.token,Origin:base,"Content-Type":"application/json"};
+  const post=(path:string,body:unknown,h=headers)=>fetch(base+path,{method:"POST",headers:h,body:JSON.stringify(body)});
+  const models=async()=>{const r=await fetch(base+"/api/setup/models",{headers});assert.equal(r.status,200);return r.json()};
+  const choose=async(role:string,effort:string,scope={kind:"global"})=>{
+    const before=(await f.manager.current())!,change={kind:"select_model",selection:{scope,role,choice:{kind:"catalog",catalogHash:catalog.hash,model:catalog.models[0].model,effort}}};
+    const body={change,expectedCurrentHash:before.hash},response=await post("/api/setup/configuration-preview",body);assert.equal(response.status,200);
+    const p=await response.json();assert.equal(p.configuration.version,before.version+1);assert.equal(p.modelChanges.registered.length,1);assert.equal(p.modelChanges.bindings,true);assert.equal(p.modelChanges.appliedToExecution,false);
+    assert.equal((await post("/api/setup/configuration-save",{...body,expectedHash:p.configuration.hash,requestId:randomUUID()},{...headers,Origin:"https://untrusted.invalid"})).status,403);
+    const saved=await post("/api/setup/configuration-save",{...body,expectedHash:p.configuration.hash,requestId:randomUUID()});assert.equal(saved.status,200);assert.equal((await saved.json()).executionStarted,false);
+    assert.equal((await post("/api/setup/configuration-preview",body)).status,409);return p;
+  };
+  try{
+    assert.equal((await fetch(base+"/api/setup/models")).status,401);
+    assert.equal((await models()).runtime.status,"unavailable");
+    await choose("coordinator","future-effort");await choose("implementer","future-effort");
+    assert.equal((await models()).runtime.status,"restart-required");
+    bootHash=(await f.manager.current())!.hash;versionedModels=true;
+    const ready=await models();assert.equal(ready.runtime.status,"ready");assert.equal(ready.appliedToExecution,true);
+    const old=await f.manager.resolveTaskModelSettings({configurationHash:bootHash,projectId:f.settings.id},[catalog]),bytes=JSON.stringify(old);
+    await choose("implementer","medium");const pending=await models();assert.equal(pending.appliedToExecution,false);assert.equal(pending.runtime.status,"restart-required");
+    assert.equal(pending.runtime.loaded[0].roles.implementer.profile.effort,"future-effort");assert.equal(pending.runtime.selected[0].roles.implementer.profile.effort,"medium");
+    assert.equal(JSON.stringify(old),bytes);await assert.rejects(f.manager.resolveTaskModelSettings({configurationHash:bootHash,projectId:f.settings.id},[catalog]),/設定を保存済み/);
+    const reopened=await LocalProjectConfiguration.open(f.manager.setup);bootHash=(await reopened.current())!.hash;
+    const pin=old.roles.implementer.profile,change={kind:"select_model",selection:{scope:{kind:"global"},role:"implementer",choice:{kind:"profile",profileId:pin.id,profileVersion:pin.version,profileHash:pin.hash}}};
+    const p=await reopened.preview(change,bootHash,[catalog]);assert.deepEqual(p.modelChanges!.registered,[]);
+    await reopened.save(p.change,bootHash,p.configuration.hash,randomUUID(),[catalog]);
+    bootHash=(await reopened.current())!.hash;assert.equal((await models()).runtime.selected[0].roles.implementer.profile.hash,pin.hash);
+    assert.deepEqual(await readFile(join(f.manager.setup.root,"setup.json")),originalSetup);assert.deepEqual(await readFile(f.spec),originalSpec);
+    assert.deepEqual(await readdir(join(f.vault,"80_Tasks")),originalTasks);assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await new Promise<void>(r=>server.close(()=>r()));await f.close()}
+});
+
+test("resident coordinator constraints reject initial migration, alternate saved roles and a changed publication preview",async()=>{
+  const f=await fixture(),auth={token:"resident-model-http"},initial=(await f.manager.current())!;
+  const accountRef=await f.manager.setup.accountReference("openai","private-resident-guard-fixture"),catalog=savedSetupCodexCatalog([
+    {model:f.settings.astra.model,efforts:[f.settings.astra.effort,"future-effort"],inputModalities:["text"]},
+    {model:"alternate-worker",efforts:["medium"],inputModalities:["text"]}
+  ],modelCatalog().observedAt,accountRef);
+  let constraint:{state:"none"}|{state:"held"}|{state:"registered";model:string;effort:string;providerId:string}={state:"registered",model:f.settings.astra.model,effort:f.settings.astra.effort,providerId:"openai"};
+  const handler=createProjectSetupHttp(f.manager.setup,auth,()=>({legacyConfigured:false,active:true,bootHash:initial.hash}),f.manager,()=>[catalog],async()=>constraint);
+  const server=createServer((req,res)=>{void handler(req,res,new URL(req.url!,"http://127.0.0.1")).then(done=>{if(!done){res.statusCode=404;res.end()}})});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));const base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const headers={cookie:"ebi_auth="+auth.token,Origin:base,"Content-Type":"application/json"},post=(path:string,body:unknown)=>fetch(base+path,{method:"POST",headers,body:JSON.stringify(body)});
+  const selection=(role:string,model:string,effort:string)=>({kind:"select_model",selection:{scope:{kind:"global"},role,choice:{kind:"catalog",catalogHash:catalog.hash,model,effort}}});
+  try{
+    assert.equal((await post("/api/setup/configuration-preview",{change:selection("coordinator","alternate-worker","medium"),expectedCurrentHash:initial.hash})).status,409);
+    assert.equal((await f.manager.current())!.hash,initial.hash,"V1 resident exists before any registry binding");
+    for(const [role,model,effort] of [["coordinator",f.settings.astra.model,f.settings.astra.effort],["implementer","alternate-worker","medium"]]){
+      const before=(await f.manager.current())!,body={change:selection(role,model,effort),expectedCurrentHash:before.hash},r=await post("/api/setup/configuration-preview",body);assert.equal(r.status,200);const p=await r.json();
+      assert.equal((await post("/api/setup/configuration-save",{...body,expectedHash:p.configuration.hash,requestId:randomUUID()})).status,200);
+    }
+    const current=(await f.manager.current())!;if(current.schema!=="negi-project-configuration/2")throw Error("registry missing");
+    const worker=current.modelRegistry.profiles.find(p=>p.model==="alternate-worker")!,pin={profileId:worker.id,profileVersion:worker.version,profileHash:worker.hash};
+    for(const change of [{kind:"select_model",selection:{scope:{kind:"global"},role:"coordinator",choice:{kind:"profile",...pin}}},{kind:"set_role_binding",binding:{scope:{kind:"project",projectId:f.settings.id},role:"coordinator",...pin}}])
+      assert.equal((await post("/api/setup/configuration-preview",{change,expectedCurrentHash:current.hash})).status,409);
+    constraint={state:"none"};const change=selection("coordinator","alternate-worker","medium"),body={change,expectedCurrentHash:current.hash};
+    const p=await(await post("/api/setup/configuration-preview",body)).json();constraint={state:"registered",model:f.settings.astra.model,effort:f.settings.astra.effort,providerId:"openai"};
+    const requestId=randomUUID(),before=await readdir(join(f.manager.setup.root,"configuration-revisions"));
+    assert.equal((await post("/api/setup/configuration-save",{...body,expectedHash:p.configuration.hash,requestId})).status,409);
+    assert.deepEqual(await readdir(join(f.manager.setup.root,"configuration-revisions")),before);
+    await assert.rejects(readFile(join(f.manager.setup.root,"configuration-approvals",requestId+".json")),{code:"ENOENT"});
+    assert.equal((await f.manager.current())!.hash,current.hash);assert.deepEqual(f.calls(),{astra:0,sol:0});
+    const visible=await(await fetch(base+"/api/setup/models",{headers})).json();assert.deepEqual(visible.coordinatorConstraint,constraint);
+  }finally{await new Promise<void>(r=>server.close(()=>r()));await f.close()}
+});
 
 test("settings revisions preserve approved Task configuration; retire old drafts and never replay on restart",async()=>{
   const f=await fixture();let tasks:LocalTaskService|undefined;try{

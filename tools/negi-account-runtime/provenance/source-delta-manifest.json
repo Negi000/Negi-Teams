@@ -1,0 +1,135 @@
+{
+  "schema": "negi-account-identity-source-delta/1",
+  "upstream": "740e5af33c71225640e0c1c1555c514c2c93ab74",
+  "baseSource": "upstream-history-v8",
+  "candidateSource": "upstream-account-v14",
+  "files": [
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "baseSha256": "44005fa48c992ac98bdb8e1a70835411367629c0927fe2f17d7dac387091a179",
+      "sha256": "840d357361c6ceb60e00c5f2ff8c5488ed70c7694a36ead7a368a260a1bf6cf4",
+      "size": 16535
+    },
+    {
+      "path": "codex-rs/app-server/src/bin/negi_host.rs",
+      "baseSha256": "1c346c149191f1d1bd1271f80c5f1762f1d5c41e1765149cba7162243a42abb9",
+      "sha256": "ab4b269d49fda703a7b9acca09f3c8f9206fbfc2faf4665d7415201ace214eaf",
+      "size": 3002
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/protocol/common.rs",
+      "baseSha256": "e25ebb90bf79be79def79ebf2dd704057577fa9806710fbea0ee240a909d0dc1",
+      "sha256": "e799245057eba35c41f3edf363f5252ab92018f9f38244c1b65ae5270e233585",
+      "size": 174968
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/protocol/v2/account.rs",
+      "baseSha256": "f52c03c9f98f8fd496824616ec1669954f35470cbd2ff15101ce4b7e6a57b2ad",
+      "sha256": "177e9e3b45d7e2e716d6488a4dbad6c5b35ed581a2fab27d65fd5d45b7d0887e",
+      "size": 33604
+    },
+    {
+      "path": "codex-rs/app-server/src/message_processor.rs",
+      "baseSha256": "b805d902d9a561f1dbe1b7c2ea109d8b86ccefdcc8de28f718dc8f4db570f970",
+      "sha256": "23b794b9d26dcc8b7c6412b2f6b088a88b71a59cf3d07b1e23803677c409f64e",
+      "size": 82503
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor.rs",
+      "baseSha256": "f17f7959f2052c0a17b83b186aa1c6a54f6d9be5b99e5b2231dc1fbbec621abe",
+      "sha256": "6b09703c40a488655129ecb75a5519fbc46015de3dea67b536c0dc54c4d6b039",
+      "size": 63654
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor/negi_identity.rs",
+      "baseSha256": null,
+      "sha256": "6db72cc7b0350531ce5a3df4f2227cca03867f259550c28e2b17f866c45c2469",
+      "size": 3414
+    },
+    {
+      "path": "codex-rs/http-client/src/lib.rs",
+      "baseSha256": "7f4187bf5774ecc4dbe96c43b4a71730aa696ca2d0912789ffc16e180741294f",
+      "sha256": "554ddd62fb5f68af3f84ddc6d073c9cefacb9f3601f78615a1fca95be74de729",
+      "size": 3276
+    },
+    {
+      "path": "codex-rs/http-client/src/negi_account_identity.rs",
+      "baseSha256": null,
+      "sha256": "06b9788b2adb99d42b2fbdadd71a0f3c9ce5f1f69dfa08d82c9685d03b6782c3",
+      "size": 22309
+    }
+  ],
+  "buildLockSha256": "5b11bc0ebc63fbb19d3337c6df4958d9efa5484fbce037aaafea29056a7f5e9f",
+  "mainIntegrated": false,
+  "realAccountVerified": false,
+  "executionEnabled": false,
+  "canClose": false,
+  "generatedSchemaFiles": [
+    {
+      "path": "json/ClientRequest.json",
+      "sha256": "77842a17d0e5f0f6e2ba207136992c5f5b24c125cc4d7e60293a755f48683f1d",
+      "size": 212735,
+      "baseSha256": "f75203a3d8fbe013035377ccb976103721abf46d4b267fb7b5b35f351ab4f399"
+    },
+    {
+      "path": "json/codex_app_server_protocol.schemas.json",
+      "sha256": "25f215b7e18e180ff3ed0f6ba13af3b557c545bb55a85207eb5f4a9f7b657d82",
+      "size": 728142,
+      "baseSha256": "64959e7ed7656ac0af68e81e57c5596da6161c00452a747747c22be5f730b991"
+    },
+    {
+      "path": "json/codex_app_server_protocol.v2.schemas.json",
+      "sha256": "31cae3dd506be69972a271829c1442319724993f02c4456fa3b2e4491e72e75d",
+      "size": 625998,
+      "baseSha256": "8d1766ab3d11a3daf1fd446e241d8ea3d3c70b7eae0903a6cb6323e36da6a540"
+    },
+    {
+      "path": "json/v2/NegiAccountIdentityParams.json",
+      "sha256": "c7563fad187819aa5a04c6a837f4798d43d818f6ad18bd8e9b6fc44275d0c971",
+      "size": 349,
+      "baseSha256": null
+    },
+    {
+      "path": "json/v2/NegiAccountIdentityResponse.json",
+      "sha256": "3514e5b53ec92aa6454f16ce95f7c9bc244c07c6f1fbbb320e61e526b1b797b1",
+      "size": 610,
+      "baseSha256": null
+    },
+    {
+      "path": "precomputed/app-server-exports-experimental.json.zst",
+      "sha256": "af56718d34fff9e2d0c56494cce72ef10912602448df9b8745111320f163f8d8",
+      "size": 163906,
+      "baseSha256": "509fbb59d275405047637fe3d1746609d7d8a55881378f58a899e67a7a843f3b"
+    },
+    {
+      "path": "precomputed/app-server-exports-stable.json.zst",
+      "sha256": "ab4670ec3b2482d9b656c1b413fdc1a4a8002682e461903c38b5fb14a2c73279",
+      "size": 159069,
+      "baseSha256": "bbb2589b02956cd5128c9b0cddf9a7db293c4dcdf1e4ecc7e8bc8b83054d7e87"
+    },
+    {
+      "path": "typescript/ClientRequest.ts",
+      "sha256": "c56f780338688e241c9b17eef772f99bc4089cf07432a3adf55482442150d26c",
+      "size": 16979,
+      "baseSha256": "7a2f5a78ca401473fab1cdeb7fd43fe9e3e2c6ad49a52a1a70ea7e4983b69e22"
+    },
+    {
+      "path": "typescript/v2/index.ts",
+      "sha256": "63a22b228bdf273ef9a4612474e45f331534c34ae99a05a1fb2c43fdb4145f77",
+      "size": 48089,
+      "baseSha256": "b8c1c21d15a3153e6d57f896e09c9732a597de14e811a2cf42bcbdcc0004dc7a"
+    },
+    {
+      "path": "typescript/v2/NegiAccountIdentityParams.ts",
+      "sha256": "1bea2f2eb9b32171754acba275e0a9ec2f3f2857466c51410d41ae9a32097312",
+      "size": 302,
+      "baseSha256": null
+    },
+    {
+      "path": "typescript/v2/NegiAccountIdentityResponse.ts",
+      "sha256": "645e59d3a5984373ec0171c997df8387accb64e94e6d71506536168c80a33c20",
+      "size": 314,
+      "baseSha256": null
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": "negi-task-runtime-package/1",
+  "packageId": "negi-task-v24-win-x64",
+  "platform": "win32",
+  "architecture": "x64",
+  "executable": "bin/negi-task-host.exe",
+  "imageSha256": "0e628c380447466bca633f57ef322594fc213cdc5c972b637f79ad8d42d38008",
+  "imageSizeBytes": 278096384,
+  "sourceBase": "upstream-task-v23",
+  "sourceCandidate": "upstream-task-v24",
+  "candidateRecordSha256": "299eef901620999a8a4bf01cf4106304cb26321d6f397a113cc064fda7d802ff",
+  "fullSourceManifestSha256": "09adc4bfaeb8683501f616833451175fdb674855c7d7de0ffb443d9a227310fa",
+  "sourceDeltaManifestSha256": "80e28d1b288c88d5c48d44e02f74978fef9da165e782c7b138d7ae68f4af9939",
+  "cargoLockSha256": "5b11bc0ebc63fbb19d3337c6df4958d9efa5484fbce037aaafea29056a7f5e9f",
+  "protocolAbi": "negi-task-app-server/1",
+  "descriptor": "negi-task-app-server/1;tools=apply_patch,exec_command,view_image,write_stdin;account=backend-single-get-v1;state=split-home-v1;read=checkout-mxc-deny-v1;image=checkout-noalias-v1;execution=held-admission-v1",
+  "args": [
+    "--runtime-home",
+    "--checkout"
+  ],
+  "argCodec": {
+    "schema": "negi-task-runtime-argv/1",
+    "fixedFlags": [
+      "--runtime-home",
+      "--checkout"
+    ],
+    "dynamicValues": [
+      "runtimeHome",
+      "checkout"
+    ],
+    "sourceEnv": "CODEX_HOME"
+  },
+  "modelTurnsEnabled": false,
+  "provenance": [
+    {
+      "path": "provenance/candidate-record.json",
+      "sha256": "299eef901620999a8a4bf01cf4106304cb26321d6f397a113cc064fda7d802ff",
+      "sizeBytes": 121809
+    },
+    {
+      "path": "provenance/full-source-manifest-a3.json",
+      "sha256": "09adc4bfaeb8683501f616833451175fdb674855c7d7de0ffb443d9a227310fa",
+      "sizeBytes": 1805043
+    },
+    {
+      "path": "provenance/source-delta-manifest-final.json",
+      "sha256": "80e28d1b288c88d5c48d44e02f74978fef9da165e782c7b138d7ae68f4af9939",
+      "sizeBytes": 7096
+    },
+    {
+      "path": "provenance/UPSTREAM-LICENSE",
+      "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+      "sizeBytes": 10926
+    }
+  ]
+}

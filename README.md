@@ -1,5 +1,7 @@
 # Negi-Teams
 
+[開発進捗（2026年12月15日）](docs/negi-teams-progress-20261215.md)に、Task3の実行とレビュー、PC・スマホ間の作業再開、File Bridge、通常Core更新前後の表示時間をまとめました。
+
 Negi-Teamsの[Phase 0〜8実装・受入の現在地](docs/negi-teams-implementation-status.md)に、実証済みの範囲と残る判断をまとめています。
 
 UIは[Material 3 Expressiveに再設計](docs/negi-teams/material3-expressive-ui.md)しました。作業一覧を入口に、Taskの実行と成果レビューへ移動します。PCのナビゲーションrail・一覧/詳細・レビュー操作paneと、スマホの下部ナビゲーション・単一詳細を用意しています。以下の接続・運用機能は元のebi-teamを基盤にしています。

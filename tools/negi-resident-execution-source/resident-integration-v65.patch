@@ -1,0 +1,3463 @@
+diff --git a/codex-rs/app-server/Cargo.toml b/codex-rs/app-server/Cargo.toml
+--- a/codex-rs/app-server/Cargo.toml
++++ b/codex-rs/app-server/Cargo.toml
+@@ -36,6 +36,14 @@
+ [lints]
+ workspace = true
+ 
++[features]
++negi-resident-synthetic-e2e = ["codex-http-client/negi-resident-synthetic-e2e"]
++
++[[bin]]
++name = "negi-resident-master-synthetic-e2e-app-server"
++path = "src/bin/negi_resident_master_synthetic_e2e.rs"
++required-features = ["negi-resident-synthetic-e2e"]
++
+ [dependencies]
+ codex-utils-process = { workspace = true }
+ anyhow = { workspace = true }
+
+diff --git a/codex-rs/app-server/src/bin/exec_server.rs b/codex-rs/app-server/src/bin/exec_server.rs
+--- a/codex-rs/app-server/src/bin/exec_server.rs
++++ b/codex-rs/app-server/src/bin/exec_server.rs
+@@ -5,6 +5,12 @@
+ //! also handles the helper argv modes because exec-server re-execs
+ //! `codex_self_exe` for sandboxed filesystem and process requests.
+ 
++// A transitive HTTP test feature must never produce a production executable.
++const _: () = assert!(
++    !codex_http_client::SYNTHETIC_TRANSPORT_ENABLED,
++    "synthetic transport is forbidden in production app-server binaries"
++);
++
+ use codex_exec_server::ExecServerRuntimeOptions;
+ use codex_http_client::HttpClientFactory;
+ use codex_http_client::OutboundProxyPolicy;
+
+diff --git a/codex-rs/app-server/src/bin/negi_host.rs b/codex-rs/app-server/src/bin/negi_host.rs
+--- a/codex-rs/app-server/src/bin/negi_host.rs
++++ b/codex-rs/app-server/src/bin/negi_host.rs
+@@ -1,5 +1,11 @@
+ //! Dedicated host protocol: process policy is installed before any config/auth
+ //! loading. This is a distinct executable, never a mode of the installed CLI.
++// A transitive HTTP test feature must never produce a production executable.
++const _: () = assert!(
++    !codex_http_client::SYNTHETIC_TRANSPORT_ENABLED,
++    "synthetic transport is forbidden in production app-server binaries"
++);
++
+ use clap::Parser;
+ use codex_app_server::AppServerRuntimeOptions;
+ use codex_app_server::AppServerTransport;
+
+diff --git a/codex-rs/app-server/src/bin/negi_resident_master_host.rs b/codex-rs/app-server/src/bin/negi_resident_master_host.rs
+--- a/codex-rs/app-server/src/bin/negi_resident_master_host.rs
++++ b/codex-rs/app-server/src/bin/negi_resident_master_host.rs
+@@ -1,104 +1,12 @@
+-//! Closed resident Master candidate. The native policy is installed before any
+-//! config/auth loading, and `--stdio` starts only the isolated config/read
+-//! runtime. The description is not broker provenance, a job receipt or turn
+-//! authority.
+-use clap::Parser;
+-use codex_app_server::AppServerRuntimeOptions;
+-use codex_app_server::AppServerTransport;
+-use codex_app_server::PluginStartupTasks;
+-use codex_app_server::RemoteControlStartupMode;
+-use codex_arg0::Arg0DispatchPaths;
+-use codex_config::LoaderOverrides;
+-use codex_protocol::protocol::SessionSource;
+-use codex_utils_cli::CliConfigOverrides;
+-use codex_websocket_auth::WebsocketAuthArgs;
+-
+-#[derive(Parser)]
+-#[command(version)]
+-struct Args {
+-    /// Fixed server-owned credential source for the distinct normal profile.
+-    #[arg(
+-        long,
+-        requires = "runtime_home",
+-        requires = "stdio",
+-        conflicts_with = "describe_policy"
+-    )]
+-    credential_source_home: Option<std::path::PathBuf>,
+-    #[arg(long, requires = "credential_source_home")]
+-    runtime_home: Option<std::path::PathBuf>,
+-    /// Start the isolated local JSON-RPC server on stdin/stdout.
+-    #[arg(long, conflicts_with = "describe_policy")]
+-    stdio: bool,
+-    /// Describe the installed policy and run the native registry self-check.
+-    #[arg(long, conflicts_with = "stdio")]
+-    describe_policy: bool,
+-}
+-
+-fn main() -> anyhow::Result<()> {
+-    let args = Args::parse();
+-    if !args.stdio && !args.describe_policy {
+-        anyhow::bail!(
+-            "resident Master execution is held; use --stdio for the isolated local RPC host or --describe-policy for a local policy description"
+-        );
+-    }
+-    if let (Some(source), Some(runtime)) = (args.credential_source_home, args.runtime_home) {
+-        if std::env::var_os("CODEX_HOME").as_deref() != Some(runtime.as_os_str()) {
+-            anyhow::bail!("resident runtime must match the server-owned CODEX_HOME");
+-        }
+-        codex_core::negi_isolation::install_resident_execution(source, runtime)?;
+-    } else {
+-        codex_core::negi_isolation::install_resident_master()?;
+-    }
+-    codex_core::negi_isolation::verify_tool_registration()?;
+-    if args.describe_policy {
+-        let policy = codex_core::negi_isolation::resident_master_policy_descriptor()?;
+-        println!(
+-            "{}",
+-            serde_json::json!({
+-                "schema": "negi-resident-master-policy-description/2",
+-                "diagnosticOnly": true,
+-                "nativeRegistrySelfCheckPassed": true,
+-                "accountObservationAttempted": false,
+-                "modelRpcAttempted": false,
+-                "policy": policy,
+-            })
+-        );
+-        return Ok(());
+-    }
+-
+-    tokio::runtime::Builder::new_multi_thread()
+-        .thread_stack_size(8 * 1024 * 1024)
+-        .enable_all()
+-        .build()?
+-        .block_on(async {
+-            let exit = codex_app_server::run_main_with_transport_options(
+-                Arg0DispatchPaths {
+-                    codex_self_exe: Some(std::env::current_exe()?),
+-                    ..Default::default()
+-                },
+-                CliConfigOverrides::default(),
+-                LoaderOverrides {
+-                    ignore_user_config: true,
+-                    ignore_project_config: true,
+-                    ignore_user_and_project_exec_policy_rules: true,
+-                    ..Default::default()
+-                },
+-                /*strict_config*/ true,
+-                /*default_analytics_enabled*/ false,
+-                AppServerTransport::Stdio,
+-                SessionSource::from_startup_arg("vscode").map_err(anyhow::Error::msg)?,
+-                WebsocketAuthArgs::default().try_into_settings()?,
+-                AppServerRuntimeOptions {
+-                    plugin_startup_tasks: PluginStartupTasks::Skip,
+-                    remote_control_startup_mode: RemoteControlStartupMode::DisabledEphemeral,
+-                    managed_daemon: false,
+-                    ..Default::default()
+-                },
+-            )
+-            .await?;
+-            if exit == codex_app_server::AppServerExit::Forced {
+-                std::process::exit(0);
+-            }
+-            Ok(())
+-        })
++#[path = "../negi_resident_master_entry.rs"]
++mod entry;
++
++// A transitive HTTP test feature must never produce a production executable.
++const _: () = assert!(
++    !codex_http_client::SYNTHETIC_TRANSPORT_ENABLED,
++    "synthetic transport is forbidden in production app-server binaries"
++);
++
++fn main() -> anyhow::Result<()> {
++    entry::run()
+ }
+
+diff --git a/codex-rs/app-server/src/bin/negi_resident_master_synthetic_e2e.rs b/codex-rs/app-server/src/bin/negi_resident_master_synthetic_e2e.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/app-server/src/bin/negi_resident_master_synthetic_e2e.rs
+@@ -0,0 +1,9 @@
++//! Explicit synthetic fixture executable; never a production runtime artifact.
++#[path = "../negi_resident_master_entry.rs"]
++mod entry;
++
++const _: () = assert!(codex_http_client::SYNTHETIC_TRANSPORT_ENABLED);
++
++fn main() -> anyhow::Result<()> {
++    entry::run()
++}
+
+diff --git a/codex-rs/app-server/src/bin/negi_task_host.rs b/codex-rs/app-server/src/bin/negi_task_host.rs
+--- a/codex-rs/app-server/src/bin/negi_task_host.rs
++++ b/codex-rs/app-server/src/bin/negi_task_host.rs
+@@ -1,5 +1,11 @@
+ //! Dedicated Task executable. Credential source is captured once before any
+ //! config, auth, dotenv, aliases, runtime threads or provider initialization.
++// A transitive HTTP test feature must never produce a production executable.
++const _: () = assert!(
++    !codex_http_client::SYNTHETIC_TRANSPORT_ENABLED,
++    "synthetic transport is forbidden in production app-server binaries"
++);
++
+ use clap::Parser;
+ use codex_app_server::{
+     AppServerRuntimeOptions, AppServerTransport, PluginStartupTasks, RemoteControlStartupMode,
+
+diff --git a/codex-rs/app-server/src/bin/notify_capture.rs b/codex-rs/app-server/src/bin/notify_capture.rs
+--- a/codex-rs/app-server/src/bin/notify_capture.rs
++++ b/codex-rs/app-server/src/bin/notify_capture.rs
+@@ -1,4 +1,10 @@
+ use std::env;
++// A transitive HTTP test feature must never produce a production executable.
++const _: () = assert!(
++    !codex_http_client::SYNTHETIC_TRANSPORT_ENABLED,
++    "synthetic transport is forbidden in production app-server binaries"
++);
++
+ use std::fs;
+ use std::fs::File;
+ use std::io::Write;
+
+diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
+--- a/codex-rs/app-server/src/lib.rs
++++ b/codex-rs/app-server/src/lib.rs
+@@ -705,7 +705,9 @@
+         }
+         _ => None,
+     };
+-    let state_db_init = if metadata_only || resident_master {
++    let state_db_init = if metadata_only
++        || (resident_master && !codex_core::negi_isolation::resident_execution())
++    {
+         StateDbInitResult {
+             state_db: None,
+             recovery_notice: None,
+
+diff --git a/codex-rs/app-server/src/main.rs b/codex-rs/app-server/src/main.rs
+--- a/codex-rs/app-server/src/main.rs
++++ b/codex-rs/app-server/src/main.rs
+@@ -1,5 +1,11 @@
+ #![recursion_limit = "256"]
+ 
++// A transitive HTTP test feature must never produce a production executable.
++const _: () = assert!(
++    !codex_http_client::SYNTHETIC_TRANSPORT_ENABLED,
++    "synthetic transport is forbidden in production app-server binaries"
++);
++
+ use clap::Parser;
+ use codex_app_server::AppServerCodeModeHostArgs;
+ use codex_app_server::AppServerRuntimeOptions;
+
+diff --git a/codex-rs/app-server/src/negi_resident_master_entry.rs b/codex-rs/app-server/src/negi_resident_master_entry.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/app-server/src/negi_resident_master_entry.rs
+@@ -0,0 +1,122 @@
++//! Closed resident Master candidate. The native policy is installed before any
++//! config/auth loading, and `--stdio` starts only the isolated config/read
++//! runtime. The description is not broker provenance, a job receipt or turn
++//! authority.
++use clap::Parser;
++use codex_app_server::AppServerRuntimeOptions;
++use codex_app_server::AppServerTransport;
++use codex_app_server::PluginStartupTasks;
++use codex_app_server::RemoteControlStartupMode;
++use codex_arg0::Arg0DispatchPaths;
++use codex_config::LoaderOverrides;
++use codex_protocol::protocol::SessionSource;
++use codex_utils_cli::CliConfigOverrides;
++use codex_websocket_auth::WebsocketAuthArgs;
++
++#[derive(Parser)]
++#[command(version)]
++struct Args {
++    /// Synthetic executable only: loopback TLS fixture socket.
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    #[arg(long)]
++    fixture_socket: std::net::SocketAddr,
++    /// Synthetic executable only: DER certificate added to TLS verification.
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    #[arg(long)]
++    fixture_ca_der: std::path::PathBuf,
++    /// Fixed server-owned credential source for the distinct normal profile.
++    #[arg(
++        long,
++        requires = "runtime_home",
++        requires = "stdio",
++        conflicts_with = "describe_policy"
++    )]
++    credential_source_home: Option<std::path::PathBuf>,
++    #[arg(long, requires = "credential_source_home")]
++    runtime_home: Option<std::path::PathBuf>,
++    /// Start the isolated local JSON-RPC server on stdin/stdout.
++    #[arg(long, conflicts_with = "describe_policy")]
++    stdio: bool,
++    /// Describe the installed policy and run the native registry self-check.
++    #[arg(long, conflicts_with = "stdio")]
++    describe_policy: bool,
++}
++
++pub fn run() -> anyhow::Result<()> {
++    let args = Args::parse();
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    codex_http_client::negi_synthetic_transport::install(
++        args.fixture_socket,
++        &std::fs::read(&args.fixture_ca_der)?,
++    )?;
++    if !args.stdio && !args.describe_policy {
++        anyhow::bail!(
++            "resident Master execution is held; use --stdio for the isolated local RPC host or --describe-policy for a local policy description"
++        );
++    }
++    if let (Some(source), Some(runtime)) = (args.credential_source_home, args.runtime_home) {
++        if std::env::var_os("CODEX_HOME").as_deref() != Some(runtime.as_os_str()) {
++            anyhow::bail!("resident runtime must match the server-owned CODEX_HOME");
++        }
++        codex_core::negi_isolation::install_resident_execution(source, runtime)?;
++    } else {
++        codex_core::negi_isolation::install_resident_master()?;
++    }
++    codex_core::negi_isolation::verify_tool_registration()?;
++    if args.describe_policy {
++        let policy = codex_core::negi_isolation::resident_master_policy_descriptor()?;
++        let descriptor = serde_json::json!({
++            "schema": "negi-resident-master-policy-description/2",
++            "diagnosticOnly": true,
++            "nativeRegistrySelfCheckPassed": true,
++            "accountObservationAttempted": false,
++            "modelRpcAttempted": false,
++            "policy": policy,
++        });
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let descriptor = {
++            let mut descriptor = descriptor;
++            descriptor["schema"] = "negi-resident-master-synthetic-e2e-policy-description/1".into();
++            descriptor["syntheticTransport"] = true.into();
++            descriptor
++        };
++        println!("{descriptor}");
++        return Ok(());
++    }
++
++    tokio::runtime::Builder::new_multi_thread()
++        .thread_stack_size(8 * 1024 * 1024)
++        .enable_all()
++        .build()?
++        .block_on(async {
++            let exit = codex_app_server::run_main_with_transport_options(
++                Arg0DispatchPaths {
++                    codex_self_exe: Some(std::env::current_exe()?),
++                    ..Default::default()
++                },
++                CliConfigOverrides::default(),
++                LoaderOverrides {
++                    ignore_user_config: true,
++                    ignore_project_config: true,
++                    ignore_user_and_project_exec_policy_rules: true,
++                    ..Default::default()
++                },
++                /*strict_config*/ true,
++                /*default_analytics_enabled*/ false,
++                AppServerTransport::Stdio,
++                SessionSource::from_startup_arg("vscode").map_err(anyhow::Error::msg)?,
++                WebsocketAuthArgs::default().try_into_settings()?,
++                AppServerRuntimeOptions {
++                    plugin_startup_tasks: PluginStartupTasks::Skip,
++                    remote_control_startup_mode: RemoteControlStartupMode::DisabledEphemeral,
++                    managed_daemon: false,
++                    ..Default::default()
++                },
++            )
++            .await?;
++            if exit == codex_app_server::AppServerExit::Forced {
++                std::process::exit(0);
++            }
++            Ok(())
++        })
++}
+
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1028,6 +1028,12 @@
+     ///
+     /// WebSocket use is controlled by provider capability and session-scoped fallback state.
+     pub fn responses_websocket_enabled(&self) -> bool {
++        // This fixture exercises the production HTTP/SSE branch only. Direct
++        // WebSocket connectors do not use the isolated synthetic HTTP factory.
++        // All production app-server binaries reject this transitive feature.
++        if codex_http_client::SYNTHETIC_TRANSPORT_ENABLED {
++            return false;
++        }
+         if !self.state.provider.info().supports_websockets
+             || self.state.disable_websockets.load(Ordering::Relaxed)
+         {
+
+diff --git a/codex-rs/core/src/negi_isolation.rs b/codex-rs/core/src/negi_isolation.rs
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -31,332 +31,348 @@
+     account_identity: bool,
+     resident_master: bool,
+     resident_source: Option<PathBuf>,
+-    task_checkout: Option<AbsolutePathBuf>,
+-    task_read_profile: Option<PermissionProfile>,
+-}
+-
+-static HOST: OnceLock<HostIsolation> = OnceLock::new();
+-static HOST_INSTALL_LOCK: Mutex<()> = Mutex::new(());
+-static ACCOUNT_IDENTITY_CONSUMED: AtomicBool = AtomicBool::new(false);
+-static TASK_ACCOUNT_VERIFIED: AtomicBool = AtomicBool::new(false);
+-// Native read policy is being verified separately. Account observation must
+-// never enable Task model execution until all admission gates are reviewed.
+-// No RPC/config/environment can lift this private hold.
+-const TASK_MODEL_TURNS_ENABLED: bool = false;
+-const RESIDENT_MASTER_BROKER_NAMES: [&str; 12] = [
+-    "negi_dispatch_task",
+-    "negi_list_projects",
+-    "negi_list_task_results",
+-    "negi_list_tasks",
+-    "negi_propose_resolution_task",
+-    "negi_propose_task",
+-    "negi_propose_task_decomposition",
+-    "negi_read_integration_sources",
+-    "negi_read_project",
+-    "negi_read_task",
+-    "negi_read_task_feedback",
+-    "negi_read_task_result",
+-];
+-
+-impl HostIsolation {
+-    pub fn new(names: Vec<String>) -> io::Result<Self> {
+-        if names.len() > 128
+-            || names.iter().any(|name| {
+-                !name.starts_with("negi_")
+-                    || name.len() < 6
+-                    || name.len() > 100
+-                    || !name.bytes().all(|byte| {
+-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+-                    })
+-            })
+-        {
+-            return Err(io::Error::other("invalid registered Negi broker tools"));
+-        }
+-        let unique = names.iter().cloned().collect::<BTreeSet<_>>();
+-        if unique.len() != names.len() {
+-            return Err(io::Error::other("duplicate registered Negi broker tools"));
+-        }
+-        Ok(Self {
+-            names: unique.into_iter().collect(),
+-            account_identity: false,
+-            resident_master: false,
+-            resident_source: None,
+-            task_checkout: None,
+-            task_read_profile: None,
+-        })
+-    }
+-
+-    pub fn with_account_identity(names: Vec<String>) -> io::Result<Self> {
+-        let mut policy = Self::new(names)?;
+-        if !policy.metadata_only() {
+-            return Err(io::Error::other(
+-                "account identity requires an empty tool registry",
+-            ));
+-        }
+-        policy.account_identity = true;
+-        Ok(policy)
+-    }
+-
+-    pub fn with_resident_master() -> io::Result<Self> {
+-        let mut policy = Self::new(
+-            RESIDENT_MASTER_BROKER_NAMES
+-                .iter()
+-                .map(|name| (*name).to_owned())
+-                .collect(),
+-        )?;
+-        policy.resident_master = true;
+-        Ok(policy)
+-    }
+-
+-    pub fn with_resident_execution(source: PathBuf, runtime: PathBuf) -> io::Result<Self> {
+-        if !source.is_absolute() || !runtime.is_absolute() {
+-            return Err(io::Error::other("resident roots must be absolute"));
+-        }
+-        let source_real = std::fs::canonicalize(&source)?;
+-        let runtime_real = std::fs::canonicalize(&runtime)?;
+-        let normalize = |path: &std::path::Path| {
+-            path.to_string_lossy()
+-                .replace("\\\\?\\", "")
+-                .replace('/', "\\")
+-                .to_lowercase()
+-        };
+-        let a = normalize(&source_real);
+-        let b = normalize(&runtime_real);
+-        if a != normalize(&source)
+-            || b != normalize(&runtime)
+-            || a == b
+-            || a.starts_with(&(b.clone() + "\\"))
+-            || b.starts_with(&(a + "\\"))
+-        {
+-            return Err(io::Error::other(
+-                "resident source and runtime must be canonical and disjoint",
+-            ));
+-        }
+-        let mut policy = Self::with_resident_master()?;
+-        policy.account_identity = true;
+-        policy.resident_source = Some(source);
+-        Ok(policy)
+-    }
+-
+-    pub fn resident_execution(&self) -> bool {
+-        self.resident_master && self.resident_source.is_some()
+-    }
+-
+-    pub fn tool_policy(&self) -> ToolPolicy {
+-        ToolPolicy {
+-            allowed_tools: Some(self.names.iter().map(ToolName::plain).collect()),
+-            require_managed_sandbox: self.task_execution(),
+-            require_unified_exec: self.task_execution(),
+-            expose_additional_permissions: false,
+-        }
+-    }
+-
+-    pub fn allows(&self, tool: &ToolName) -> bool {
+-        tool.is_default_namespace() && self.names.iter().any(|name| name == &tool.name)
+-    }
+-
+-    pub fn metadata_only(&self) -> bool {
+-        self.names.is_empty()
+-    }
+-
+-    pub fn with_task_execution(
+-        source: PathBuf,
+-        runtime: PathBuf,
+-        checkout: PathBuf,
+-        helper: PathBuf,
+-    ) -> io::Result<Self> {
+-        if !checkout.is_absolute()
+-            || checkout
+-                .to_str()
+-                .is_none_or(|s| s.encode_utf16().count() > 2048)
+-        {
+-            return Err(io::Error::other("Task checkout contract invalid"));
+-        }
+-        let checkout = AbsolutePathBuf::from_absolute_path(checkout)?;
+-        let profile = codex_sandboxing::negi_task_read_profile(
+-            &AbsolutePathBuf::from_absolute_path(source)?,
+-            &AbsolutePathBuf::from_absolute_path(runtime)?,
+-            &checkout,
+-            &AbsolutePathBuf::from_absolute_path(helper)?,
+-        )
+-        .map_err(|_| io::Error::other("Task read isolation roots invalid"))?;
+-        Ok(Self {
+-            names: ["apply_patch", "exec_command", "view_image", "write_stdin"]
+-                .into_iter()
+-                .map(str::to_owned)
+-                .collect(),
+-            account_identity: true,
+-            resident_master: false,
+-            resident_source: None,
+-            task_checkout: Some(checkout),
+-            task_read_profile: Some(profile),
+-        })
+-    }
+-
+-    pub fn task_execution(&self) -> bool {
+-        self.task_checkout.is_some()
+-    }
+-
+-    pub fn task_checkout(&self) -> Option<&AbsolutePathBuf> {
+-        self.task_checkout.as_ref()
+-    }
+-
+-    fn feature_allowed(&self, name: &str) -> bool {
+-        !self.resident_master
+-            && (name == "unified_exec"
+-                || if self.task_execution() {
+-                    matches!(name, "shell_tool" | "view_image")
+-                } else {
+-                    name == "guardian_approval"
+-                })
+-    }
+-
+-    fn task_rpc_allowed(&self, method: &str, verified: bool) -> bool {
+-        matches!(
+-            method,
+-            "initialize" | "account/read" | "account/identity/read" | "config/read"
+-        ) || verified
+-            && matches!(
+-                method,
+-                "model/list" | "thread/read" | "thread/turns/list" | "thread/items/list"
+-            )
+-            || verified
+-                && TASK_MODEL_TURNS_ENABLED
+-                && matches!(method, "thread/start" | "turn/start" | "turn/interrupt")
+-    }
+-
+-    pub fn rpc_allowed(&self, method: &str) -> bool {
+-        if self.resident_master {
+-            if self.resident_execution() {
+-                return matches!(
+-                    method,
+-                    "initialize" | "config/read" | "account/identity/read"
+-                ) || crate::negi_resident_turn::account_verified()
+-                    && matches!(
+-                        method,
+-                        "account/read"
+-                            | "account/rateLimits/read"
+-                            | "model/list"
+-                            | "thread/start"
+-                            | "thread/resume"
+-                            | "thread/inject_items"
+-                            | "thread/read"
+-                            | "thread/turns/list"
+-                            | "thread/items/list"
+-                            | "turn/start"
+-                            | "turn/interrupt"
+-                    );
+-            }
+-            return matches!(method, "initialize" | "config/read");
+-        }
+-        if self.task_execution() {
+-            return self.task_rpc_allowed(method, TASK_ACCOUNT_VERIFIED.load(Ordering::Acquire));
+-        }
+-        matches!(
+-            method,
+-            "initialize" | "account/read" | "model/list" | "config/read" | "thread/read"
+-        ) || matches!(method, "thread/turns/list" | "thread/items/list")
+-            || (self.account_identity && method == "account/identity/read")
+-            || (!self.metadata_only() && matches!(method, "account/rateLimits/read"))
+-            || (!self.metadata_only()
+-                && matches!(
+-                    method,
+-                    "thread/start"
+-                        | "thread/resume"
+-                        | "thread/inject_items"
+-                        | "turn/start"
+-                        | "turn/interrupt"
+-                ))
+-    }
+-
+-    pub fn prepare(
+-        &self,
+-        overrides: &mut Vec<(String, Value)>,
+-        loader: &mut LoaderOverrides,
+-        harness: &mut ConfigOverrides,
+-    ) {
+-        loader.ignore_user_config = true;
+-        loader.ignore_project_config = true;
+-        loader.ignore_user_and_project_exec_policy_rules = true;
+-        // Managed requirements remain binding. A requirement which contradicts
+-        // the isolated contract fails closed; it is never silently ignored.
+-        for spec in FEATURES {
+-            if !self.feature_allowed(spec.key) {
+-                overrides.push((format!("features.{}", spec.key), Value::Boolean(false)));
+-            }
+-        }
+-        for (key, value) in [
+-            ("web_search", Value::String("disabled".into())),
+-            ("model_provider", Value::String("openai".into())),
+-            ("forced_login_method", Value::String("chatgpt".into())),
+-            (
+-                "sandbox_mode",
+-                Value::String(
+-                    if self.task_execution() {
+-                        "workspace-write"
+-                    } else {
+-                        "read-only"
+-                    }
+-                    .into(),
+-                ),
+-            ),
+-            ("approval_policy", Value::String("on-request".into())),
+-            ("memories.generate_memories", Value::Boolean(false)),
+-            ("memories.use_memories", Value::Boolean(false)),
+-            ("project_doc_max_bytes", Value::Integer(0)),
+-        ] {
+-            overrides.push((key.into(), value));
+-        }
+-        if self.metadata_only() || self.task_execution() || self.resident_master {
+-            overrides.push(("analytics.enabled".into(), Value::Boolean(false)));
+-        }
+-        if self.resident_master {
+-            overrides.push((
+-                "cli_auth_credentials_store".into(),
+-                Value::String("file".into()),
+-            ));
+-            for key in [
+-                "otel.exporter",
+-                "otel.trace_exporter",
+-                "otel.metrics_exporter",
+-            ] {
+-                overrides.push((key.into(), Value::String("none".into())));
+-            }
+-        }
+-        if let Some(checkout) = &self.task_checkout {
+-            harness.cwd = Some(checkout.to_path_buf());
+-            harness.workspace_roots = Some(vec![checkout.clone()]);
+-            for key in ["unified_exec", "shell_tool", "view_image"] {
+-                overrides.push((format!("features.{key}"), Value::Boolean(true)));
+-            }
+-            for key in [
+-                "sandbox_workspace_write.exclude_tmpdir_env_var",
+-                "sandbox_workspace_write.exclude_slash_tmp",
+-            ] {
+-                overrides.push((key.into(), Value::Boolean(true)));
+-            }
+-            overrides.push((
+-                "sandbox_workspace_write.network_access".into(),
+-                Value::Boolean(false),
+-            ));
+-            overrides.push(("windows.sandbox".into(), Value::String("mxc".into())));
+-        }
+-        harness.model_provider = Some("openai".into());
+-        harness.sandbox_mode = Some(if self.task_execution() {
+-            SandboxMode::WorkspaceWrite
+-        } else {
+-            SandboxMode::ReadOnly
+-        });
+-        harness.permission_profile = None;
+-        harness.default_permissions = None;
+-        harness.persisted_permission_profile_id = None;
+-        harness.additional_writable_roots.clear();
+-        harness.approval_policy = Some(AskForApproval::OnRequest);
+-        harness.tools_web_search_request = Some(false);
+-        harness.bypass_hook_trust = Some(false);
+-    }
+-
+-    pub fn enforce(&self, config: &mut Config) -> io::Result<()> {
++    resident_runtime: Option<PathBuf>,
++    task_checkout: Option<AbsolutePathBuf>,
++    task_read_profile: Option<PermissionProfile>,
++}
++
++static HOST: OnceLock<HostIsolation> = OnceLock::new();
++static HOST_INSTALL_LOCK: Mutex<()> = Mutex::new(());
++static ACCOUNT_IDENTITY_CONSUMED: AtomicBool = AtomicBool::new(false);
++static TASK_ACCOUNT_VERIFIED: AtomicBool = AtomicBool::new(false);
++// Native read policy is being verified separately. Account observation must
++// never enable Task model execution until all admission gates are reviewed.
++// No RPC/config/environment can lift this private hold.
++const TASK_MODEL_TURNS_ENABLED: bool = false;
++const RESIDENT_MASTER_BROKER_NAMES: [&str; 12] = [
++    "negi_dispatch_task",
++    "negi_list_projects",
++    "negi_list_task_results",
++    "negi_list_tasks",
++    "negi_propose_resolution_task",
++    "negi_propose_task",
++    "negi_propose_task_decomposition",
++    "negi_read_integration_sources",
++    "negi_read_project",
++    "negi_read_task",
++    "negi_read_task_feedback",
++    "negi_read_task_result",
++];
++
++impl HostIsolation {
++    pub fn new(names: Vec<String>) -> io::Result<Self> {
++        if names.len() > 128
++            || names.iter().any(|name| {
++                !name.starts_with("negi_")
++                    || name.len() < 6
++                    || name.len() > 100
++                    || !name.bytes().all(|byte| {
++                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
++                    })
++            })
++        {
++            return Err(io::Error::other("invalid registered Negi broker tools"));
++        }
++        let unique = names.iter().cloned().collect::<BTreeSet<_>>();
++        if unique.len() != names.len() {
++            return Err(io::Error::other("duplicate registered Negi broker tools"));
++        }
++        Ok(Self {
++            names: unique.into_iter().collect(),
++            account_identity: false,
++            resident_master: false,
++            resident_source: None,
++            resident_runtime: None,
++            task_checkout: None,
++            task_read_profile: None,
++        })
++    }
++
++    pub fn with_account_identity(names: Vec<String>) -> io::Result<Self> {
++        let mut policy = Self::new(names)?;
++        if !policy.metadata_only() {
++            return Err(io::Error::other(
++                "account identity requires an empty tool registry",
++            ));
++        }
++        policy.account_identity = true;
++        Ok(policy)
++    }
++
++    pub fn with_resident_master() -> io::Result<Self> {
++        let mut policy = Self::new(
++            RESIDENT_MASTER_BROKER_NAMES
++                .iter()
++                .map(|name| (*name).to_owned())
++                .collect(),
++        )?;
++        policy.resident_master = true;
++        Ok(policy)
++    }
++
++    pub fn with_resident_execution(source: PathBuf, runtime: PathBuf) -> io::Result<Self> {
++        if !source.is_absolute() || !runtime.is_absolute() {
++            return Err(io::Error::other("resident roots must be absolute"));
++        }
++        let source_real = std::fs::canonicalize(&source)?;
++        let runtime_real = std::fs::canonicalize(&runtime)?;
++        let normalize = |path: &std::path::Path| {
++            path.to_string_lossy()
++                .replace("\\\\?\\", "")
++                .replace('/', "\\")
++                .to_lowercase()
++        };
++        let a = normalize(&source_real);
++        let b = normalize(&runtime_real);
++        if a != normalize(&source)
++            || b != normalize(&runtime)
++            || a == b
++            || a.starts_with(&(b.clone() + "\\"))
++            || b.starts_with(&(a + "\\"))
++        {
++            return Err(io::Error::other(
++                "resident source and runtime must be canonical and disjoint",
++            ));
++        }
++        let mut policy = Self::with_resident_master()?;
++        policy.account_identity = true;
++        policy.resident_source = Some(source);
++        policy.resident_runtime = Some(runtime_real);
++        Ok(policy)
++    }
++
++    pub fn resident_execution(&self) -> bool {
++        self.resident_master && self.resident_source.is_some()
++    }
++
++    pub fn tool_policy(&self) -> ToolPolicy {
++        ToolPolicy {
++            allowed_tools: Some(self.names.iter().map(ToolName::plain).collect()),
++            require_managed_sandbox: self.task_execution(),
++            require_unified_exec: self.task_execution(),
++            expose_additional_permissions: false,
++        }
++    }
++
++    pub fn allows(&self, tool: &ToolName) -> bool {
++        tool.is_default_namespace() && self.names.iter().any(|name| name == &tool.name)
++    }
++
++    pub fn metadata_only(&self) -> bool {
++        self.names.is_empty()
++    }
++
++    pub fn with_task_execution(
++        source: PathBuf,
++        runtime: PathBuf,
++        checkout: PathBuf,
++        helper: PathBuf,
++    ) -> io::Result<Self> {
++        if !checkout.is_absolute()
++            || checkout
++                .to_str()
++                .is_none_or(|s| s.encode_utf16().count() > 2048)
++        {
++            return Err(io::Error::other("Task checkout contract invalid"));
++        }
++        let checkout = AbsolutePathBuf::from_absolute_path(checkout)?;
++        let profile = codex_sandboxing::negi_task_read_profile(
++            &AbsolutePathBuf::from_absolute_path(source)?,
++            &AbsolutePathBuf::from_absolute_path(runtime)?,
++            &checkout,
++            &AbsolutePathBuf::from_absolute_path(helper)?,
++        )
++        .map_err(|_| io::Error::other("Task read isolation roots invalid"))?;
++        Ok(Self {
++            names: ["apply_patch", "exec_command", "view_image", "write_stdin"]
++                .into_iter()
++                .map(str::to_owned)
++                .collect(),
++            account_identity: true,
++            resident_master: false,
++            resident_source: None,
++            resident_runtime: None,
++            task_checkout: Some(checkout),
++            task_read_profile: Some(profile),
++        })
++    }
++
++    pub fn task_execution(&self) -> bool {
++        self.task_checkout.is_some()
++    }
++
++    pub fn task_checkout(&self) -> Option<&AbsolutePathBuf> {
++        self.task_checkout.as_ref()
++    }
++
++    fn feature_allowed(&self, name: &str) -> bool {
++        !self.resident_master
++            && (name == "unified_exec"
++                || if self.task_execution() {
++                    matches!(name, "shell_tool" | "view_image")
++                } else {
++                    name == "guardian_approval"
++                })
++    }
++
++    fn task_rpc_allowed(&self, method: &str, verified: bool) -> bool {
++        matches!(
++            method,
++            "initialize" | "account/read" | "account/identity/read" | "config/read"
++        ) || verified
++            && matches!(
++                method,
++                "model/list" | "thread/read" | "thread/turns/list" | "thread/items/list"
++            )
++            || verified
++                && TASK_MODEL_TURNS_ENABLED
++                && matches!(method, "thread/start" | "turn/start" | "turn/interrupt")
++    }
++
++    pub fn rpc_allowed(&self, method: &str) -> bool {
++        if self.resident_master {
++            if self.resident_execution() {
++                return matches!(
++                    method,
++                    "initialize" | "config/read" | "account/identity/read"
++                ) || crate::negi_resident_turn::account_verified()
++                    && matches!(
++                        method,
++                        "account/read"
++                            | "account/rateLimits/read"
++                            | "model/list"
++                            | "thread/start"
++                            | "thread/resume"
++                            | "thread/inject_items"
++                            | "thread/read"
++                            | "thread/turns/list"
++                            | "thread/items/list"
++                            | "turn/start"
++                            | "turn/interrupt"
++                    );
++            }
++            return matches!(method, "initialize" | "config/read");
++        }
++        if self.task_execution() {
++            return self.task_rpc_allowed(method, TASK_ACCOUNT_VERIFIED.load(Ordering::Acquire));
++        }
++        matches!(
++            method,
++            "initialize" | "account/read" | "model/list" | "config/read" | "thread/read"
++        ) || matches!(method, "thread/turns/list" | "thread/items/list")
++            || (self.account_identity && method == "account/identity/read")
++            || (!self.metadata_only() && matches!(method, "account/rateLimits/read"))
++            || (!self.metadata_only()
++                && matches!(
++                    method,
++                    "thread/start"
++                        | "thread/resume"
++                        | "thread/inject_items"
++                        | "turn/start"
++                        | "turn/interrupt"
++                ))
++    }
++
++    pub fn prepare(
++        &self,
++        overrides: &mut Vec<(String, Value)>,
++        loader: &mut LoaderOverrides,
++        harness: &mut ConfigOverrides,
++    ) {
++        loader.ignore_user_config = true;
++        loader.ignore_project_config = true;
++        loader.ignore_user_and_project_exec_policy_rules = true;
++        // Managed requirements remain binding. A requirement which contradicts
++        // the isolated contract fails closed; it is never silently ignored.
++        for spec in FEATURES {
++            if !self.feature_allowed(spec.key) {
++                overrides.push((format!("features.{}", spec.key), Value::Boolean(false)));
++            }
++        }
++        for (key, value) in [
++            ("web_search", Value::String("disabled".into())),
++            ("model_provider", Value::String("openai".into())),
++            ("forced_login_method", Value::String("chatgpt".into())),
++            (
++                "sandbox_mode",
++                Value::String(
++                    if self.task_execution() {
++                        "workspace-write"
++                    } else {
++                        "read-only"
++                    }
++                    .into(),
++                ),
++            ),
++            ("approval_policy", Value::String("on-request".into())),
++            ("memories.generate_memories", Value::Boolean(false)),
++            ("memories.use_memories", Value::Boolean(false)),
++            ("project_doc_max_bytes", Value::Integer(0)),
++        ] {
++            overrides.push((key.into(), value));
++        }
++        if self.metadata_only() || self.task_execution() || self.resident_master {
++            overrides.push(("analytics.enabled".into(), Value::Boolean(false)));
++        }
++        if self.resident_master {
++            overrides.push((
++                "cli_auth_credentials_store".into(),
++                Value::String("file".into()),
++            ));
++            for key in [
++                "otel.exporter",
++                "otel.trace_exporter",
++                "otel.metrics_exporter",
++            ] {
++                overrides.push((key.into(), Value::String("none".into())));
++            }
++        }
++        if let Some(checkout) = &self.task_checkout {
++            harness.cwd = Some(checkout.to_path_buf());
++            harness.workspace_roots = Some(vec![checkout.clone()]);
++            for key in ["unified_exec", "shell_tool", "view_image"] {
++                overrides.push((format!("features.{key}"), Value::Boolean(true)));
++            }
++            for key in [
++                "sandbox_workspace_write.exclude_tmpdir_env_var",
++                "sandbox_workspace_write.exclude_slash_tmp",
++            ] {
++                overrides.push((key.into(), Value::Boolean(true)));
++            }
++            overrides.push((
++                "sandbox_workspace_write.network_access".into(),
++                Value::Boolean(false),
++            ));
++            overrides.push(("windows.sandbox".into(), Value::String("mxc".into())));
++        }
++        harness.model_provider = Some("openai".into());
++        harness.sandbox_mode = Some(if self.task_execution() {
++            SandboxMode::WorkspaceWrite
++        } else {
++            SandboxMode::ReadOnly
++        });
++        harness.permission_profile = None;
++        harness.default_permissions = None;
++        harness.persisted_permission_profile_id = None;
++        harness.additional_writable_roots.clear();
++        harness.approval_policy = Some(AskForApproval::OnRequest);
++        harness.tools_web_search_request = Some(false);
++        harness.bypass_hook_trust = Some(false);
++    }
++
++    pub fn enforce(&self, config: &mut Config) -> io::Result<()> {
++        if let Some(runtime) = &self.resident_runtime {
++            // Validate before SQLite initialization or corruption recovery.
++            // Config reloads cannot redirect persistence to the credential
++            // source, a parent Codex home, or an environment-selected database.
++            for home in [config.codex_home.as_path(), config.sqlite_config().home()] {
++                if std::fs::canonicalize(home)? != *runtime {
++                    return Err(io::Error::other(
++                        "resident persistence must use the installed private runtime",
++                    ));
++                }
++            }
++        }
+         config
+             .permissions
+             .set_permission_profile(if self.task_execution() {
+
+diff --git a/codex-rs/core/src/tools/mod.rs b/codex-rs/core/src/tools/mod.rs
+--- a/codex-rs/core/src/tools/mod.rs
++++ b/codex-rs/core/src/tools/mod.rs
+@@ -73,6 +73,11 @@
+ }
+ 
+ pub(crate) fn requested_tool_mode(turn_context: &TurnContext, model_info: &ModelInfo) -> ToolMode {
++    // The resident broker exposes its fixed functions directly. Catalog-only
++    // code mode must not hide them behind wrappers that isolation forbids.
++    if crate::negi_isolation::resident_execution() {
++        return ToolMode::Direct;
++    }
+     model_info.tool_mode.unwrap_or_else(|| {
+         if turn_context.config.features.enabled(Feature::CodeModeOnly) {
+             ToolMode::CodeModeOnly
+
+diff --git a/codex-rs/http-client/Cargo.toml b/codex-rs/http-client/Cargo.toml
+--- a/codex-rs/http-client/Cargo.toml
++++ b/codex-rs/http-client/Cargo.toml
+@@ -4,6 +4,10 @@
+ name = "codex-http-client"
+ version.workspace = true
+ 
++[features]
++default = []
++negi-resident-synthetic-e2e = []
++
+ [dependencies]
+ bytes = { workspace = true }
+ codex-utils-rustls-provider = { workspace = true }
+
+diff --git a/codex-rs/http-client/src/client.rs b/codex-rs/http-client/src/client.rs
+--- a/codex-rs/http-client/src/client.rs
++++ b/codex-rs/http-client/src/client.rs
+@@ -37,136 +37,184 @@
+     pub(crate) inner: reqwest::Client,
+     pub(crate) request_logging: RequestLogging,
+     default_headers: Arc<HeaderMap>,
+-}
+-
+-impl std::fmt::Debug for TransportClient {
+-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+-        formatter
+-            .debug_struct("TransportClient")
+-            .field("request_logging", &self.request_logging)
+-            .finish_non_exhaustive()
+-    }
+-}
+-
+-impl HttpClient {
+-    pub fn new(inner: reqwest::Client) -> Self {
+-        Self::from_parts(inner, RequestLogging::Enabled, HeaderMap::new())
+-    }
+-
+-    /// Suppresses diagnostics for endpoints whose URLs or headers may contain credentials.
+-    pub fn new_without_request_logging(inner: reqwest::Client) -> Self {
+-        Self::from_parts(inner, RequestLogging::Disabled, HeaderMap::new())
+-    }
+-
+-    /// Suppresses URL and response-header diagnostics while preserving this client's routing.
+-    pub fn without_request_logging(mut self) -> Self {
+-        match &mut self.backend {
+-            HttpClientBackend::Direct(client) => client.request_logging = RequestLogging::Disabled,
+-            HttpClientBackend::Routed(pool) => {
+-                Arc::make_mut(pool).client_builder.request_logging = RequestLogging::Disabled;
+-            }
+-        }
+-        self
+-    }
+-
+-    pub(crate) fn from_parts(
+-        inner: reqwest::Client,
+-        request_logging: RequestLogging,
+-        default_headers: HeaderMap,
+-    ) -> Self {
+-        Self {
+-            backend: HttpClientBackend::Direct(TransportClient::new(
+-                inner,
+-                request_logging,
+-                default_headers,
+-            )),
+-        }
+-    }
+-
+-    pub fn get<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+-        self.request(Method::GET, url)
+-    }
+-
+-    pub fn head<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+-        self.request(Method::HEAD, url)
+-    }
+-
+-    pub fn post<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+-        self.request(Method::POST, url)
+-    }
+-
+-    pub fn delete<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+-        self.request(Method::DELETE, url)
+-    }
+-
+-    pub fn request<U: IntoUrl>(&self, method: Method, url: U) -> RequestBuilder {
+-        match &self.backend {
+-            HttpClientBackend::Direct(client) => RequestBuilder::direct(client, method, url),
+-            HttpClientBackend::Routed(pool) => {
+-                RequestBuilder::routed(Arc::clone(pool), method, url)
+-            }
+-        }
+-    }
+-
+-    pub(crate) fn request_logging_enabled(&self) -> bool {
+-        match &self.backend {
+-            HttpClientBackend::Direct(client) => client.request_logging == RequestLogging::Enabled,
+-            HttpClientBackend::Routed(pool) => {
+-                pool.client_builder.request_logging == RequestLogging::Enabled
+-            }
+-        }
+-    }
+-}
+-
+-pub(crate) fn apply_default_headers(headers: &mut HeaderMap, defaults: &HeaderMap) {
+-    for name in defaults.keys() {
+-        if !headers.contains_key(name) {
+-            for value in defaults.get_all(name) {
+-                headers.append(name.clone(), value.clone());
+-            }
+-        }
+-    }
+-}
+-
+-impl TransportClient {
+-    pub(crate) fn new(
+-        inner: reqwest::Client,
+-        request_logging: RequestLogging,
+-        default_headers: HeaderMap,
+-    ) -> Self {
+-        Self {
+-            inner,
+-            request_logging,
+-            default_headers: Arc::new(default_headers),
+-        }
+-    }
+-
+-    pub(crate) async fn execute(
+-        &self,
+-        request: reqwest::Request,
+-    ) -> Result<reqwest::Response, reqwest::Error> {
+-        let method = request.method().clone();
+-        let url = request.url().to_string();
+-
+-        match self.execute_without_request_logging(request).await {
+-            Ok(response) => {
+-                self.log_response(&method, &url, &response);
+-                Ok(response)
+-            }
+-            Err(error) => {
+-                self.log_error(&method, &url, &error);
+-                Err(error)
+-            }
+-        }
+-    }
+-
+-    pub(crate) async fn execute_without_request_logging(
+-        &self,
+-        mut request: reqwest::Request,
+-    ) -> Result<reqwest::Response, reqwest::Error> {
+-        apply_default_headers(request.headers_mut(), &self.default_headers);
+-        request.headers_mut().extend(trace_headers());
+-        self.inner.execute(request).await
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    synthetic_transport_configured: bool,
++}
++
++impl std::fmt::Debug for TransportClient {
++    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        formatter
++            .debug_struct("TransportClient")
++            .field("request_logging", &self.request_logging)
++            .finish_non_exhaustive()
++    }
++}
++
++impl HttpClient {
++    pub fn new(inner: reqwest::Client) -> Self {
++        Self::from_parts(inner, RequestLogging::Enabled, HeaderMap::new())
++    }
++
++    /// Suppresses diagnostics for endpoints whose URLs or headers may contain credentials.
++    pub fn new_without_request_logging(inner: reqwest::Client) -> Self {
++        Self::from_parts(inner, RequestLogging::Disabled, HeaderMap::new())
++    }
++
++    /// Suppresses URL and response-header diagnostics while preserving this client's routing.
++    pub fn without_request_logging(mut self) -> Self {
++        match &mut self.backend {
++            HttpClientBackend::Direct(client) => client.request_logging = RequestLogging::Disabled,
++            HttpClientBackend::Routed(pool) => {
++                Arc::make_mut(pool).client_builder.request_logging = RequestLogging::Disabled;
++            }
++        }
++        self
++    }
++
++    pub(crate) fn from_parts(
++        inner: reqwest::Client,
++        request_logging: RequestLogging,
++        default_headers: HeaderMap,
++    ) -> Self {
++        Self {
++            backend: HttpClientBackend::Direct(TransportClient::new(
++                inner,
++                request_logging,
++                default_headers,
++            )),
++        }
++    }
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    pub(crate) fn from_parts_with_synthetic_transport(
++        inner: reqwest::Client,
++        request_logging: RequestLogging,
++        default_headers: HeaderMap,
++    ) -> Self {
++        Self {
++            backend: HttpClientBackend::Direct(TransportClient::new_with_synthetic_transport(
++                inner,
++                request_logging,
++                default_headers,
++            )),
++        }
++    }
++
++    pub fn get<U: IntoUrl>(&self, url: U) -> RequestBuilder {
++        self.request(Method::GET, url)
++    }
++
++    pub fn head<U: IntoUrl>(&self, url: U) -> RequestBuilder {
++        self.request(Method::HEAD, url)
++    }
++
++    pub fn post<U: IntoUrl>(&self, url: U) -> RequestBuilder {
++        self.request(Method::POST, url)
++    }
++
++    pub fn delete<U: IntoUrl>(&self, url: U) -> RequestBuilder {
++        self.request(Method::DELETE, url)
++    }
++
++    pub fn request<U: IntoUrl>(&self, method: Method, url: U) -> RequestBuilder {
++        match &self.backend {
++            HttpClientBackend::Direct(client) => RequestBuilder::direct(client, method, url),
++            HttpClientBackend::Routed(pool) => {
++                RequestBuilder::routed(Arc::clone(pool), method, url)
++            }
++        }
++    }
++
++    pub(crate) fn request_logging_enabled(&self) -> bool {
++        match &self.backend {
++            HttpClientBackend::Direct(client) => client.request_logging == RequestLogging::Enabled,
++            HttpClientBackend::Routed(pool) => {
++                pool.client_builder.request_logging == RequestLogging::Enabled
++            }
++        }
++    }
++}
++
++pub(crate) fn apply_default_headers(headers: &mut HeaderMap, defaults: &HeaderMap) {
++    for name in defaults.keys() {
++        if !headers.contains_key(name) {
++            for value in defaults.get_all(name) {
++                headers.append(name.clone(), value.clone());
++            }
++        }
++    }
++}
++
++impl TransportClient {
++    pub(crate) fn new(
++        inner: reqwest::Client,
++        request_logging: RequestLogging,
++        default_headers: HeaderMap,
++    ) -> Self {
++        Self {
++            inner,
++            request_logging,
++            default_headers: Arc::new(default_headers),
++            #[cfg(feature = "negi-resident-synthetic-e2e")]
++            synthetic_transport_configured: false,
++        }
++    }
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    pub(crate) fn new_with_synthetic_transport(
++        inner: reqwest::Client,
++        request_logging: RequestLogging,
++        default_headers: HeaderMap,
++    ) -> Self {
++        Self {
++            inner,
++            request_logging,
++            default_headers: Arc::new(default_headers),
++            synthetic_transport_configured: true,
++        }
++    }
++
++    pub(crate) async fn execute(
++        &self,
++        request: reqwest::Request,
++    ) -> Result<reqwest::Response, reqwest::Error> {
++        let method = request.method().clone();
++        let url = request.url().to_string();
++
++        match self.execute_without_request_logging(request).await {
++            Ok(response) => {
++                self.log_response(&method, &url, &response);
++                Ok(response)
++            }
++            Err(error) => {
++                self.log_error(&method, &url, &error);
++                Err(error)
++            }
++        }
++    }
++
++    pub(crate) async fn execute_without_request_logging(
++        &self,
++        mut request: reqwest::Request,
++    ) -> Result<reqwest::Response, reqwest::Error> {
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        if !self.synthetic_transport_configured
++            || !crate::negi_synthetic_transport::allows_request_url(request.url())
++        {
++            return Err(self.synthetic_transport_rejected_error());
++        }
++
++        apply_default_headers(request.headers_mut(), &self.default_headers);
++        request.headers_mut().extend(trace_headers());
++        self.inner.execute(request).await
++    }
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    fn synthetic_transport_rejected_error(&self) -> reqwest::Error {
++        self.inner
++            .get("[")
++            .build()
++            .expect_err("a malformed sentinel URL must remain a reqwest build error")
+     }
+ 
+     pub(crate) fn log_response(&self, method: &Method, url: &str, response: &reqwest::Response) {
+
+diff --git a/codex-rs/http-client/src/client_builder.rs b/codex-rs/http-client/src/client_builder.rs
+--- a/codex-rs/http-client/src/client_builder.rs
++++ b/codex-rs/http-client/src/client_builder.rs
+@@ -94,248 +94,359 @@
+         tls: HttpClientTlsConfig,
+     ) -> HttpClient {
+         self.tls = tls;
+-        crate::RouteAwareClientPool::with_builder(http_client_factory.clone(), route_class, self)
+-            .with_tls_backend_fallback()
+-            .into_client()
+-    }
+-
+-    /// Uses HTTP/2 for SDKs such as gRPC that require framed bidirectional bodies.
+-    pub fn http2_prior_knowledge(mut self) -> Self {
+-        // Native TLS may lack ALPN support; HTTPS HTTP/2 requires advertising h2.
+-        self.tls_backend = TlsBackend::Rustls;
+-        self.http2_prior_knowledge = true;
+-        self
+-    }
+-    pub fn new() -> Self {
+-        Self::default()
+-    }
+-
+-    /// Applies every configured value unless the request sets that header explicitly.
+-    pub fn default_headers(mut self, headers: HeaderMap) -> Self {
+-        self.default_headers = Some(headers);
+-        self
+-    }
+-
+-    pub fn without_redirects(mut self) -> Self {
+-        self.follow_redirects = false;
+-        self
+-    }
+-
+-    /// Marks the supplied flag when a redirect is encountered, preserving the default policy.
+-    /// Use a fresh flag for each operation whose retry safety depends on its redirect history.
+-    pub fn with_redirect_tracking(mut self, redirect_observed: Arc<AtomicBool>) -> Self {
+-        self.redirect_observed = Some(redirect_observed);
+-        self
+-    }
+-
+-    pub(crate) fn follows_redirects(&self) -> bool {
+-        self.follow_redirects
+-    }
+-
+-    pub(crate) fn request_logging_enabled(&self) -> bool {
+-        self.request_logging == RequestLogging::Enabled
+-    }
+-
+-    pub(crate) fn with_rustls_tls(mut self) -> Self {
+-        self.tls_backend = TlsBackend::Rustls;
+-        self
+-    }
+-
+-    /// Limits only connection establishment, not the request as a whole.
+-    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+-        self.connect_timeout = Some(timeout);
+-        self
+-    }
+-
+-    pub fn with_chatgpt_cloudflare_cookie_store(mut self) -> Self {
+-        self.chatgpt_cloudflare_cookie_store = true;
+-        self
+-    }
+-
+-    /// Uses the factory's configured ChatGPT cookies without changing proxy behavior.
+-    pub fn with_chatgpt_cookies(mut self, http_client_factory: &HttpClientFactory) -> Self {
+-        self.chatgpt_cloudflare_cookie_store = true;
+-        self.chatgpt_cookie_store = http_client_factory.chatgpt_cookie_store();
+-        self
+-    }
+-
+-    /// Suppresses request URL and response-header diagnostics.
+-    pub fn without_request_logging(mut self) -> Self {
+-        self.request_logging = RequestLogging::Disabled;
+-        self
+-    }
+-
+-    /// Builds a client that honors the [`HttpClientFactory`] outbound proxy policy.
+-    ///
+-    /// This is the preferred terminal method for product traffic. The request URL is used to
+-    /// resolve a concrete direct or proxy route when the factory is configured with
+-    /// [`crate::OutboundProxyPolicy::RespectSystemProxy`].
+-    pub fn build_respecting_outbound_proxy_policy(
+-        mut self,
+-        http_client_factory: &HttpClientFactory,
+-        request_url: &str,
+-        route_class: ClientRouteClass,
+-    ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
+-        if http_client_factory.network_policy().is_managed() {
+-            return Ok(crate::RouteAwareClientPool::with_builder(
+-                http_client_factory.clone(),
+-                route_class,
+-                self,
+-            )
+-            .into_client());
+-        }
+-        self.chatgpt_cookie_store = http_client_factory.chatgpt_cookie_store();
+-        let (builder, request_logging, default_headers) = self.into_reqwest_parts();
+-        let inner = http_client_factory.build_reqwest_client(builder, request_url, route_class)?;
+-        Ok(HttpClient::from_parts(
+-            inner,
+-            request_logging,
+-            default_headers,
+-        ))
+-    }
+-
+-    /// Builds a client for a route that was already resolved by a route-aware caller.
+-    pub(crate) fn build_for_resolved_route(
+-        mut self,
+-        http_client_factory: &HttpClientFactory,
+-        route_class: ClientRouteClass,
+-        route: &OutboundProxyRoute,
+-    ) -> Result<TransportClient, BuildRouteAwareHttpClientError> {
+-        self.chatgpt_cookie_store = http_client_factory.chatgpt_cookie_store();
+-        let explicit_roots = self.tls.root_certificate.is_some();
+-        let (builder, request_logging, default_headers) = self.into_reqwest_parts();
+-        let builder = crate::outbound_proxy::configure_builder_for_resolved_route(
+-            builder,
+-            route_class,
+-            route,
+-        )?;
+-        let inner = if explicit_roots {
+-            builder
+-                .build()
+-                .map_err(BuildRouteAwareHttpClientError::ExplicitTls)?
+-        } else {
+-            build_reqwest_client_with_custom_ca(builder)?
+-        };
+-        Ok(TransportClient::new(
+-            inner,
+-            request_logging,
+-            default_headers,
+-        ))
+-    }
+-
+-    /// Builds a client using the transport's default proxy behavior.
+-    ///
+-    /// # Legacy compatibility only
+-    ///
+-    /// This bypasses [`HttpClientFactory`] and therefore does not honor its configured outbound
+-    /// proxy policy. New product traffic must use [`Self::build_respecting_outbound_proxy_policy`]
+-    /// or [`HttpClientFactory::build_client`].
+-    #[deprecated(
+-        note = "legacy compatibility only; use HttpClientFactory::build_client or build_respecting_outbound_proxy_policy"
+-    )]
+-    pub fn build_with_transport_default_proxy(
+-        self,
+-    ) -> Result<HttpClient, BuildCustomCaTransportError> {
+-        self.build_with_proxy_routing(ProxyRouting::TransportDefault)
+-    }
+-
+-    /// Builds a client that connects directly without using a proxy.
+-    ///
+-    /// # Exceptional use only
+-    ///
+-    /// This bypasses [`HttpClientFactory`] and is appropriate only when bypassing proxy discovery
+-    /// is itself required: for example, a hermetic local test fixture, a localhost callback, or
+-    /// sandbox traffic whose egress routing is handled separately. Ordinary outbound product
+-    /// traffic must use [`Self::build_respecting_outbound_proxy_policy`] or
+-    /// [`HttpClientFactory::build_client`].
+-    pub fn build_direct(self) -> Result<HttpClient, BuildCustomCaTransportError> {
+-        self.build_with_proxy_routing(ProxyRouting::Direct)
+-    }
+-
+-    /// Builds a transport-default client while preserving the legacy custom-CA fallback.
+-    ///
+-    /// # Legacy compatibility only
+-    ///
+-    /// This preserves call sites that historically logged a custom-CA error and continued with
+-    /// system roots. New product traffic must propagate construction errors through
+-    /// [`Self::build_respecting_outbound_proxy_policy`] or [`HttpClientFactory::build_client`].
+-    #[deprecated(
+-        note = "legacy custom-CA fallback only; use HttpClientFactory::build_client or build_respecting_outbound_proxy_policy"
+-    )]
+-    pub fn build_with_transport_default_proxy_and_custom_ca_fallback(self) -> HttpClient {
+-        HttpClient {
+-            backend: HttpClientBackend::Direct(
+-                self.build_with_custom_ca_fallback(ProxyRouting::TransportDefault),
+-            ),
+-        }
+-    }
+-
+-    /// Builds a direct client while preserving the legacy custom-CA fallback.
+-    ///
+-    /// # Legacy compatibility only
+-    ///
+-    /// This combines the exceptional proxy bypass described by [`Self::build_direct`] with the
+-    /// historical behavior of logging a custom-CA error and continuing with system roots.
+-    #[deprecated(
+-        note = "legacy custom-CA fallback only; use build_direct and propagate construction errors"
+-    )]
+-    pub fn build_direct_with_custom_ca_fallback(self) -> HttpClient {
+-        HttpClient {
+-            backend: HttpClientBackend::Direct(
+-                self.build_with_custom_ca_fallback(ProxyRouting::Direct),
+-            ),
+-        }
+-    }
+-
+-    fn build_with_proxy_routing(
+-        mut self,
+-        proxy_routing: ProxyRouting,
+-    ) -> Result<HttpClient, BuildCustomCaTransportError> {
+-        let request_logging = self.request_logging;
+-        let default_headers = self.default_headers.take().unwrap_or_default();
+-        build_reqwest_client_with_custom_ca(self.reqwest_builder(proxy_routing))
+-            .map(|inner| HttpClient::from_parts(inner, request_logging, default_headers))
+-    }
+-
+-    pub(crate) fn build_with_custom_ca_fallback(
+-        self,
+-        proxy_routing: ProxyRouting,
+-    ) -> TransportClient {
+-        self.build_with_custom_ca_fallback_using(proxy_routing, build_reqwest_client_with_custom_ca)
+-    }
+-
+-    fn build_with_custom_ca_fallback_using(
+-        mut self,
+-        proxy_routing: ProxyRouting,
+-        build_with_custom_ca: impl FnOnce(
+-            reqwest::ClientBuilder,
+-        )
+-            -> Result<reqwest::Client, BuildCustomCaTransportError>,
+-    ) -> TransportClient {
+-        let request_logging = self.request_logging;
+-        let default_headers = self.default_headers.take().unwrap_or_default();
+-        let inner = match build_with_custom_ca(self.clone().reqwest_builder(proxy_routing)) {
+-            Ok(inner) => inner,
+-            Err(error) => {
+-                tracing::event!(
+-                    target: "codex_otel.log_only",
+-                    tracing::Level::WARN,
+-                    event.name = "codex.http_client.custom_ca_fallback",
+-                    "HTTP client fell back to system root certificates"
+-                );
+-                tracing::warn!(error = %error, "failed to build HTTP client with custom CA");
+-                self.reqwest_builder(proxy_routing)
+-                    .build()
+-                    .unwrap_or_else(|fallback_error| {
+-                        tracing::warn!(
+-                            error = %fallback_error,
+-                            "failed to build fallback HTTP client"
+-                        );
+-                        reqwest::Client::new()
+-                    })
+-            }
+-        };
+-        TransportClient::new(inner, request_logging, default_headers)
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        {
++            self = self.without_redirects();
++        }
++        crate::RouteAwareClientPool::with_builder(http_client_factory.clone(), route_class, self)
++            .with_tls_backend_fallback()
++            .into_client()
++    }
++
++    /// Uses HTTP/2 for SDKs such as gRPC that require framed bidirectional bodies.
++    pub fn http2_prior_knowledge(mut self) -> Self {
++        // Native TLS may lack ALPN support; HTTPS HTTP/2 requires advertising h2.
++        self.tls_backend = TlsBackend::Rustls;
++        self.http2_prior_knowledge = true;
++        self
++    }
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// Applies every configured value unless the request sets that header explicitly.
++    pub fn default_headers(mut self, headers: HeaderMap) -> Self {
++        self.default_headers = Some(headers);
++        self
++    }
++
++    pub fn without_redirects(mut self) -> Self {
++        self.follow_redirects = false;
++        self
++    }
++
++    /// Marks the supplied flag when a redirect is encountered, preserving the default policy.
++    /// Use a fresh flag for each operation whose retry safety depends on its redirect history.
++    pub fn with_redirect_tracking(mut self, redirect_observed: Arc<AtomicBool>) -> Self {
++        self.redirect_observed = Some(redirect_observed);
++        self
++    }
++
++    pub(crate) fn follows_redirects(&self) -> bool {
++        self.follow_redirects
++    }
++
++    pub(crate) fn request_logging_enabled(&self) -> bool {
++        self.request_logging == RequestLogging::Enabled
++    }
++
++    pub(crate) fn with_rustls_tls(mut self) -> Self {
++        self.tls_backend = TlsBackend::Rustls;
++        self
++    }
++
++    /// Limits only connection establishment, not the request as a whole.
++    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
++        self.connect_timeout = Some(timeout);
++        self
++    }
++
++    pub fn with_chatgpt_cloudflare_cookie_store(mut self) -> Self {
++        self.chatgpt_cloudflare_cookie_store = true;
++        self
++    }
++
++    /// Uses the factory's configured ChatGPT cookies without changing proxy behavior.
++    pub fn with_chatgpt_cookies(mut self, http_client_factory: &HttpClientFactory) -> Self {
++        self.chatgpt_cloudflare_cookie_store = true;
++        self.chatgpt_cookie_store = http_client_factory.chatgpt_cookie_store();
++        self
++    }
++
++    /// Suppresses request URL and response-header diagnostics.
++    pub fn without_request_logging(mut self) -> Self {
++        self.request_logging = RequestLogging::Disabled;
++        self
++    }
++
++    /// Builds a client that honors the [`HttpClientFactory`] outbound proxy policy.
++    ///
++    /// This is the preferred terminal method for product traffic. The request URL is used to
++    /// resolve a concrete direct or proxy route when the factory is configured with
++    /// [`crate::OutboundProxyPolicy::RespectSystemProxy`].
++    pub fn build_respecting_outbound_proxy_policy(
++        mut self,
++        http_client_factory: &HttpClientFactory,
++        request_url: &str,
++        route_class: ClientRouteClass,
++    ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        {
++            self = self.without_redirects();
++        }
++        if http_client_factory.network_policy().is_managed() {
++            return Ok(crate::RouteAwareClientPool::with_builder(
++                http_client_factory.clone(),
++                route_class,
++                self,
++            )
++            .into_client());
++        }
++        self.chatgpt_cookie_store = http_client_factory.chatgpt_cookie_store();
++        let (builder, request_logging, default_headers) = self.into_reqwest_parts();
++        let inner = http_client_factory.build_reqwest_client(builder, request_url, route_class)?;
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let client = if crate::negi_synthetic_transport::is_installed() {
++            HttpClient::from_parts_with_synthetic_transport(inner, request_logging, default_headers)
++        } else {
++            HttpClient::from_parts(inner, request_logging, default_headers)
++        };
++
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let client = HttpClient::from_parts(inner, request_logging, default_headers);
++
++        Ok(client)
++    }
++
++    /// Builds a client for a route that was already resolved by a route-aware caller.
++    pub(crate) fn build_for_resolved_route(
++        mut self,
++        http_client_factory: &HttpClientFactory,
++        route_class: ClientRouteClass,
++        route: &OutboundProxyRoute,
++    ) -> Result<TransportClient, BuildRouteAwareHttpClientError> {
++        self.chatgpt_cookie_store = http_client_factory.chatgpt_cookie_store();
++        let explicit_roots = self.tls.root_certificate.is_some();
++        let (builder, request_logging, default_headers) = self.into_reqwest_parts();
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let (builder, synthetic_transport_configured) =
++            crate::outbound_proxy::configure_builder_for_resolved_route_with_synthetic_transport(
++                builder,
++                route_class,
++                route,
++            )?;
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let builder = crate::outbound_proxy::configure_builder_for_resolved_route(
++            builder,
++            route_class,
++            route,
++        )?;
++        let inner = if explicit_roots {
++            builder
++                .build()
++                .map_err(BuildRouteAwareHttpClientError::ExplicitTls)?
++        } else {
++            build_reqwest_client_with_custom_ca(builder)?
++        };
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let transport_client = if synthetic_transport_configured {
++            TransportClient::new_with_synthetic_transport(inner, request_logging, default_headers)
++        } else {
++            TransportClient::new(inner, request_logging, default_headers)
++        };
++
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let transport_client = TransportClient::new(inner, request_logging, default_headers);
++
++        Ok(transport_client)
++    }
++
++    /// Builds a client using the transport's default proxy behavior.
++    ///
++    /// # Legacy compatibility only
++    ///
++    /// This bypasses [`HttpClientFactory`] and therefore does not honor its configured outbound
++    /// proxy policy. New product traffic must use [`Self::build_respecting_outbound_proxy_policy`]
++    /// or [`HttpClientFactory::build_client`].
++    #[deprecated(
++        note = "legacy compatibility only; use HttpClientFactory::build_client or build_respecting_outbound_proxy_policy"
++    )]
++    pub fn build_with_transport_default_proxy(
++        self,
++    ) -> Result<HttpClient, BuildCustomCaTransportError> {
++        self.build_with_proxy_routing(ProxyRouting::TransportDefault)
++    }
++
++    /// Builds a client that connects directly without using a proxy.
++    ///
++    /// # Exceptional use only
++    ///
++    /// This bypasses [`HttpClientFactory`] and is appropriate only when bypassing proxy discovery
++    /// is itself required: for example, a hermetic local test fixture, a localhost callback, or
++    /// sandbox traffic whose egress routing is handled separately. Ordinary outbound product
++    /// traffic must use [`Self::build_respecting_outbound_proxy_policy`] or
++    /// [`HttpClientFactory::build_client`].
++    pub fn build_direct(self) -> Result<HttpClient, BuildCustomCaTransportError> {
++        self.build_with_proxy_routing(ProxyRouting::Direct)
++    }
++
++    /// Builds a transport-default client while preserving the legacy custom-CA fallback.
++    ///
++    /// # Legacy compatibility only
++    ///
++    /// This preserves call sites that historically logged a custom-CA error and continued with
++    /// system roots. New product traffic must propagate construction errors through
++    /// [`Self::build_respecting_outbound_proxy_policy`] or [`HttpClientFactory::build_client`].
++    #[deprecated(
++        note = "legacy custom-CA fallback only; use HttpClientFactory::build_client or build_respecting_outbound_proxy_policy"
++    )]
++    pub fn build_with_transport_default_proxy_and_custom_ca_fallback(self) -> HttpClient {
++        HttpClient {
++            backend: HttpClientBackend::Direct(
++                self.build_with_custom_ca_fallback(ProxyRouting::TransportDefault),
++            ),
++        }
++    }
++
++    /// Builds a direct client while preserving the legacy custom-CA fallback.
++    ///
++    /// # Legacy compatibility only
++    ///
++    /// This combines the exceptional proxy bypass described by [`Self::build_direct`] with the
++    /// historical behavior of logging a custom-CA error and continuing with system roots.
++    #[deprecated(
++        note = "legacy custom-CA fallback only; use build_direct and propagate construction errors"
++    )]
++    pub fn build_direct_with_custom_ca_fallback(self) -> HttpClient {
++        HttpClient {
++            backend: HttpClientBackend::Direct(
++                self.build_with_custom_ca_fallback(ProxyRouting::Direct),
++            ),
++        }
++    }
++
++    fn build_with_proxy_routing(
++        self,
++        proxy_routing: ProxyRouting,
++    ) -> Result<HttpClient, BuildCustomCaTransportError> {
++        self.build_with_proxy_routing_using(proxy_routing, build_reqwest_client_with_custom_ca)
++    }
++
++    fn build_with_proxy_routing_using(
++        mut self,
++        proxy_routing: ProxyRouting,
++        build_with_custom_ca: impl FnOnce(
++            reqwest::ClientBuilder,
++        )
++            -> Result<reqwest::Client, BuildCustomCaTransportError>,
++    ) -> Result<HttpClient, BuildCustomCaTransportError> {
++        let request_logging = self.request_logging;
++        let default_headers = self.default_headers.take().unwrap_or_default();
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let (builder, synthetic_transport_configured) =
++            self.reqwest_builder_with_synthetic_transport(proxy_routing);
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let builder = self.reqwest_builder(proxy_routing);
++
++        let inner = build_with_custom_ca(builder)?;
++
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let client = if synthetic_transport_configured {
++            HttpClient::from_parts_with_synthetic_transport(inner, request_logging, default_headers)
++        } else {
++            HttpClient::from_parts(inner, request_logging, default_headers)
++        };
++
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let client = HttpClient::from_parts(inner, request_logging, default_headers);
++
++        Ok(client)
++    }
++
++    pub(crate) fn build_with_custom_ca_fallback(
++        self,
++        proxy_routing: ProxyRouting,
++    ) -> TransportClient {
++        self.build_with_custom_ca_fallback_using(proxy_routing, build_reqwest_client_with_custom_ca)
++    }
++
++    fn build_with_custom_ca_fallback_using(
++        mut self,
++        proxy_routing: ProxyRouting,
++        build_with_custom_ca: impl FnOnce(
++            reqwest::ClientBuilder,
++        )
++            -> Result<reqwest::Client, BuildCustomCaTransportError>,
++    ) -> TransportClient {
++        let request_logging = self.request_logging;
++        let default_headers = self.default_headers.take().unwrap_or_default();
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let (builder, custom_ca_transport_configured) = self
++            .clone()
++            .reqwest_builder_with_synthetic_transport(proxy_routing);
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let builder = self.clone().reqwest_builder(proxy_routing);
++
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let mut synthetic_transport_configured = false;
++
++        let inner = match build_with_custom_ca(builder) {
++            Ok(inner) => {
++                #[cfg(feature = "negi-resident-synthetic-e2e")]
++                {
++                    synthetic_transport_configured = custom_ca_transport_configured;
++                }
++                inner
++            }
++            Err(error) => {
++                tracing::event!(
++                    target: "codex_otel.log_only",
++                    tracing::Level::WARN,
++                    event.name = "codex.http_client.custom_ca_fallback",
++                    "HTTP client fell back to system root certificates"
++                );
++                tracing::warn!(error = %error, "failed to build HTTP client with custom CA");
++
++                #[cfg(feature = "negi-resident-synthetic-e2e")]
++                let (fallback_builder, fallback_transport_configured) =
++                    self.reqwest_builder_with_synthetic_transport(proxy_routing);
++                #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++                let fallback_builder = self.reqwest_builder(proxy_routing);
++
++                match fallback_builder.build() {
++                    Ok(inner) => {
++                        #[cfg(feature = "negi-resident-synthetic-e2e")]
++                        {
++                            synthetic_transport_configured = fallback_transport_configured;
++                        }
++                        inner
++                    }
++                    Err(fallback_error) => {
++                        tracing::warn!(
++                            error = %fallback_error,
++                            "failed to build fallback HTTP client"
++                        );
++                        #[cfg(feature = "negi-resident-synthetic-e2e")]
++                        {
++                            synthetic_transport_configured = false;
++                        }
++                        reqwest::Client::new()
++                    }
++                }
++            }
++        };
++
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        let transport_client = if synthetic_transport_configured {
++            TransportClient::new_with_synthetic_transport(inner, request_logging, default_headers)
++        } else {
++            TransportClient::new(inner, request_logging, default_headers)
++        };
++
++        #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++        let transport_client = TransportClient::new(inner, request_logging, default_headers);
++
++        transport_client
++    }
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    fn reqwest_builder_with_synthetic_transport(
++        self,
++        proxy_routing: ProxyRouting,
++    ) -> (reqwest::ClientBuilder, bool) {
++        crate::negi_synthetic_transport::configure_reqwest_builder(
++            self.reqwest_builder(proxy_routing),
++        )
+     }
+ 
+     fn into_reqwest_parts(mut self) -> (reqwest::ClientBuilder, RequestLogging, HeaderMap) {
+
+diff --git a/codex-rs/http-client/src/client_builder_tests.rs b/codex-rs/http-client/src/client_builder_tests.rs
+--- a/codex-rs/http-client/src/client_builder_tests.rs
++++ b/codex-rs/http-client/src/client_builder_tests.rs
+@@ -2,55 +2,399 @@
+ use http::HeaderValue;
+ use std::io::Read;
+ use std::io::Write;
+-use std::path::PathBuf;
+-
+-#[tokio::test]
+-async fn custom_ca_fallback_preserves_builder_configuration() {
+-    let listener =
+-        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("HTTP listener should bind");
+-    let address = listener
+-        .local_addr()
+-        .expect("HTTP listener should have an address");
+-    let server = std::thread::spawn(move || {
+-        let (mut stream, _) = listener.accept().expect("HTTP listener should accept");
+-        let mut request = Vec::new();
+-        let mut chunk = [0_u8; 1024];
+-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+-            let bytes_read = stream.read(&mut chunk).expect("HTTP request should read");
+-            assert!(bytes_read > 0, "HTTP request should include headers");
+-            request.extend_from_slice(&chunk[..bytes_read]);
+-        }
+-        stream
+-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+-            .expect("HTTP listener should write response");
+-        String::from_utf8(request).expect("HTTP request should be UTF-8")
+-    });
+-    let mut headers = HeaderMap::new();
+-    headers.insert("x-builder-test", HeaderValue::from_static("preserved"));
+-    let client = HttpClientBuilder::new()
+-        .default_headers(headers)
+-        .build_with_custom_ca_fallback_using(ProxyRouting::Direct, |_| {
+-            Err(BuildCustomCaTransportError::InvalidCaFile {
+-                source_env: "TEST_CA_ENV",
+-                path: PathBuf::from("invalid-test-ca.pem"),
+-                detail: "synthetic invalid CA".to_string(),
+-            })
+-        });
+-
+-    let client = HttpClient {
+-        backend: HttpClientBackend::Direct(client),
+-    };
+-
+-    let response = client
+-        .get(format!("http://{address}/fallback"))
+-        .send()
+-        .await
+-        .expect("fallback client should send request");
+-    assert!(response.status().is_success());
+-    let request = server.join().expect("HTTP listener should finish");
+-    assert!(
+-        request
+-            .lines()
+-            .any(|line| line.eq_ignore_ascii_case("x-builder-test: preserved"))
+-    );
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++use std::net::SocketAddr;
++use std::path::PathBuf;
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++use std::sync::Arc;
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++use std::thread;
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++use std::time::Duration;
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++use std::time::Instant;
++
++#[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++#[tokio::test]
++async fn custom_ca_fallback_preserves_builder_configuration() {
++    let listener =
++        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("HTTP listener should bind");
++    let address = listener
++        .local_addr()
++        .expect("HTTP listener should have an address");
++    let server = std::thread::spawn(move || {
++        let (mut stream, _) = listener.accept().expect("HTTP listener should accept");
++        let mut request = Vec::new();
++        let mut chunk = [0_u8; 1024];
++        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
++            let bytes_read = stream.read(&mut chunk).expect("HTTP request should read");
++            assert!(bytes_read > 0, "HTTP request should include headers");
++            request.extend_from_slice(&chunk[..bytes_read]);
++        }
++        stream
++            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
++            .expect("HTTP listener should write response");
++        String::from_utf8(request).expect("HTTP request should be UTF-8")
++    });
++    let mut headers = HeaderMap::new();
++    headers.insert("x-builder-test", HeaderValue::from_static("preserved"));
++    let client = HttpClientBuilder::new()
++        .default_headers(headers)
++        .build_with_custom_ca_fallback_using(ProxyRouting::Direct, |_| {
++            Err(BuildCustomCaTransportError::InvalidCaFile {
++                source_env: "TEST_CA_ENV",
++                path: PathBuf::from("invalid-test-ca.pem"),
++                detail: "synthetic invalid CA".to_string(),
++            })
++        });
++
++    let client = HttpClient {
++        backend: HttpClientBackend::Direct(client),
++    };
++
++    let response = client
++        .get(format!("http://{address}/fallback"))
++        .send()
++        .await
++        .expect("fallback client should send request");
++    assert!(response.status().is_success());
++    let request = server.join().expect("HTTP listener should finish");
++    assert!(
++        request
++            .lines()
++            .any(|line| line.eq_ignore_ascii_case("x-builder-test: preserved"))
++    );
++}
++
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++struct SyntheticLegacyObservedRequest {
++    sni: String,
++    request: String,
++}
++
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++fn spawn_synthetic_legacy_tls_fixture() -> (
++    SocketAddr,
++    thread::JoinHandle<std::io::Result<Vec<SyntheticLegacyObservedRequest>>>,
++) {
++    use rcgen::BasicConstraints;
++    use rcgen::CertificateParams;
++    use rcgen::CertifiedIssuer;
++    use rcgen::DnType;
++    use rcgen::ExtendedKeyUsagePurpose;
++    use rcgen::IsCa;
++    use rcgen::KeyPair;
++    use rcgen::KeyUsagePurpose;
++    use std::io;
++    use std::net::TcpListener;
++
++    codex_utils_rustls_provider::ensure_rustls_crypto_provider();
++
++    let mut root_params = CertificateParams::default();
++    root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
++    root_params
++        .distinguished_name
++        .push(DnType::CommonName, "Negi synthetic legacy test CA");
++    root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
++    let root = CertifiedIssuer::self_signed(root_params, KeyPair::generate().unwrap()).unwrap();
++
++    let leaf_key = KeyPair::generate().unwrap();
++    let mut leaf_params = CertificateParams::new(vec![
++        "chatgpt.com".to_string(),
++        "us.chatgpt.com".to_string(),
++    ])
++    .unwrap();
++    leaf_params
++        .distinguished_name
++        .push(DnType::CommonName, "chatgpt.com");
++    leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
++    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
++    let leaf = leaf_params.signed_by(&leaf_key, &root).unwrap();
++    let server_config = Arc::new(
++        rustls::ServerConfig::builder()
++            .with_no_client_auth()
++            .with_single_cert(vec![leaf.der().clone()], leaf_key.into())
++            .unwrap(),
++    );
++
++    let listener = TcpListener::bind(("127.0.0.1", 443))
++        .expect("synthetic HTTPS fixture requires 127.0.0.1:443 to be available");
++    listener.set_nonblocking(true).unwrap();
++    let fixture_socket = listener.local_addr().unwrap();
++    crate::negi_synthetic_transport::install(fixture_socket, root.der().as_ref())
++        .expect("synthetic transport should install before any client is built");
++
++    let server = thread::spawn(move || -> io::Result<Vec<SyntheticLegacyObservedRequest>> {
++        let mut observed = Vec::new();
++        let accept_deadline = Instant::now() + Duration::from_secs(30);
++        let mut extra_request_deadline = None;
++
++        loop {
++            match listener.accept() {
++                Ok((stream, _)) => {
++                    stream.set_nonblocking(false)?;
++                    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
++                    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
++
++                    let connection = rustls::ServerConnection::new(Arc::clone(&server_config))
++                        .map_err(io::Error::other)?;
++                    let mut tls = rustls::StreamOwned::new(connection, stream);
++                    let mut request = Vec::new();
++                    let mut chunk = [0_u8; 1_024];
++                    let header_end = loop {
++                        let bytes_read = tls.read(&mut chunk)?;
++                        if bytes_read == 0 {
++                            return Err(io::Error::new(
++                                io::ErrorKind::UnexpectedEof,
++                                "TLS client closed before sending request headers",
++                            ));
++                        }
++                        request.extend_from_slice(&chunk[..bytes_read]);
++                        if let Some(header_end) =
++                            request.windows(4).position(|window| window == b"\r\n\r\n")
++                        {
++                            break header_end + 4;
++                        }
++                    };
++
++                    let headers =
++                        std::str::from_utf8(&request[..header_end]).map_err(io::Error::other)?;
++                    let content_length = headers
++                        .lines()
++                        .find_map(|line| {
++                            let (name, value) = line.split_once(':')?;
++                            name.eq_ignore_ascii_case("content-length")
++                                .then_some(value.trim())
++                        })
++                        .unwrap_or("0")
++                        .parse::<usize>()
++                        .map_err(io::Error::other)?;
++                    while request.len() < header_end + content_length {
++                        let bytes_read = tls.read(&mut chunk)?;
++                        if bytes_read == 0 {
++                            return Err(io::Error::new(
++                                io::ErrorKind::UnexpectedEof,
++                                "TLS client closed before sending request body",
++                            ));
++                        }
++                        request.extend_from_slice(&chunk[..bytes_read]);
++                    }
++
++                    let request = String::from_utf8(request).map_err(io::Error::other)?;
++                    let sni = tls.conn.server_name().unwrap_or_default().to_string();
++                    let first_line = request.lines().next().unwrap_or_default();
++                    let response = if first_line.starts_with("GET /legacy-default-redirect ") {
++                        b"HTTP/1.1 302 Found\r\nLocation: https://chatgpt.com/legacy-redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice()
++                    } else {
++                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
++                            .as_slice()
++                    };
++                    tls.write_all(response)?;
++                    tls.flush()?;
++                    observed.push(SyntheticLegacyObservedRequest { sni, request });
++                    if observed.len() == 4 {
++                        extra_request_deadline = Some(Instant::now() + Duration::from_millis(300));
++                    }
++                }
++                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
++                    if extra_request_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
++                        break;
++                    }
++                    if Instant::now() >= accept_deadline {
++                        break;
++                    }
++                    thread::sleep(Duration::from_millis(5));
++                }
++                Err(error) => return Err(error),
++            }
++        }
++
++        Ok(observed)
++    });
++
++    (fixture_socket, server)
++}
++
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++fn synthetic_legacy_builder_with_header(value: &'static str) -> HttpClientBuilder {
++    let mut headers = HeaderMap::new();
++    headers.insert("x-builder-fixture", HeaderValue::from_static(value));
++    HttpClientBuilder::new().default_headers(headers)
++}
++
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++fn build_then_force_custom_ca_error(
++    builder: reqwest::ClientBuilder,
++) -> Result<reqwest::Client, BuildCustomCaTransportError> {
++    let _first_attempt = builder
++        .build()
++        .map_err(BuildCustomCaTransportError::BuildClientWithSystemRoots)?;
++    Err(BuildCustomCaTransportError::InvalidCaFile {
++        source_env: "TEST_CA_ENV",
++        path: PathBuf::from("invalid-test-ca.pem"),
++        detail: "synthetic forced CA fallback".to_string(),
++    })
++}
++
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++#[tokio::test]
++#[allow(deprecated)]
++async fn synthetic_legacy_builders_route_loopback_tls_and_reject_unmarked_clients() {
++    // Installation is process-global and one-shot, so cover all legacy paths in this exact test.
++    let (fixture_socket, server) = spawn_synthetic_legacy_tls_fixture();
++
++    let default_client = synthetic_legacy_builder_with_header("legacy-default")
++        .build_with_proxy_routing_using(ProxyRouting::TransportDefault, |builder| {
++            builder
++                .build()
++                .map_err(BuildCustomCaTransportError::BuildClientWithSystemRoots)
++        })
++        .expect("default legacy builder should configure the synthetic transport");
++    let default_response = default_client
++        .get("https://chatgpt.com/legacy-default-redirect")
++        .send()
++        .await
++        .expect("default legacy request should reach the loopback TLS fixture");
++    assert_eq!(default_response.status().as_u16(), 302);
++
++    let direct_client = synthetic_legacy_builder_with_header("legacy-direct")
++        .build_with_proxy_routing_using(ProxyRouting::Direct, |builder| {
++            builder
++                .build()
++                .map_err(BuildCustomCaTransportError::BuildClientWithSystemRoots)
++        })
++        .expect("direct legacy builder should configure the synthetic transport");
++    let direct_response = direct_client
++        .get("https://us.chatgpt.com/legacy-direct")
++        .send()
++        .await
++        .expect("direct legacy request should reach the loopback TLS fixture");
++    assert!(direct_response.status().is_success());
++
++    let fallback_default_transport =
++        synthetic_legacy_builder_with_header("legacy-fallback-default")
++            .build_with_custom_ca_fallback_using(
++                ProxyRouting::TransportDefault,
++                build_then_force_custom_ca_error,
++            );
++    let fallback_default_client = HttpClient {
++        backend: HttpClientBackend::Direct(fallback_default_transport),
++    };
++    let fallback_default_response = fallback_default_client
++        .post("https://chatgpt.com/backend-api/codex/responses")
++        .header("x-model-route", "fallback-default")
++        .body("model-body")
++        .send()
++        .await
++        .expect("default custom-CA fallback should reach the loopback TLS fixture");
++    assert!(fallback_default_response.status().is_success());
++
++    let fallback_direct_transport = synthetic_legacy_builder_with_header("legacy-fallback-direct")
++        .build_with_custom_ca_fallback_using(
++            ProxyRouting::Direct,
++            build_then_force_custom_ca_error,
++        );
++    let fallback_direct_client = HttpClient {
++        backend: HttpClientBackend::Direct(fallback_direct_transport),
++    };
++    let fallback_direct_response = fallback_direct_client
++        .post("https://us.chatgpt.com/backend-api/codex/responses/direct")
++        .header("x-model-route", "fallback-direct")
++        .body("direct-model-body")
++        .send()
++        .await
++        .expect("direct custom-CA fallback should reach the loopback TLS fixture");
++    assert!(fallback_direct_response.status().is_success());
++
++    let raw_client = reqwest::Client::builder()
++        .no_proxy()
++        .resolve("chatgpt.com", fixture_socket)
++        .build()
++        .expect("raw-client rejection probe should build");
++    let raw_client_error = HttpClient::new(raw_client)
++        .get("https://chatgpt.com/raw-client")
++        .send()
++        .await
++        .expect_err("unmarked clients must be rejected before transport");
++    assert!(raw_client_error.is_builder(), "{raw_client_error:?}");
++
++    let observed = server
++        .join()
++        .expect("loopback TLS fixture thread should finish")
++        .expect("loopback TLS fixture should serve all legacy requests");
++    assert_eq!(
++        observed.len(),
++        4,
++        "raw or redirected requests must not arrive"
++    );
++
++    let expected_hosts = [
++        "chatgpt.com",
++        "us.chatgpt.com",
++        "chatgpt.com",
++        "us.chatgpt.com",
++    ];
++    let expected_request_lines = [
++        "GET /legacy-default-redirect ",
++        "GET /legacy-direct ",
++        "POST /backend-api/codex/responses ",
++        "POST /backend-api/codex/responses/direct ",
++    ];
++    let expected_builder_headers = [
++        "legacy-default",
++        "legacy-direct",
++        "legacy-fallback-default",
++        "legacy-fallback-direct",
++    ];
++    for (index, request) in observed.iter().enumerate() {
++        let expected_host = expected_hosts[index];
++        assert_eq!(request.sni, expected_host);
++        assert!(
++            request
++                .request
++                .lines()
++                .next()
++                .is_some_and(|line| line.starts_with(expected_request_lines[index])),
++            "unexpected request line: {}",
++            request.request.lines().next().unwrap_or_default()
++        );
++        let host_header = request
++            .request
++            .lines()
++            .find_map(|line| {
++                let (name, value) = line.split_once(':')?;
++                name.eq_ignore_ascii_case("host").then_some(value.trim())
++            })
++            .expect("request should preserve the official Host header");
++        assert!(
++            host_header.eq_ignore_ascii_case(expected_host)
++                || host_header.eq_ignore_ascii_case(&format!("{expected_host}:443")),
++            "unexpected Host header: {host_header}"
++        );
++        let builder_header = request
++            .request
++            .lines()
++            .find_map(|line| {
++                let (name, value) = line.split_once(':')?;
++                name.eq_ignore_ascii_case("x-builder-fixture")
++                    .then_some(value.trim())
++            })
++            .expect("builder default header should be preserved");
++        assert_eq!(builder_header, expected_builder_headers[index]);
++    }
++
++    assert!(
++        observed[2]
++            .request
++            .to_ascii_lowercase()
++            .contains("x-model-route: fallback-default\r\n")
++    );
++    assert!(observed[2].request.ends_with("model-body"));
++    assert!(
++        observed[3]
++            .request
++            .to_ascii_lowercase()
++            .contains("x-model-route: fallback-direct\r\n")
++    );
++    assert!(observed[3].request.ends_with("direct-model-body"));
+ }
+
+diff --git a/codex-rs/http-client/src/lib.rs b/codex-rs/http-client/src/lib.rs
+--- a/codex-rs/http-client/src/lib.rs
++++ b/codex-rs/http-client/src/lib.rs
+@@ -18,6 +18,12 @@
+ mod tls_backend_fallback;
+ mod transport;
+ 
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++pub mod negi_synthetic_transport;
++
++/// Reports whether the synthetic resident E2E transport feature is enabled in this build.
++pub const SYNTHETIC_TRANSPORT_ENABLED: bool = cfg!(feature = "negi-resident-synthetic-e2e");
++
+ pub use crate::chatgpt_cloudflare_cookies::with_chatgpt_cloudflare_cookie_store;
+ pub use crate::chatgpt_hosts::is_allowed_chatgpt_host;
+ pub use crate::client::HttpClient;
+
+diff --git a/codex-rs/http-client/src/negi_account_identity.rs b/codex-rs/http-client/src/negi_account_identity.rs
+--- a/codex-rs/http-client/src/negi_account_identity.rs
++++ b/codex-rs/http-client/src/negi_account_identity.rs
+@@ -103,359 +103,372 @@
+ }
+ 
+ fn build_client() -> Result<reqwest::Client, NegiAccountIdentityError> {
+-    common_client_builder()
+-        .build()
+-        .map_err(|_| NegiAccountIdentityError::ClientBuild)
+-}
+-
+-fn common_client_builder() -> reqwest::ClientBuilder {
+-    ensure_rustls_crypto_provider();
+-    reqwest::Client::builder()
+-        .connect_timeout(CONNECT_TIMEOUT)
+-        .timeout(TOTAL_TIMEOUT)
+-        .no_proxy()
+-        .redirect(reqwest::redirect::Policy::none())
+-        .https_only(true)
+-        .use_rustls_tls()
+-        .tls_built_in_native_certs(false)
+-        .tls_built_in_webpki_certs(true)
+-        .retry(reqwest::retry::never())
+-}
+-
+-fn validate_access_token(access_token: &str) -> Result<(), NegiAccountIdentityError> {
+-    if is_safe_header_value(access_token, MAX_ACCESS_TOKEN_BYTES) {
+-        Ok(())
+-    } else {
+-        Err(NegiAccountIdentityError::InvalidAccessToken)
+-    }
+-}
+-
+-fn validate_selected_account_id(
+-    selected_account_id: Option<&str>,
+-) -> Result<(), NegiAccountIdentityError> {
+-    match selected_account_id {
+-        Some(account_id) if is_safe_header_value(account_id, MAX_ACCOUNT_ID_BYTES) => Ok(()),
+-        Some(_) => Err(NegiAccountIdentityError::InvalidSelectedAccountId),
+-        None => Ok(()),
+-    }
+-}
+-
+-fn is_safe_header_value(value: &str, max_bytes: usize) -> bool {
+-    !value.is_empty()
+-        && value.len() <= max_bytes
+-        && value
+-            .bytes()
+-            .all(|byte| byte.is_ascii() && !byte.is_ascii_control() && !byte.is_ascii_whitespace())
+-}
+-
+-fn build_request(
+-    mut request: reqwest::RequestBuilder,
+-    access_token: &str,
+-    selected_account_id: Option<&str>,
+-) -> Result<reqwest::RequestBuilder, NegiAccountIdentityError> {
+-    validate_access_token(access_token)?;
+-    validate_selected_account_id(selected_account_id)?;
+-
+-    request = request
+-        .header(ACCEPT, HeaderValue::from_static("application/json"))
+-        .header(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE))
+-        .header("originator", HeaderValue::from_static(ORIGINATOR_VALUE));
+-
+-    let authorization = HeaderValue::from_str(&format!("{AUTHORIZATION_PREFIX}{access_token}"))
+-        .map_err(|_| NegiAccountIdentityError::InvalidAccessToken)?;
+-    let mut authorization = authorization;
+-    authorization.set_sensitive(true);
+-    request = request.header(AUTHORIZATION, authorization);
+-
+-    if let Some(account_id) = selected_account_id {
+-        let mut account_id = HeaderValue::from_str(account_id)
+-            .map_err(|_| NegiAccountIdentityError::InvalidSelectedAccountId)?;
+-        account_id.set_sensitive(true);
+-        request = request.header("chatgpt-account-id", account_id);
+-    }
+-
+-    Ok(request)
+-}
+-
+-async fn execute_request(
+-    request: reqwest::RequestBuilder,
+-    total_timeout: Duration,
+-) -> Result<NegiAccountIdentity, NegiAccountIdentityError> {
+-    let operation = async {
+-        let response = request.send().await.map_err(|error| {
+-            if error.is_timeout() {
+-                NegiAccountIdentityError::Timeout
+-            } else {
+-                NegiAccountIdentityError::RequestFailed
+-            }
+-        })?;
+-
+-        if response
+-            .content_length()
+-            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+-        {
+-            return Err(NegiAccountIdentityError::ResponseTooLarge);
+-        }
+-
+-        let status = response.status();
+-        let mut body = Vec::new();
+-        let mut stream = response.bytes_stream();
+-        while let Some(chunk) = stream.next().await {
+-            let chunk = chunk.map_err(|error| {
+-                if error.is_timeout() {
+-                    NegiAccountIdentityError::Timeout
+-                } else {
+-                    NegiAccountIdentityError::ResponseRead
+-                }
+-            })?;
+-            if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
+-                return Err(NegiAccountIdentityError::ResponseTooLarge);
+-            }
+-            body.extend_from_slice(&chunk);
+-        }
+-
+-        if !status.is_success() {
+-            return Err(NegiAccountIdentityError::NonSuccessResponse);
+-        }
+-
+-        let response: WireAccountIdentity =
+-            serde_json::from_slice(&body).map_err(|_| NegiAccountIdentityError::InvalidResponse)?;
+-        if !is_safe_header_value(&response.account_id, MAX_ACCOUNT_ID_BYTES) {
+-            return Err(NegiAccountIdentityError::InvalidResponse);
+-        }
+-
+-        Ok(NegiAccountIdentity {
+-            account_id: response.account_id,
+-        })
+-    };
+-
+-    tokio::time::timeout(total_timeout, operation)
+-        .await
+-        .map_err(|_| NegiAccountIdentityError::Timeout)?
+-}
+-
+-#[derive(Deserialize)]
+-struct WireAccountIdentity {
+-    account_id: String,
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    use rcgen::generate_simple_self_signed;
+-    use rustls::ServerConfig;
+-    use rustls::ServerConnection;
+-    use rustls::StreamOwned;
+-    use rustls_pki_types::CertificateDer;
+-    use rustls_pki_types::PrivateKeyDer;
+-    use std::io;
+-    use std::io::Read;
+-    use std::io::Write;
+-    use std::net::TcpListener;
+-    use std::sync::Arc;
+-    use std::sync::mpsc;
+-    use std::thread;
+-
+-    struct TlsFixture {
+-        endpoint: String,
+-        certificate: CertificateDer<'static>,
+-        request: mpsc::Receiver<String>,
+-        server: thread::JoinHandle<io::Result<()>>,
+-    }
+-
+-    fn test_client(certificate: &CertificateDer<'static>) -> reqwest::Client {
+-        common_client_builder()
+-            .add_root_certificate(
+-                reqwest::Certificate::from_der(certificate.as_ref())
+-                    .expect("test certificate should parse"),
+-            )
+-            .build()
+-            .expect("test account identity client should build")
+-    }
+-
+-    fn spawn_tls_fixture(response: Vec<u8>, delay: Option<Duration>) -> TlsFixture {
+-        ensure_rustls_crypto_provider();
+-        let certified = generate_simple_self_signed(vec!["127.0.0.1".to_string()])
+-            .expect("test certificate should generate");
+-        let certificate = certified.cert.der().clone();
+-        let private_key = PrivateKeyDer::from(certified.signing_key);
+-        let server_config = Arc::new(
+-            ServerConfig::builder()
+-                .with_no_client_auth()
+-                .with_single_cert(vec![certificate.clone()], private_key)
+-                .expect("test server certificate should configure"),
+-        );
+-
+-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("test TLS listener should bind");
+-        listener
+-            .set_nonblocking(true)
+-            .expect("test listener should be nonblocking");
+-        let address = listener
+-            .local_addr()
+-            .expect("test TLS listener should have an address");
+-        let (request_tx, request_rx) = mpsc::channel();
+-        let server = thread::spawn(move || {
+-            let accept_deadline = std::time::Instant::now() + Duration::from_secs(5);
+-            let (stream, _) = loop {
+-                match listener.accept() {
+-                    Ok(connection) => break connection,
+-                    Err(error)
+-                        if error.kind() == io::ErrorKind::WouldBlock
+-                            && std::time::Instant::now() < accept_deadline =>
+-                    {
+-                        thread::sleep(Duration::from_millis(5));
+-                    }
+-                    Err(error) => return Err(error),
+-                }
+-            };
+-            stream.set_nonblocking(false)?;
+-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+-            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+-            let connection = ServerConnection::new(server_config).map_err(io::Error::other)?;
+-            let mut tls = StreamOwned::new(connection, stream);
+-
+-            let mut request = Vec::new();
+-            let mut chunk = [0_u8; 1_024];
+-            loop {
+-                let bytes_read = tls.read(&mut chunk)?;
+-                if bytes_read == 0 {
+-                    return Err(io::Error::new(
+-                        io::ErrorKind::UnexpectedEof,
+-                        "TLS client closed before sending headers",
+-                    ));
+-                }
+-                request.extend_from_slice(&chunk[..bytes_read]);
+-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+-                    break;
+-                }
+-            }
+-            request_tx
+-                .send(String::from_utf8_lossy(&request).into_owned())
+-                .map_err(|_| {
+-                    io::Error::new(io::ErrorKind::BrokenPipe, "request receiver closed")
+-                })?;
+-            if let Some(delay) = delay {
+-                thread::sleep(delay);
+-            }
+-            tls.write_all(&response)?;
+-            tls.flush()?;
+-            Ok(())
+-        });
+-
+-        TlsFixture {
+-            endpoint: format!(
+-                "https://127.0.0.1:{}/backend-api/wham/usage",
+-                address.port()
+-            ),
+-            certificate,
+-            request: request_rx,
+-            server,
+-        }
+-    }
+-
+-    async fn read_from_fixture(
+-        fixture: &TlsFixture,
+-        access_token: &str,
+-        selected_account_id: Option<&str>,
+-    ) -> Result<NegiAccountIdentity, NegiAccountIdentityError> {
+-        let client = test_client(&fixture.certificate);
+-        let request = build_request(
+-            client.get(&fixture.endpoint),
+-            access_token,
+-            selected_account_id,
+-        )
+-        .expect("test request headers should build");
+-        execute_request(request, TOTAL_TIMEOUT).await
+-    }
+-
+-    fn response(body: &str) -> Vec<u8> {
+-        format!(
+-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+-            body.len(),
+-            body
+-        )
+-        .into_bytes()
+-    }
+-
+-    #[tokio::test]
+-    async fn reads_identity_once_with_fixed_headers() {
+-        let fixture = spawn_tls_fixture(response(r#"{"account_id":"account-a"}"#), None);
+-        let debug_client = test_client(&fixture.certificate);
+-        let debug_request = build_request(
+-            debug_client.get(&fixture.endpoint),
+-            "token-value",
+-            Some("selected-a"),
+-        )
+-        .expect("test request headers should build")
+-        .build()
+-        .expect("test request should build");
+-        assert!(
+-            debug_request
+-                .headers()
+-                .get(AUTHORIZATION)
+-                .expect("authorization header should exist")
+-                .is_sensitive()
+-        );
+-        assert!(
+-            debug_request
+-                .headers()
+-                .get("chatgpt-account-id")
+-                .expect("account header should exist")
+-                .is_sensitive()
+-        );
+-        let request_debug = format!("{debug_request:?}");
+-        assert!(!request_debug.contains("token-value"));
+-        assert!(!request_debug.contains("selected-a"));
+-
+-        let identity = read_from_fixture(&fixture, "token-value", Some("selected-a"))
+-            .await
+-            .expect("identity request should succeed");
+-        assert_eq!(identity.account_id, "account-a");
+-
+-        let request = fixture
+-            .request
+-            .recv()
+-            .expect("server should observe request");
+-        let request_lower = request.to_ascii_lowercase();
+-        assert_eq!(
+-            request_lower
+-                .matches("get /backend-api/wham/usage ")
+-                .count(),
+-            1
+-        );
+-        assert!(request_lower.contains("authorization: bearer token-value\r\n"));
+-        assert!(request_lower.contains("chatgpt-account-id: selected-a\r\n"));
+-        assert!(request_lower.contains("user-agent: codex-cli\r\n"));
+-        assert!(request_lower.contains("originator: codex_cli_rs\r\n"));
+-        fixture
+-            .server
+-            .join()
+-            .expect("TLS server should join")
+-            .expect("TLS server should succeed");
+-    }
+-
+-    #[tokio::test]
+-    async fn rejects_redirects_without_a_second_request() {
+-        let fixture = spawn_tls_fixture(
+-            b"HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+-            None,
+-        );
+-        assert_eq!(
+-            read_from_fixture(&fixture, "token-value", None).await,
+-            Err(NegiAccountIdentityError::NonSuccessResponse)
+-        );
+-        let request = fixture
+-            .request
+-            .recv()
+-            .expect("server should observe request");
+-        assert_eq!(request.matches("GET ").count(), 1);
+-        fixture
+-            .server
+-            .join()
+-            .expect("TLS server should join")
+-            .expect("TLS server should succeed");
+-    }
+-
++    let builder = common_client_builder();
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    let builder = {
++        let (builder, configured) =
++            crate::negi_synthetic_transport::configure_reqwest_builder(builder);
++        if !configured {
++            return Err(NegiAccountIdentityError::ClientBuild);
++        }
++        builder
++    };
++
++    builder
++        .build()
++        .map_err(|_| NegiAccountIdentityError::ClientBuild)
++}
++
++fn common_client_builder() -> reqwest::ClientBuilder {
++    ensure_rustls_crypto_provider();
++    reqwest::Client::builder()
++        .connect_timeout(CONNECT_TIMEOUT)
++        .timeout(TOTAL_TIMEOUT)
++        .no_proxy()
++        .redirect(reqwest::redirect::Policy::none())
++        .https_only(true)
++        .use_rustls_tls()
++        .tls_built_in_native_certs(false)
++        .tls_built_in_webpki_certs(true)
++        .retry(reqwest::retry::never())
++}
++
++fn validate_access_token(access_token: &str) -> Result<(), NegiAccountIdentityError> {
++    if is_safe_header_value(access_token, MAX_ACCESS_TOKEN_BYTES) {
++        Ok(())
++    } else {
++        Err(NegiAccountIdentityError::InvalidAccessToken)
++    }
++}
++
++fn validate_selected_account_id(
++    selected_account_id: Option<&str>,
++) -> Result<(), NegiAccountIdentityError> {
++    match selected_account_id {
++        Some(account_id) if is_safe_header_value(account_id, MAX_ACCOUNT_ID_BYTES) => Ok(()),
++        Some(_) => Err(NegiAccountIdentityError::InvalidSelectedAccountId),
++        None => Ok(()),
++    }
++}
++
++fn is_safe_header_value(value: &str, max_bytes: usize) -> bool {
++    !value.is_empty()
++        && value.len() <= max_bytes
++        && value
++            .bytes()
++            .all(|byte| byte.is_ascii() && !byte.is_ascii_control() && !byte.is_ascii_whitespace())
++}
++
++fn build_request(
++    mut request: reqwest::RequestBuilder,
++    access_token: &str,
++    selected_account_id: Option<&str>,
++) -> Result<reqwest::RequestBuilder, NegiAccountIdentityError> {
++    validate_access_token(access_token)?;
++    validate_selected_account_id(selected_account_id)?;
++
++    request = request
++        .header(ACCEPT, HeaderValue::from_static("application/json"))
++        .header(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE))
++        .header("originator", HeaderValue::from_static(ORIGINATOR_VALUE));
++
++    let authorization = HeaderValue::from_str(&format!("{AUTHORIZATION_PREFIX}{access_token}"))
++        .map_err(|_| NegiAccountIdentityError::InvalidAccessToken)?;
++    let mut authorization = authorization;
++    authorization.set_sensitive(true);
++    request = request.header(AUTHORIZATION, authorization);
++
++    if let Some(account_id) = selected_account_id {
++        let mut account_id = HeaderValue::from_str(account_id)
++            .map_err(|_| NegiAccountIdentityError::InvalidSelectedAccountId)?;
++        account_id.set_sensitive(true);
++        request = request.header("chatgpt-account-id", account_id);
++    }
++
++    Ok(request)
++}
++
++async fn execute_request(
++    request: reqwest::RequestBuilder,
++    total_timeout: Duration,
++) -> Result<NegiAccountIdentity, NegiAccountIdentityError> {
++    let operation = async {
++        let response = request.send().await.map_err(|error| {
++            if error.is_timeout() {
++                NegiAccountIdentityError::Timeout
++            } else {
++                NegiAccountIdentityError::RequestFailed
++            }
++        })?;
++
++        if response
++            .content_length()
++            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
++        {
++            return Err(NegiAccountIdentityError::ResponseTooLarge);
++        }
++
++        let status = response.status();
++        let mut body = Vec::new();
++        let mut stream = response.bytes_stream();
++        while let Some(chunk) = stream.next().await {
++            let chunk = chunk.map_err(|error| {
++                if error.is_timeout() {
++                    NegiAccountIdentityError::Timeout
++                } else {
++                    NegiAccountIdentityError::ResponseRead
++                }
++            })?;
++            if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
++                return Err(NegiAccountIdentityError::ResponseTooLarge);
++            }
++            body.extend_from_slice(&chunk);
++        }
++
++        if !status.is_success() {
++            return Err(NegiAccountIdentityError::NonSuccessResponse);
++        }
++
++        let response: WireAccountIdentity =
++            serde_json::from_slice(&body).map_err(|_| NegiAccountIdentityError::InvalidResponse)?;
++        if !is_safe_header_value(&response.account_id, MAX_ACCOUNT_ID_BYTES) {
++            return Err(NegiAccountIdentityError::InvalidResponse);
++        }
++
++        Ok(NegiAccountIdentity {
++            account_id: response.account_id,
++        })
++    };
++
++    tokio::time::timeout(total_timeout, operation)
++        .await
++        .map_err(|_| NegiAccountIdentityError::Timeout)?
++}
++
++#[derive(Deserialize)]
++struct WireAccountIdentity {
++    account_id: String,
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use rcgen::generate_simple_self_signed;
++    use rustls::ServerConfig;
++    use rustls::ServerConnection;
++    use rustls::StreamOwned;
++    use rustls_pki_types::CertificateDer;
++    use rustls_pki_types::PrivateKeyDer;
++    use std::io;
++    use std::io::Read;
++    use std::io::Write;
++    use std::net::TcpListener;
++    use std::sync::Arc;
++    use std::sync::mpsc;
++    use std::thread;
++
++    struct TlsFixture {
++        endpoint: String,
++        certificate: CertificateDer<'static>,
++        request: mpsc::Receiver<String>,
++        server: thread::JoinHandle<io::Result<()>>,
++    }
++
++    fn test_client(certificate: &CertificateDer<'static>) -> reqwest::Client {
++        common_client_builder()
++            .add_root_certificate(
++                reqwest::Certificate::from_der(certificate.as_ref())
++                    .expect("test certificate should parse"),
++            )
++            .build()
++            .expect("test account identity client should build")
++    }
++
++    fn spawn_tls_fixture(response: Vec<u8>, delay: Option<Duration>) -> TlsFixture {
++        ensure_rustls_crypto_provider();
++        let certified = generate_simple_self_signed(vec!["127.0.0.1".to_string()])
++            .expect("test certificate should generate");
++        let certificate = certified.cert.der().clone();
++        let private_key = PrivateKeyDer::from(certified.signing_key);
++        let server_config = Arc::new(
++            ServerConfig::builder()
++                .with_no_client_auth()
++                .with_single_cert(vec![certificate.clone()], private_key)
++                .expect("test server certificate should configure"),
++        );
++
++        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("test TLS listener should bind");
++        listener
++            .set_nonblocking(true)
++            .expect("test listener should be nonblocking");
++        let address = listener
++            .local_addr()
++            .expect("test TLS listener should have an address");
++        let (request_tx, request_rx) = mpsc::channel();
++        let server = thread::spawn(move || {
++            let accept_deadline = std::time::Instant::now() + Duration::from_secs(5);
++            let (stream, _) = loop {
++                match listener.accept() {
++                    Ok(connection) => break connection,
++                    Err(error)
++                        if error.kind() == io::ErrorKind::WouldBlock
++                            && std::time::Instant::now() < accept_deadline =>
++                    {
++                        thread::sleep(Duration::from_millis(5));
++                    }
++                    Err(error) => return Err(error),
++                }
++            };
++            stream.set_nonblocking(false)?;
++            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
++            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
++            let connection = ServerConnection::new(server_config).map_err(io::Error::other)?;
++            let mut tls = StreamOwned::new(connection, stream);
++
++            let mut request = Vec::new();
++            let mut chunk = [0_u8; 1_024];
++            loop {
++                let bytes_read = tls.read(&mut chunk)?;
++                if bytes_read == 0 {
++                    return Err(io::Error::new(
++                        io::ErrorKind::UnexpectedEof,
++                        "TLS client closed before sending headers",
++                    ));
++                }
++                request.extend_from_slice(&chunk[..bytes_read]);
++                if request.windows(4).any(|window| window == b"\r\n\r\n") {
++                    break;
++                }
++            }
++            request_tx
++                .send(String::from_utf8_lossy(&request).into_owned())
++                .map_err(|_| {
++                    io::Error::new(io::ErrorKind::BrokenPipe, "request receiver closed")
++                })?;
++            if let Some(delay) = delay {
++                thread::sleep(delay);
++            }
++            tls.write_all(&response)?;
++            tls.flush()?;
++            Ok(())
++        });
++
++        TlsFixture {
++            endpoint: format!(
++                "https://127.0.0.1:{}/backend-api/wham/usage",
++                address.port()
++            ),
++            certificate,
++            request: request_rx,
++            server,
++        }
++    }
++
++    async fn read_from_fixture(
++        fixture: &TlsFixture,
++        access_token: &str,
++        selected_account_id: Option<&str>,
++    ) -> Result<NegiAccountIdentity, NegiAccountIdentityError> {
++        let client = test_client(&fixture.certificate);
++        let request = build_request(
++            client.get(&fixture.endpoint),
++            access_token,
++            selected_account_id,
++        )
++        .expect("test request headers should build");
++        execute_request(request, TOTAL_TIMEOUT).await
++    }
++
++    fn response(body: &str) -> Vec<u8> {
++        format!(
++            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++            body.len(),
++            body
++        )
++        .into_bytes()
++    }
++
++    #[tokio::test]
++    async fn reads_identity_once_with_fixed_headers() {
++        let fixture = spawn_tls_fixture(response(r#"{"account_id":"account-a"}"#), None);
++        let debug_client = test_client(&fixture.certificate);
++        let debug_request = build_request(
++            debug_client.get(&fixture.endpoint),
++            "token-value",
++            Some("selected-a"),
++        )
++        .expect("test request headers should build")
++        .build()
++        .expect("test request should build");
++        assert!(
++            debug_request
++                .headers()
++                .get(AUTHORIZATION)
++                .expect("authorization header should exist")
++                .is_sensitive()
++        );
++        assert!(
++            debug_request
++                .headers()
++                .get("chatgpt-account-id")
++                .expect("account header should exist")
++                .is_sensitive()
++        );
++        let request_debug = format!("{debug_request:?}");
++        assert!(!request_debug.contains("token-value"));
++        assert!(!request_debug.contains("selected-a"));
++
++        let identity = read_from_fixture(&fixture, "token-value", Some("selected-a"))
++            .await
++            .expect("identity request should succeed");
++        assert_eq!(identity.account_id, "account-a");
++
++        let request = fixture
++            .request
++            .recv()
++            .expect("server should observe request");
++        let request_lower = request.to_ascii_lowercase();
++        assert_eq!(
++            request_lower
++                .matches("get /backend-api/wham/usage ")
++                .count(),
++            1
++        );
++        assert!(request_lower.contains("authorization: bearer token-value\r\n"));
++        assert!(request_lower.contains("chatgpt-account-id: selected-a\r\n"));
++        assert!(request_lower.contains("user-agent: codex-cli\r\n"));
++        assert!(request_lower.contains("originator: codex_cli_rs\r\n"));
++        fixture
++            .server
++            .join()
++            .expect("TLS server should join")
++            .expect("TLS server should succeed");
++    }
++
++    #[tokio::test]
++    async fn rejects_redirects_without_a_second_request() {
++        let fixture = spawn_tls_fixture(
++            b"HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
++            None,
++        );
++        assert_eq!(
++            read_from_fixture(&fixture, "token-value", None).await,
++            Err(NegiAccountIdentityError::NonSuccessResponse)
++        );
++        let request = fixture
++            .request
++            .recv()
++            .expect("server should observe request");
++        assert_eq!(request.matches("GET ").count(), 1);
++        fixture
++            .server
++            .join()
++            .expect("TLS server should join")
++            .expect("TLS server should succeed");
++    }
++
++    #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
+     #[tokio::test]
+     async fn rejects_untrusted_loopback_tls() {
+         let fixture = spawn_tls_fixture(response(r#"{"account_id":"account-a"}"#), None);
+
+diff --git a/codex-rs/http-client/src/negi_synthetic_transport.rs b/codex-rs/http-client/src/negi_synthetic_transport.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/http-client/src/negi_synthetic_transport.rs
+@@ -0,0 +1,124 @@
++//! Compile-time gated loopback HTTPS routing for resident app-server E2E fixtures.
++//!
++//! The logical request URL remains an official ChatGPT HTTPS URL. Only the resolved socket is
++//! redirected, so reqwest keeps the official HTTP Host and TLS server name. Installation accepts
++//! one loopback socket on port 443 and one DER-encoded fixture root certificate; it cannot be
++//! changed after installation or after a client builder has selected its transport.
++
++use reqwest::Certificate;
++use reqwest::ClientBuilder;
++use reqwest::Url;
++use std::io;
++use std::net::SocketAddr;
++use std::sync::Mutex;
++use std::sync::OnceLock;
++
++const CHATGPT_HOST: &str = "chatgpt.com";
++const US_CHATGPT_HOST: &str = "us.chatgpt.com";
++const HTTPS_PORT: u16 = 443;
++
++struct SyntheticTransport {
++    fixture_socket: SocketAddr,
++    fixture_ca: Certificate,
++}
++
++static SYNTHETIC_TRANSPORT: OnceLock<SyntheticTransport> = OnceLock::new();
++static CLIENT_BUILDERS_STARTED: Mutex<bool> = Mutex::new(false);
++
++/// Installs the immutable synthetic HTTPS destination and fixture root certificate.
++///
++/// The socket must be loopback on port 443 because reqwest's DNS override preserves the port from
++/// each request URL. The fixture certificate is added alongside the existing trust roots.
++/// Install this before creating any clients. A second install, or an install after client
++/// construction has started, fails without changing the active configuration.
++pub fn install(fixture_socket: SocketAddr, fixture_ca_der: &[u8]) -> io::Result<()> {
++    validate_fixture_socket(fixture_socket)?;
++    let fixture_ca = parse_fixture_ca(fixture_ca_der)?;
++    let mut builders_started = CLIENT_BUILDERS_STARTED
++        .lock()
++        .map_err(|_| io::Error::other("synthetic transport state is poisoned"))?;
++    if *builders_started || SYNTHETIC_TRANSPORT.get().is_some() {
++        return Err(io::Error::new(
++            io::ErrorKind::AlreadyExists,
++            "synthetic transport is already installed or client construction has started",
++        ));
++    }
++
++    SYNTHETIC_TRANSPORT
++        .set(SyntheticTransport {
++            fixture_socket,
++            fixture_ca,
++        })
++        .map_err(|_| {
++            io::Error::new(
++                io::ErrorKind::AlreadyExists,
++                "synthetic transport has already been installed",
++            )
++        })
++}
++
++pub(crate) fn configure_reqwest_builder(builder: ClientBuilder) -> (ClientBuilder, bool) {
++    let mut builders_started = CLIENT_BUILDERS_STARTED
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    *builders_started = true;
++
++    let builder = builder
++        .no_proxy()
++        .redirect(reqwest::redirect::Policy::none())
++        .https_only(true);
++    match SYNTHETIC_TRANSPORT.get() {
++        Some(transport) => (
++            builder
++                // Explicit roots can disable the default root sets. Keep webpki roots available
++                // and add the fixture root without replacing any existing configured root.
++                .tls_built_in_webpki_certs(true)
++                .add_root_certificate(transport.fixture_ca.clone())
++                .resolve(CHATGPT_HOST, transport.fixture_socket)
++                .resolve(US_CHATGPT_HOST, transport.fixture_socket),
++            true,
++        ),
++        None => (builder, false),
++    }
++}
++
++pub(crate) fn is_installed() -> bool {
++    SYNTHETIC_TRANSPORT.get().is_some()
++}
++
++pub(crate) fn allows_request_url(url: &Url) -> bool {
++    if url.scheme() != "https"
++        || url.port_or_known_default() != Some(HTTPS_PORT)
++        || !url.username().is_empty()
++        || url.password().is_some()
++        || url.fragment().is_some()
++    {
++        return false;
++    }
++
++    matches!(url.host_str(), Some(CHATGPT_HOST | US_CHATGPT_HOST))
++}
++
++fn validate_fixture_socket(fixture_socket: SocketAddr) -> io::Result<()> {
++    if fixture_socket.ip().is_loopback() && fixture_socket.port() == HTTPS_PORT {
++        Ok(())
++    } else {
++        Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "synthetic transport requires a loopback socket on port 443",
++        ))
++    }
++}
++
++fn parse_fixture_ca(fixture_ca_der: &[u8]) -> io::Result<Certificate> {
++    Certificate::from_der(fixture_ca_der).map_err(|_| {
++        io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "synthetic transport requires one valid DER-encoded fixture certificate",
++        )
++    })
++}
++
++#[cfg(test)]
++#[path = "negi_synthetic_transport_tests.rs"]
++mod tests;
+
+diff --git a/codex-rs/http-client/src/negi_synthetic_transport_tests.rs b/codex-rs/http-client/src/negi_synthetic_transport_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/http-client/src/negi_synthetic_transport_tests.rs
+@@ -0,0 +1,48 @@
++use super::allows_request_url;
++use super::parse_fixture_ca;
++use super::validate_fixture_socket;
++use std::net::SocketAddr;
++
++#[test]
++fn accepts_only_the_official_https_origins_on_port_443() {
++    for value in [
++        "https://chatgpt.com/backend-api/wham/usage",
++        "https://us.chatgpt.com/backend-api/codex/responses",
++        "https://CHATGPT.COM:443/backend-api/wham/usage",
++    ] {
++        assert!(
++            allows_request_url(&reqwest::Url::parse(value).unwrap()),
++            "{value}"
++        );
++    }
++
++    for value in [
++        "http://chatgpt.com/backend-api/wham/usage",
++        "https://chatgpt.com:444/backend-api/wham/usage",
++        "https://example.com/backend-api/wham/usage",
++        "https://127.0.0.1/backend-api/wham/usage",
++        "https://user@chatgpt.com/backend-api/wham/usage",
++        "https://chatgpt.com/backend-api/wham/usage#fragment",
++    ] {
++        assert!(
++            !allows_request_url(&reqwest::Url::parse(value).unwrap()),
++            "{value}"
++        );
++    }
++}
++
++#[test]
++fn requires_loopback_port_443_for_the_fixture_socket() {
++    let allowed: SocketAddr = "127.0.0.1:443".parse().unwrap();
++    assert!(validate_fixture_socket(allowed).is_ok());
++
++    for value in ["192.0.2.10:443", "127.0.0.1:8443", "[::1]:8443"] {
++        let socket: SocketAddr = value.parse().unwrap();
++        assert!(validate_fixture_socket(socket).is_err(), "{value}");
++    }
++}
++
++#[test]
++fn rejects_non_certificate_der() {
++    assert!(parse_fixture_ca(b"not a certificate").is_err());
++}
+
+diff --git a/codex-rs/http-client/src/outbound_proxy.rs b/codex-rs/http-client/src/outbound_proxy.rs
+--- a/codex-rs/http-client/src/outbound_proxy.rs
++++ b/codex-rs/http-client/src/outbound_proxy.rs
+@@ -502,14 +502,35 @@
+     route_class: ClientRouteClass,
+     route: &OutboundProxyRoute,
+ ) -> Result<reqwest::ClientBuilder, BuildRouteAwareHttpClientError> {
+-    match route {
+-        OutboundProxyRoute::TransportDefault => Ok(builder),
+-        OutboundProxyRoute::Direct => Ok(builder.no_proxy()),
+-        OutboundProxyRoute::Proxy { url, no_proxy } => {
+-            let no_proxy = no_proxy.as_deref().and_then(reqwest::NoProxy::from_string);
+-            configure_concrete_proxy(builder, route_class, url, no_proxy)
+-        }
+-    }
++    configure_builder_for_resolved_route_with_synthetic_transport(builder, route_class, route)
++        .map(|(builder, _)| builder)
++}
++
++pub(crate) fn configure_builder_for_resolved_route_with_synthetic_transport(
++    builder: reqwest::ClientBuilder,
++    route_class: ClientRouteClass,
++    route: &OutboundProxyRoute,
++) -> Result<(reqwest::ClientBuilder, bool), BuildRouteAwareHttpClientError> {
++    let builder = match route {
++        OutboundProxyRoute::TransportDefault => Ok(builder),
++        OutboundProxyRoute::Direct => Ok(builder.no_proxy()),
++        OutboundProxyRoute::Proxy { url, no_proxy } => {
++            let no_proxy = no_proxy.as_deref().and_then(reqwest::NoProxy::from_string);
++            configure_concrete_proxy(builder, route_class, url, no_proxy)
++        }
++    }?;
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    let (builder, synthetic_transport_configured) =
++        crate::negi_synthetic_transport::configure_reqwest_builder(builder);
++
++    #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++    let synthetic_transport_configured = false;
++
++    #[cfg(not(feature = "negi-resident-synthetic-e2e"))]
++    let builder = builder;
++
++    Ok((builder, synthetic_transport_configured))
+ }
+ 
+ fn configure_concrete_proxy(
+

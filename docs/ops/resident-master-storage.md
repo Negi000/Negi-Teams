@@ -1,0 +1,23 @@
+# 通常Masterの専用保存先と起動の保留
+
+2026-10-17 v58。実装・合成検証の段階で、通常Masterの利用可能判定ではない。実アカウント検証は利用者指定により保留する。
+
+サーバー管理者が `NEGI_MASTER_RUNTIME_ROOT` に、作業repo・実行ファイルと分けた既存のWindows通常フォルダを指定する。Dドライブの例は `.env.sample` を参照する。HTTPやモデルの入力から変更する入口はない。実際の環境設定は今回変更していない。未指定・相対パス・参照先のある保存場所を使った起動は保留し、通常spawnへ切り替えない。
+
+保存先の `master-<統括ID>/home` を `CODEX_HOME` と `HOME` に固定する。会話の `sessions` / `archived_sessions` と固定設定を再起動後も保持し、起動ごとの `runs/run-*` にはbootstrap・TEMP/TMP・USERPROFILE・APPDATA/LOCALAPPDATA・終了証拠を分ける。モデルprocessの環境変数は固定項目から作り、親の認証キー・proxy・Node起動設定をコピーしない。固定設定の内容が異なる場合は上書きせず保留する。
+
+同じHOMEの利用は、既存の `withMasterStorageGuard` が取得するWindowsネイティブハンドルと、排他的に作成する永続起動記録の両方で管理する。ネイティブハンドルはNode親processへ移譲され、使用中のnative lockの書換え・削除と親フォルダの改名を拒否する。永続起動記録だけの改名・削除では、別processは使用権を取得できない。Job内のprocess数0と固定設定・保存先の整合性を確認し、native handleの解放が確認できてから永続起動記録を削除する。
+
+起動・停止・整合性・native使用権の取得/解放を確定できない場合は保留を保持する。ネイティブ使用権の取得APIは既知の競合と不確実な失敗を区別しないため、取得前の失敗も当該host内で保守的に保留する。この時点ではモデルprocessを作っていない。起動後の不確実な終了ではネイティブ使用権と永続記録を保持する。記録を時間経過やPIDだけで自動削除しない。照合・復旧UI、起動ごとの証拠/初期化途中フォルダの自動整理は未実装である。
+
+既存HOMEの照合は、予測可能なmarker・固定設定と通常ディレクトリの構造検査に限る。追加の認証ファイル等の出自・アカウント一致を証明するものではない。空のMCP設定表、Windows Job、固定設定の検査も、実効tool allowlist・root/stdioの継続証明・OSのネットワークsandboxを代替しない。既存の `residentMasterToolPolicy` は引き続き通常起動前に拒否する。実runtime登録、credential capability、broker/callback provenance、実アカウント検証なしにこの保留を解除しない。
+
+検証はNode合成stdioのみ。通常Brainから2回の実Windows Job起動・Job0終了、同じHOMEの履歴保持と一時領域の切替え、別processによる起動記録改名後の競合拒否、native解放helper失敗後の記録保持を確認した。実provider・モデルへの送信、実repo Task、利用者受入、常用性能は未確認である。
+
+## v59: 実root・stdioに結び付く通常codec
+
+`AppServerProcess.launchContained` のrootAttestation要求経路は、WindowsProcessTreeの内部登録にある元のstreamへleaseを取得し、既存codecをguard付きで使う。RPC前後・host dynamic tool処理前後とreply前にfresh root challengeを行い、同期writeと受信frameにもlivenessを確認する。challengeだけを直列化し、RPC待機やhostツール本体は並列にできる。cached replyも新たに照合する。照合待ちの間にturnが終了したcallbackは、元のopaque call scopeを再検査してから副作用開始を拒否する。
+
+予期しないEOF/client.close/root終了やtimeoutは元treeを停止し、Job0でもerrorを保持する。明示stopの正常終了と区別し、無効なstop期限では状態を変更しない。正しいremote JSON-RPC errorはfresh照合後に通常拒否として返し、接続の不確実性と混同しない。モデルから届くserver requestへのreply待ちは256件で保留を超えると接続を停止する。
+
+これは同じprocess/stdioの照合であり、tool制限やbroker schema/callback署名、認証元の許可ではない。一般のguard引数も権限を発行しない。通常のresidentMasterToolPolicyと専用HOME factoryの未登録attestation拒否は継続する。実モデル・実アカウント・実repoでの利用確認は保留/未完了のままである。

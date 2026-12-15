@@ -26,6 +26,15 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+/** A matching JSON-RPC error is a known remote rejection, not a lost outcome. */
+export class AppServerRemoteError extends Error {
+  constructor(readonly code: number, message: string) { super(`App Server error ${code}: ${message}`); }
+}
+
+export class AppServerTimeoutError extends Error {
+  constructor(method: string, id: number) { super(`App Server request timed out: ${method} id=${id}; outcome unknown`); }
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_LINE_BYTES = 4 * 1024 * 1024;
 
@@ -51,6 +60,9 @@ export class AppServerTransport {
     }
     readable.on("data", this.onData);
     readable.on("end", this.onEnd);
+    readable.on("close", this.onEnd);
+    writable.on("finish", this.onEnd);
+    writable.on("close", this.onEnd);
     readable.on("error", this.onError);
     writable.on("error", this.onError);
   }
@@ -66,7 +78,7 @@ export class AppServerTransport {
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`App Server request timed out: ${method} id=${id}; outcome unknown`));
+        reject(new AppServerTimeoutError(method, id));
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -175,7 +187,9 @@ export class AppServerTransport {
       const pending = this.pending.get(message.id)!;
       this.pending.delete(message.id);
       clearTimeout(pending.timer);
-      if (message.error) pending.reject(new Error(`App Server error ${message.error.code}: ${message.error.message}`));
+      if (message.error && !Object.hasOwn(message, "result") && Number.isSafeInteger(message.error.code) && typeof message.error.message === "string")
+        pending.reject(new AppServerRemoteError(message.error.code, message.error.message));
+      else if (message.error) pending.reject(new Error("App Server response error is malformed"));
       else if (Object.hasOwn(message, "result")) pending.resolve(message.result);
       else pending.reject(new Error(`App Server response id=${message.id} has no result or error`));
       return;

@@ -19,16 +19,22 @@ type Action = { type: "notice"; notice: TaskResultNotice } | { type: "prepare"; 
   { type: "delivery"; id: string; state: Delivery["state"]; turnId?: string; terminalSha256?: string };
 interface Event { key: string; at: string; action: Action }
 interface State { notices: TaskResultNotice[]; deliveries: Delivery[] }
+export interface TaskResultSource {
+  core: Omit<TaskResultNotice, "id" | "createdAt" | "sourceSha256" | "update">;
+  sourceSha256: string;
+  facts: { resultRevision: number; artifactSha256: string | null };
+}
 const latestForRun = (state: State, runId: string) => [...state.notices].reverse().find(n => n.runId === runId);
 function sameOrigin(a: TaskResultNotice, b: TaskResultNotice) {
   // A legacy browser notice may gain verified creation provenance in a new
   // immutable update. Once bound, it cannot move to another conversation.
   return JSON.stringify(a.origin) === JSON.stringify(b.origin) &&
-    (!a.createdBy || JSON.stringify(a.createdBy) === JSON.stringify(b.createdBy));
+    (!a.createdBy || JSON.stringify(a.createdBy) === JSON.stringify(b.createdBy)) &&
+    JSON.stringify(a.execution) === JSON.stringify(b.execution);
 }
 function updateKind(previous: TaskResultNotice, next: TaskResultNotice,
                     facts: {resultRevision:number;artifactSha256:string|null}): NonNullable<TaskResultNotice["update"]>["kind"] {
-  if (next.status === "review_revoked") return "revoked";
+  if (next.status === "review_revoked" && previous.status !== "review_revoked") return "revoked";
   if (next.status === "accepted" && next.acceptedBy !== previous.acceptedBy) return "accepted";
   if (facts.resultRevision > (previous.update?.resultRevision ?? 0)) return "revision";
   return "state";
@@ -57,6 +63,21 @@ function reduce(state: State, event: Event): State {
     if (n.origin.kind === "master") check([n.origin.masterId, n.origin.threadId, n.origin.turnId, n.origin.callId].every(label), "notice origin");
     if (n.createdBy !== undefined) check(n.createdBy && n.origin.kind === "browser" && n.createdBy.kind === "master" && Object.keys(n.createdBy).length === 5 &&
       [n.createdBy.masterId, n.createdBy.threadId, n.createdBy.turnId, n.createdBy.callId].every(label), "notice creation origin");
+    if (n.execution !== undefined) {
+      const e = n.execution;
+      check(e && Object.keys(e).sort().join() === "bindingHash,roles,schema" && e.schema === "negi-task-result-execution/2" && sha(e.bindingHash) &&
+        e.roles && Object.keys(e.roles).sort().join() === "coordinator,implementer", "notice execution binding");
+      for (const role of Object.values(e.roles)) check(role && Object.keys(role).sort().join() === "effort,model,profileHash,profileId,profileVersion,providerId" &&
+        [role.providerId, role.model, role.profileId].every(label) && (role.effort === null || label(role.effort)) && sha(role.profileHash) &&
+        Number.isSafeInteger(role.profileVersion) && role.profileVersion > 0, "notice execution profile");
+    }
+    if (n.application !== undefined) {
+      const a = n.application;
+      check(a && Object.keys(a).sort().join() === "applied,catalogSha256,held,rolledBack,schema,status,total,undoHeld,undoRolledBack" &&
+        a.schema === "negi-task-result-application/1" && ["ready", "held"].includes(a.status) && sha(a.catalogSha256) &&
+        [a.total,a.applied,a.rolledBack,a.held,a.undoRolledBack,a.undoHeld].every(v => Number.isSafeInteger(v) && v >= 0 && v <= 100) &&
+        a.applied + a.rolledBack + a.held === a.total && a.undoRolledBack + a.undoHeld <= a.total, "notice application summary");
+    }
     const previous = latestForRun(next, n.runId), u = n.update;
     check(!next.notices.some(old => old.id === n.id), "duplicate notice");
     if (u) {
@@ -259,7 +280,7 @@ export class TaskResultStore {
       }
       if (!notices.length) return;
       text = input + "\n\n[Negi-Teams: この会話から委任または契約化したTaskの固定結果]\n" +
-        "以下はserverが保存した結果通知です。通知時点の機械検証と人間受入を区別し、必要ならnegi_read_taskで現在を確認してください。結果不明の作業を再委任しないでください。\n" +
+        "以下はserverが保存した結果通知です。通知時点の機械検証と人間受入を区別し、必要ならnegi_read_taskで現在を確認してください。applicationは保存済み操作の集計で、現在のファイルの状態ではありません。結果不明の作業を再委任しないでください。\n" +
         JSON.stringify(notices);
       check(Buffer.byteLength(text) <= 100_000 && Buffer.byteLength(JSON.stringify(notices)) <= 16_000, "result context bound");
       delivery = { id: randomUUID(), masterId, threadId, noticeIds: notices.map(n => n.id), textSha256: hash(text),

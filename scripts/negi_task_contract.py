@@ -46,7 +46,8 @@ def _allowed_paths(value) -> list[str]:
     return paths
 
 
-def export_contract(notes: dict[str, vault.Note], note_id: str, project: str) -> dict:
+def export_contract(notes: dict[str, vault.Note], note_id: str, project: str, *,
+                    knowledge_authority=None, task_class_override=None) -> dict:
     task = notes.get(note_id.casefold())
     if (task is None or task.properties["kind"] != "Task" or
             task.properties["status"] != "active" or
@@ -88,7 +89,8 @@ def export_contract(notes: dict[str, vault.Note], note_id: str, project: str) ->
                 note.properties.get("required") and
                 (note.properties["project"] == project or note.properties["scope"] == "global")}
     task_class = task.properties.get("task_class")
-    selected = vault._required_closure(notes, required | {task.id.casefold()}, project, task_class=task_class)
+    selected = vault._required_closure(notes, required | {task.id.casefold()}, project,
+        task_class=task_class_override or task_class, knowledge_authority=knowledge_authority)
     source_notes = [
         {"id": notes[key].id, "kind": notes[key].properties["kind"],
          "version": int(notes[key].properties["version"]), "sha256": notes[key].sha256,

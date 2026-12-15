@@ -21,6 +21,21 @@ import type {
   MasterChatUsage,
 } from "../shared/protocol.ts";
 
+/** Resolve supported proposal results to a local confirmation page.
+ * The tool's advertised URL is evidence, never a navigation authority. */
+export function taskProposalReview(result: unknown): { href: string; title: string } | null {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return null;
+  const draft = result as Record<string, unknown>;
+  if (typeof draft.draftId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(draft.draftId)) return null;
+  let href: string;
+  if (draft.draftSchema === "negi-task-planner-draft/1" && draft.reviewAvailable === true) {
+    href = "/task-plans/v2?id=" + draft.draftId;
+  } else if (draft.draftSchema === undefined && draft.reviewAvailable !== false) {
+    href = "/task-plans?draft=" + draft.draftId;
+  } else return null;
+  return { href, title: typeof draft.title === "string" && draft.title ? draft.title : "新しいTaskの契約案" };
+}
+
 /** 画面に並べる 1 アイテム。 */
 export type ChatItem =
   | { kind: "taskResult"; seq: number; ts: number; result: import("../shared/taskResults.ts").TaskResultSummary }

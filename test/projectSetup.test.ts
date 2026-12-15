@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID, webcrypto } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, readFile, readdir, realpath, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Script } from "node:vm";
 import { test } from "node:test";
@@ -19,6 +19,31 @@ async function fixture(){const f=await setup();await f.tasks.close();await unlin
     allowedPaths:["docs"],astra:f.config.astra,sol:f.config.sol,verification:f.config.verification,maxAttempts:1,timeLimitMinutes:5};
   return{...f,service,settings};}
 
+test("missing pinned CLI permits explicit history startup only and keeps other path checks strict",async()=>{
+  const f=await fixture();try{
+    const executable=join(f.root,"removed-codex.exe");await writeFile(executable,"fixture executable");
+    const preview=await f.service.preview({...f.settings,executable});
+    await f.service.save(preview.settings,preview.hash,randomUUID());await unlink(executable);
+    await assert.rejects(f.service.startup(preview),{code:"ENOENT"});
+    const entries=[{id:preview.settings.id,preview,active:true}];
+    const history=await f.service.runtimeProfiles(entries,{allowMissingExecutable:true});
+    assert.equal(history.executionRuntimeAvailable,false);
+    assert.equal(history.legacyAuthoringAvailable,false);
+    assert.equal(history.config.executable,preview.settings.executable);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});
+    await writeFile(executable,"fixture executable");
+    assert.equal((await f.service.runtimeProfiles(entries,{allowMissingExecutable:true})).executionRuntimeAvailable,true);
+    const historical=structuredClone(entries[0]);historical.id="retired";historical.active=false;
+    historical.preview.settings.executable=join(f.root,"retired-codex.exe");
+    const restored=await f.service.runtimeProfiles([...entries,historical],{allowMissingExecutable:true});
+    assert.equal(restored.executionRuntimeAvailable,true,"an absent historical CLI must not hold a current Task3 runtime");
+    assert.equal(restored.legacyAuthoringAvailable,false,"old authoring and automatic scheduler pumps stay held");
+    await unlink(executable);const invalid=structuredClone(entries);
+    invalid[0].preview.settings.verification[0].program=join(f.root,"missing-verifier.exe");
+    await assert.rejects(f.service.runtimeProfiles(invalid,{allowMissingExecutable:true}),{code:"ENOENT"});
+  }finally{await f.close()}
+});
+
 test("first profile without a fake Task persists exact approval, restores and executes one approved direct Sol",async()=>{
   const f=await fixture();let tasks:LocalTaskService|undefined;try{
     assert.equal(await f.service.current(),null);const originalSpec=await readFile(f.spec),base=git(f.repo,["rev-parse","HEAD"]);
@@ -29,6 +54,9 @@ test("first profile without a fake Task persists exact approval, restores and ex
     await assert.rejects(f.service.save(preview.settings,preview.hash,randomUUID()));
     const reopened=await LocalProjectSetup.open(f.service.root,[f.repo]);assert.deepEqual(await reopened.current(),preview);
     const bundle=await reopened.startup(preview);tasks=await LocalTaskService.open(bundle.tasks,f.runtime);
+    assert.deepEqual(bundle.knowledge,{storageRoot:join(reopened.root,"knowledge"),
+      registrations:[{vault:preview.settings.vault,project:preview.settings.project,checkout:preview.settings.repository}]});
+    await assert.rejects(lstat(bundle.knowledge.storageRoot),{code:"ENOENT"},"startup composition must not create a Knowledge key before admission");
     assert.deepEqual(tasks.list(),[]);const reviews=await LocalReviewService.open(bundle.reviews);await tasks.connectReviews(reviews);
     const authoring=await LocalTaskAuthoringService.open(bundle.authoring,tasks);assert.equal(authoring.listProfiles().length,1);
     const refs=await authoring.readProject(f.settings.id),fields={...f.fields,references:refs.sources.map(({id,version,sha256})=>({id,version,sha256}))};
@@ -98,6 +126,10 @@ test("dirty code and reused runtime roots are held; canonical verification progr
     await writeFile(join(f.repo,"docs","unsaved.txt"),"retain my work");await assert.rejects(f.service.preview(f.settings));assert.equal(await readFile(join(f.repo,"docs","unsaved.txt"),"utf8"),"retain my work");await unlink(join(f.repo,"docs","unsaved.txt"));
     const p=await f.service.preview(f.settings);await writeFile(join(f.service.root,"scheduler.jsonl"),"existing runtime evidence\n");await assert.rejects(f.service.save(p.settings,p.hash,randomUUID()));assert.equal(await f.service.current(),null);assert.equal(await readFile(join(f.service.root,"scheduler.jsonl"),"utf8"),"existing runtime evidence\n");await unlink(join(f.service.root,"scheduler.jsonl"));
     await mkdir(join(f.service.root,"authoring"));await assert.rejects(f.service.save(p.settings,p.hash,randomUUID()));await rmdir(join(f.service.root,"authoring"));
+    await mkdir(join(f.service.root,"knowledge"));await writeFile(join(f.service.root,"knowledge","pending.txt"),"retain old Knowledge evidence");
+    await assert.rejects(f.service.save(p.settings,p.hash,randomUUID()),/Existing runtime evidence/);
+    assert.equal(await readFile(join(f.service.root,"knowledge","pending.txt"),"utf8"),"retain old Knowledge evidence");
+    await unlink(join(f.service.root,"knowledge","pending.txt"));await rmdir(join(f.service.root,"knowledge"));
     const alias=join(f.root,"program-alias");await symlink(dirname(process.execPath),alias,process.platform==="win32"?"junction":"dir");
     const viaAlias=await f.service.preview({...f.settings,verification:[{...f.settings.verification[0],program:join(alias,basename(process.execPath))}]});
     assert.equal(viaAlias.settings.verification[0].program,await realpath(process.execPath));await f.service.save(viaAlias.settings,viaAlias.hash,randomUUID());

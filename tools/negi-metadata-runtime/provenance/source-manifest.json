@@ -1,0 +1,273 @@
+{
+  "schema": 1,
+  "upstreamCommit": "740e5af33c71225640e0c1c1555c514c2c93ab74",
+  "sourceFiles": [
+    {
+      "path": "codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json",
+      "sha256": "64959e7ed7656ac0af68e81e57c5596da6161c00452a747747c22be5f730b991"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json",
+      "sha256": "8d1766ab3d11a3daf1fd446e241d8ea3d3c70b7eae0903a6cb6323e36da6a540"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/json/v2/ThreadItemsListResponse.json",
+      "sha256": "ca90bbee7b2adca79f534b809e43e2eaddccdc59d882fed78f19d003da4535b0"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/json/v2/ThreadReadResponse.json",
+      "sha256": "9060a14db68974cbdd400027e4ad956b08a3734102c42c799b1f888760c000a4"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/json/v2/ThreadTurnsListResponse.json",
+      "sha256": "8417ef64b1373ea4226a1b12ee5b2d68aa9373217cdeea04f397a51c75f391b0"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst",
+      "sha256": "509fbb59d275405047637fe3d1746609d7d8a55881378f58a899e67a7a843f3b"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst",
+      "sha256": "bbb2589b02956cd5128c9b0cddf9a7db293c4dcdf1e4ecc7e8bc8b83054d7e87"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/typescript/v2/MetadataSnapshotProof.ts",
+      "sha256": "0bddbae0a53e60b5b24c7fd8fdb963cc484670877bb9e6de87b82f1c8270dac3"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/typescript/v2/ThreadItemsListResponse.ts",
+      "sha256": "c429018ae4e0cbb848c9204ef90a2c4379bb7061638df005c4a1b803113cfabb"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse.ts",
+      "sha256": "17933ae7a7d0c72e1eea3527ec2e5a5b7da217735ec49fa1d151b4d35a3f27a4"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/typescript/v2/ThreadTurnsListResponse.ts",
+      "sha256": "b3c8e250858ac19e02a7347d8b5948f9fc65c52ab36b0922480cc4767b9f764e"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/schema/typescript/v2/index.ts",
+      "sha256": "b8c1c21d15a3153e6d57f896e09c9732a597de14e811a2cf42bcbdcc0004dc7a"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/protocol/v2/tests.rs",
+      "sha256": "459c13b2366f2e33b2ffe48120963693d72a6a29d6c2f85ec83a6fbdf2b75c01"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/protocol/v2/thread.rs",
+      "sha256": "1e167eff72c9824b415f4f39789bb9714c70bb587b0875d92d7f81d96a3dd1b0"
+    },
+    {
+      "path": "codex-rs/app-server-protocol/src/schema_fixtures_tests.rs",
+      "sha256": "34d0469a85a94df76821631cfc58454cbc27eb851a14ea99b0203c6c75701c3c"
+    },
+    {
+      "path": "codex-rs/app-server/Cargo.toml",
+      "sha256": "79cbf1bf5be285681074c668dcbe7641957cd59abe2868ae9c10e0e306d70182"
+    },
+    {
+      "path": "codex-rs/app-server/src/analytics_utils.rs",
+      "sha256": "dd8dd22682dfe95ad9466a4ea00c86390ce948b02f921720492aae4e2be88688"
+    },
+    {
+      "path": "codex-rs/app-server/src/bin/negi_host.rs",
+      "sha256": "1c346c149191f1d1bd1271f80c5f1762f1d5c41e1765149cba7162243a42abb9"
+    },
+    {
+      "path": "codex-rs/app-server/src/config_manager.rs",
+      "sha256": "de1b0cdac060f292c062a5a781f394f1a4277a1130b3f8dbe16c322662b198ef"
+    },
+    {
+      "path": "codex-rs/app-server/src/extensions.rs",
+      "sha256": "06c96c3f4403886ae083e5b422f4cd8df5d8b10f3d5d8f48ffeae1c5ca4774bc"
+    },
+    {
+      "path": "codex-rs/app-server/src/lib.rs",
+      "sha256": "e1c7c7de221199a5491a37e1700082b31eefd9010130fae516ef2c3b4c2c036e"
+    },
+    {
+      "path": "codex-rs/app-server/src/message_processor.rs",
+      "sha256": "b805d902d9a561f1dbe1b7c2ea109d8b86ccefdcc8de28f718dc8f4db570f970"
+    },
+    {
+      "path": "codex-rs/app-server/src/model_catalog.rs",
+      "sha256": "54dfd0a811e4aa8aaad2e85cd949151970d1b7379763d56a3ebc6bcd0d73e5ed"
+    },
+    {
+      "path": "codex-rs/app-server/src/models_refresh_worker.rs",
+      "sha256": "d98e14a177f1e207bd196bcf301f016a2be458d3fdb4033118c44cf412e1f73a"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor.rs",
+      "sha256": "f17f7959f2052c0a17b83b186aa1c6a54f6d9be5b99e5b2231dc1fbbec621abe"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs",
+      "sha256": "d9e5b5404b6988cc15981b6b56eacfacb39f590e2c55267bb259341cbe371548"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/initialize_processor.rs",
+      "sha256": "9f220ac119536d5bb606ff9ee93da90566a7da5f43c1d32079424b80fac0b761"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/thread_processor.rs",
+      "sha256": "a2a8dfe572afbc173504164cf26b93d37521f1416235e2d7c3df4fe8ff3da8c3"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/thread_processor_tests.rs",
+      "sha256": "6cfb1443674317c0a7ec9b80de28935e6bd4db91008d26330f0da8c586422f03"
+    },
+    {
+      "path": "codex-rs/app-server/src/skills_watcher.rs",
+      "sha256": "03c119f31b37fa3c1e8f4f65890e70f423c6582baf4a3cceb1a3afc1b5ddf4d1"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/rollout_migration.rs",
+      "sha256": "a042ac3441a58e8bf1ad58516c551da952e675363acb0199d53968accbb27122"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/thread_archive.rs",
+      "sha256": "1fb6ee3d8ad7210f441497ba07581ae25d1812193e5b1c5f1146fc631b187ee8"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/thread_fork.rs",
+      "sha256": "8799229ac11d452d290a0380c0b3206104867476ca55bf5ff9ef79ac23514ade"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/thread_list.rs",
+      "sha256": "29e7f2cf9ff7fa2986c3f107f23bb813753f792c1e627fbfc71d8810441eb7f6"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/thread_read.rs",
+      "sha256": "60c21f3283367109677ddc5dac9aacb41a040f85f3402e26c245c739a84d489d"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/thread_resume.rs",
+      "sha256": "6d2748dac071259b8a036374fe7757626f8df1fbe17227452a33d4ff38ef2324"
+    },
+    {
+      "path": "codex-rs/app-server/tests/suite/v2/thread_unarchive.rs",
+      "sha256": "a8ed9305e1217f90eb418c7e786b66cf8e4a49b1b7582792f3022c3d474d1d96"
+    },
+    {
+      "path": "codex-rs/core/src/config/mod.rs",
+      "sha256": "07eac411e315c7223369b18e136dcc9da7c12ed723455d9e4c0338fbf6d8cc0e"
+    },
+    {
+      "path": "codex-rs/core/src/lib.rs",
+      "sha256": "2a9e7b7431c2a827c5f01c7ee32a04a39c7006892212e3f4a6943d3ed604a0f2"
+    },
+    {
+      "path": "codex-rs/core/src/mcp.rs",
+      "sha256": "1f03b5ffd95525b14bc6d560b7da899c02025c3b0888469966cc726abeadaa30"
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "sha256": "44005fa48c992ac98bdb8e1a70835411367629c0927fe2f17d7dac387091a179"
+    },
+    {
+      "path": "codex-rs/core/src/realtime_context_tests.rs",
+      "sha256": "dbde341c2ff8c9bf4107af62e220289ada2d296ed0176a03f8c238db3b0764f6"
+    },
+    {
+      "path": "codex-rs/core/src/session/mod.rs",
+      "sha256": "6799eb9126f6cf0ff1266e5e3b8e3207e1b9eba5e1c8b2953c2c4b83081e99b0"
+    },
+    {
+      "path": "codex-rs/core/src/session/session.rs",
+      "sha256": "1adcca5cae584cfec6fa86ae5884e7a22e9776aee88ad6ea82846114f99983e4"
+    },
+    {
+      "path": "codex-rs/core/src/session/turn_context.rs",
+      "sha256": "efdcba235443972a0e0d35473e6fc238d2db22cf34493c8768cf995a0ee1469e"
+    },
+    {
+      "path": "codex-rs/core/src/thread_manager.rs",
+      "sha256": "f687ae366e7394356d62e71098441dc90a706dfdbac697566fed1d9a51575b2f"
+    },
+    {
+      "path": "codex-rs/core/src/tools/registry.rs",
+      "sha256": "1eb86675680ccafbcba164937a320f45611b8b49476537ca312b0bedb4e43384"
+    },
+    {
+      "path": "codex-rs/core/src/tools/spec_plan.rs",
+      "sha256": "a913534b944ab093ad38655fd434d5fde3c956bb00c010b7c4f44281d45611a2"
+    },
+    {
+      "path": "codex-rs/login/src/auth/manager.rs",
+      "sha256": "b7249e1a0a853415fd4a8d4e023bca1e9c597e786d394072bec1e953dfe79ab4"
+    },
+    {
+      "path": "codex-rs/login/src/lib.rs",
+      "sha256": "1010e25a90443d59658ecadce69dfcaf3f9623b29acdc38697c9c42c52337aea"
+    },
+    {
+      "path": "codex-rs/login/src/negi_subscription.rs",
+      "sha256": "c170b4deecef2a17680aea508c325ff18b07b435f9255fd76df321abc0e95f84"
+    },
+    {
+      "path": "codex-rs/rollout/src/compression.rs",
+      "sha256": "6f7f0bda0fabd2ca53082ba3176406f6f9d8e6d00eb763cb91e41e998a5470f6"
+    },
+    {
+      "path": "codex-rs/rollout/src/lib.rs",
+      "sha256": "cb6561d5a1d5277586021711e66b316caafc233dcf5890850f8cb3e173fee38b"
+    },
+    {
+      "path": "codex-rs/thread-store/Cargo.toml",
+      "sha256": "da7bbbc0133611a86de18d374e749cb464057ae94790c7ced4bcadce0ce2574b"
+    },
+    {
+      "path": "codex-rs/thread-store/src/in_memory.rs",
+      "sha256": "b1742679a048186626d0914ad584ef7f9f14da50ec1d90ad1ee677db23969535"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/helpers.rs",
+      "sha256": "5b3cc4f54d6739b34dd0bfa24ad1b0c9e49947d49ba4e790ec8218335f3057dd"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/metadata_history.rs",
+      "sha256": "1e0fb2ddcdc1f0720c4926058840dedbf3cbe6982029e7093a529fcf3f22f0fb"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/metadata_selection.rs",
+      "sha256": "53bc79b598bb1e119685d1a95fa454ef3cd315677c923bc4df6d534078af4e49"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/mod.rs",
+      "sha256": "44dc3f64e4aec1d5365503d374e02af8564e6aeae8a6712a0203db37dd025952"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/read_thread.rs",
+      "sha256": "86a627700e5c0a522ea1c28ba363e38e44115c3bf657f9631a4a7b3dcbaf0a80"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/rollout_lineage.rs",
+      "sha256": "93a61b74fdc30c2555d182846f30c35799d32d5641e1c1cfb51a7d57676db260"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/thread_history/read.rs",
+      "sha256": "79bb08e17321506fe28be69f7f3d52939c02d5b92f1e6efa18fdf327c774020d"
+    },
+    {
+      "path": "codex-rs/thread-store/src/local/thread_rollout_resolver.rs",
+      "sha256": "cb08a3f641c7964a1e38d88f70935e649af450cf5cd841901011196487bcb1fe"
+    },
+    {
+      "path": "codex-rs/thread-store/src/types.rs",
+      "sha256": "634fbab6232466f012ff0fdd0ff6cb7328a01e0bdc089084d330e7fdb36cdd26"
+    },
+    {
+      "path": "codex-rs/tui/src/app/tests/history_hydration_tests.rs",
+      "sha256": "930e0e56ffcbd5d654602a9e999480e3df49fe85056a58b0ddce71d1c9d03386"
+    }
+  ],
+  "patchSha256": "aedf29c3a952c3b86477890eb010da010ac4f54209de4ccb1184d54f7f0ea6d9",
+  "lockSha256": "5b11bc0ebc63fbb19d3337c6df4958d9efa5484fbce037aaafea29056a7f5e9f",
+  "thirdPartyPackagesPreserved": 1312,
+  "registered": false,
+  "executionEnabled": false,
+  "defaultNativeLaunchHold": "held",
+  "currentSelectionAuthority": "held-until-root-binary-attestation"
+}

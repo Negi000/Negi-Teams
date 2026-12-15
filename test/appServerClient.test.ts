@@ -1,8 +1,82 @@
 import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { CodexAppServerClient, type CodexApprovalRequest, type CodexDynamicToolCall, type CodexDynamicToolResult, type CodexDynamicToolLimits } from "../src/server/master/appServerClient.ts";
+import { CodexAppServerClient, observeActiveDynamicCall, type CodexDynamicCallAuthority, type CodexApprovalRequest, type CodexDynamicToolCall, type CodexDynamicToolResult, type CodexDynamicToolLimits } from "../src/server/master/appServerClient.ts";
 import { researchThreadConfig } from "../src/server/master/researchToolPolicy.ts";
+import type { ProviderMetadataSnapshot } from "../src/server/master/providerMetadataSnapshot.ts";
+import { assertSnapshotMetadata, parseMetadataSnapshot } from "../src/server/master/providerMetadataSnapshot.ts";
+import { tinyBridgePng } from "./helpers/fileBridgePng.ts";
+
+test("inline PNG is a separate App Server input and cannot be sent to a text-only model", async () => {
+  const png = tinyBridgePng();
+  for (const imageSupported of [false, true]) {
+    const f = fakeServer(request => {
+      if (request.method === "thread/start") return versionedTaskStartResponse();
+      if (request.method === "model/list" && imageSupported) return { data: [{ model: "gpt-6-astra", supportedReasoningEfforts: [
+        { reasoningEffort: "medium", description: "" }], inputModalities: ["text", "image"] }], nextCursor: null };
+      return basic(request);
+    });
+    try {
+      await f.client.initialize(); await f.client.discoverModels(); await f.client.startThread(versionedTaskOptions);
+      assert.equal(f.client.supportsImageInput(), imageSupported);
+      if (imageSupported) {
+        await f.client.startTurn("Review this screenshot", "medium", png);
+        const turn = f.messages.find(message => message.method === "turn/start");
+        assert.deepEqual(turn?.params, { threadId: "thread-a", input: [{ type: "text", text: "Review this screenshot", text_elements: [] },
+          { type: "image", url: "data:image/png;base64," + png.toString("base64") }], effort: "medium" });
+      } else {
+        await assert.rejects(f.client.startTurn("Review this screenshot", "medium", png), /PNG input is unavailable/);
+        assert.equal(f.messages.some(message => message.method === "turn/start"), false);
+      }
+    } finally { f.client.close(); }
+  }
+});
+
+test("host connection seam reuses codec lifecycle without creating a stream transport", async () => {
+  let connections = 0, handlers: Parameters<Parameters<typeof CodexAppServerClient.fromConnection>[0]>[0];
+  const methods: string[] = [], notices: string[] = [];
+  const client = CodexAppServerClient.fromConnection(value => {
+    connections++; handlers = value;
+    return {
+      async request(method, params) {
+        methods.push(method);
+        if (method === "thread/start") return versionedTaskStartResponse();
+        return basic({ method, params });
+      },
+      notify(method) { notices.push(method); }, respond() {}, rejectServerRequest() {},
+      close(reason) { handlers.onClose(reason ?? Error("owned fixture closed")); }, pendingCount: 0,
+    };
+  });
+  try {
+    assert.equal(connections, 1);
+    await client.initialize(); await client.initialize(); await client.discoverModels();
+    await client.startThread(versionedTaskOptions);
+    const turn = await client.startTurn("owned codec fixture", "medium");
+    handlers!.onNotification("item/completed", { threadId: "thread-a", turnId: turn, item: { type: "agentMessage", phase: "final_answer", text: "complete" } });
+    handlers!.onNotification("turn/completed", { threadId: "thread-a", turn: { id: turn, status: "completed" } });
+    const result = await client.waitForTurn(turn, 1000);
+    assert.equal(result.status, "completed"); assert.equal(result.finalText, "complete");
+    assert.deepEqual(await client.waitForTurnOperations(turn, 1000), result);
+    assert.deepEqual(methods, ["initialize", "model/list", "thread/start", "turn/start"]);
+    assert.deepEqual(notices, ["initialized"]);
+  } finally { client.close(); }
+});
+
+test("host connection seam delivers disconnect to pending codec waits", async () => {
+  let handlers: Parameters<Parameters<typeof CodexAppServerClient.fromConnection>[0]>[0];
+  const client = CodexAppServerClient.fromConnection(value => {
+    handlers = value;
+    return { async request(method, params) { return method === "thread/start" ? versionedTaskStartResponse() : basic({ method, params }); },
+      notify() {}, respond() {}, rejectServerRequest() {}, close(reason) { handlers.onClose(reason ?? Error("closed")); }, pendingCount: 0 };
+  });
+  try {
+    await client.initialize(); await client.discoverModels(); await client.startThread(versionedTaskOptions);
+    const turn = await client.startTurn("owned disconnect fixture", "medium"), waiting = client.waitForTurn(turn, 1000);
+    handlers!.onClose(Error("owned disconnect"));
+    await assert.rejects(waiting, /owned disconnect/); assert.equal(client.dispatchBlocked, true);
+  } finally { client.close(); }
+});
 
 function fakeServer(handle: (request: Record<string, unknown>) => unknown,
                     options: ConstructorParameters<typeof CodexAppServerClient>[2] = {}) {
@@ -41,6 +115,152 @@ function basic(request: Record<string, unknown>): unknown {
     default: throw new Error(`unexpected request: ${request.method}`);
   }
 }
+
+test("resident dynamic call capability pins observed settings and expires after callback settlement", async () => {
+  const cwd = "E:/repo", thread = { id: "thread-a", cwd, model: "gpt-6-astra", modelProvider: "openai",
+    reasoningEffort: "medium", ephemeral: false, status: { type: "idle" }, turns: [] };
+  let capability: CodexDynamicCallAuthority | undefined, acceptedCall: CodexDynamicToolCall | undefined, invocations = 0;
+  const f = fakeServer(request => {
+    if (request.method === "thread/start") return { thread, cwd, model: thread.model, modelProvider: "openai", reasoningEffort: "medium",
+      approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false } };
+    if (request.method === "thread/inject_items") return {};
+    if (request.method === "thread/read") return { thread };
+    if (request.method === "thread/turns/list") return { data: [], nextCursor: null };
+    return basic(request);
+  }, { onDynamicToolCall: async (call, authority) => {
+    invocations++; capability = authority; acceptedCall = call;
+    const observed = observeActiveDynamicCall(authority, call);
+    assert.equal(observed.model, "gpt-6-astra"); assert.equal(observed.providerId, "openai"); assert.equal(observed.effort, "medium");
+    assert.throws(() => observeActiveDynamicCall(authority, { ...call, arguments: { changed: true } }), /no matching live/);
+    assert.throws(() => observeActiveDynamicCall(authority, { ...call, callId: "invented" }), /no matching live/);
+    return { success: true, text: "saved" };
+  } });
+  try {
+    await f.client.initialize(); await f.client.discoverModels();
+    await f.client.startThread({ cwd, model: thread.model, sandbox: "read-only", resident: { effort: "medium" },
+      dynamicTools: [{ type: "function", name: "propose", description: "Propose", inputSchema: {} }] });
+    await assert.rejects(f.client.startTurn("wrong effort", null), /Resident turn effort differs/);
+    await f.client.startTurn("explicit input", "medium");
+    const request = { method: "item/tool/call", params: { threadId: "thread-a", turnId: "turn-a", callId: "call", tool: "propose", arguments: { plan: "bounded" } } };
+    f.toClient.write(JSON.stringify({ id: "rpc-a", ...request }) + "\n");
+    f.toClient.write(JSON.stringify({ id: "rpc-b", ...request }) + "\n");
+    for (let i = 0; i < 50 && !f.messages.some(message => message.id === "rpc-b"); i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.messages.filter(message => ["rpc-a", "rpc-b"].includes(String(message.id))).length, 2);
+    assert.equal(invocations, 1);
+    assert.ok(capability && acceptedCall);
+    assert.throws(() => observeActiveDynamicCall(capability!, acceptedCall!), /no matching live|no longer active/);
+  } finally { f.client.close(); }
+});
+
+const versionedTaskOptions={cwd:"E:/repo",model:"gpt-6-astra",sandbox:"workspace-write" as const,
+  task:{providerId:"openai",effort:null as string|null}};
+function versionedTaskStartResponse():Record<string,unknown>{
+  return {cwd:"E:/repo",model:"gpt-6-astra",modelProvider:"openai",approvalPolicy:"on-request",approvalsReviewer:"user",
+    sandbox:{type:"workspaceWrite",networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true,writableRoots:["E:/repo"]},
+    thread:{id:"thread-a",model:"gpt-6-astra",modelProvider:"openai",cwd:"E:/repo",ephemeral:false,turns:[]}};
+}
+
+test("versioned Task thread pins provider, checkout, write sandbox, approvals, and empty history",async()=>{
+  const mismatches:Array<[string,(response:Record<string,unknown>)=>void]>=[
+    ["result model",response=>{response.model="gpt-6-sol"}],
+    ["thread model",response=>{(response.thread as Record<string,unknown>).model="gpt-6-sol"}],
+    ["result provider",response=>{response.modelProvider="other"}],
+    ["thread provider",response=>{(response.thread as Record<string,unknown>).modelProvider="other"}],
+    ["result cwd",response=>{response.cwd="E:/other"}],
+    ["thread cwd",response=>{(response.thread as Record<string,unknown>).cwd="E:/other"}],
+    ["sandbox type",response=>{(response.sandbox as Record<string,unknown>).type="readOnly"}],
+    ["sandbox network",response=>{(response.sandbox as Record<string,unknown>).networkAccess=true}],
+    ["tmpdir exclusion",response=>{(response.sandbox as Record<string,unknown>).excludeTmpdirEnvVar=false}],
+    ["slash tmp exclusion",response=>{(response.sandbox as Record<string,unknown>).excludeSlashTmp=false}],
+    ["writable root",response=>{(response.sandbox as Record<string,unknown>).writableRoots=["E:/other"]}],
+    ["approval policy",response=>{response.approvalPolicy="never"}],
+    ["approval reviewer",response=>{response.approvalsReviewer="system"}],
+    ["ephemeral",response=>{(response.thread as Record<string,unknown>).ephemeral=true}],
+    ["turn history",response=>{(response.thread as Record<string,unknown>).turns=[{id:"old-turn"}]}],
+  ];
+  for(const [label,mutate] of mismatches){
+    const f=fakeServer(request=>request.method==="thread/start"?(()=>{const response=versionedTaskStartResponse();mutate(response);return response})():basic(request));
+    try{
+      await f.client.initialize();await f.client.discoverModels();
+      await assert.rejects(f.client.startThread(versionedTaskOptions),/different effective settings/,label);
+      assert.equal(f.messages.filter(message=>message.method==="thread/start").length,1,label);
+      assert.equal(f.client.currentThread,null,label);
+    }finally{f.client.close()}
+  }
+});
+
+test("versioned Task stores only observed effort and omits nullable effort from thread RPC",async()=>{
+  const unknown=fakeServer(request=>request.method==="thread/start"?versionedTaskStartResponse():basic(request));
+  try{
+    await unknown.client.initialize();await unknown.client.discoverModels();
+    const identity=await unknown.client.startThread(versionedTaskOptions);
+    assert.equal(identity.observedEffort,null);
+    const unknownParams=unknown.messages.find(message=>message.method==="thread/start")!.params as Record<string,unknown>;
+    const unknownConfig=unknownParams.config as Record<string,unknown>;
+    assert.equal(unknownParams.cwd,"E:/repo");assert.equal(unknownParams.model,"gpt-6-astra");
+    assert.equal(unknownParams.modelProvider,"openai");assert.equal(unknownParams.sandbox,"workspace-write");
+    assert.equal(unknownParams.approvalPolicy,"on-request");assert.equal(unknownParams.approvalsReviewer,"user");
+    assert.equal(Object.hasOwn(unknownConfig,"model_reasoning_effort"),false);
+    assert.deepEqual(unknownConfig.sandbox_workspace_write,{network_access:false,exclude_tmpdir_env_var:true,exclude_slash_tmp:true});
+  }finally{unknown.client.close()}
+
+  const observed=fakeServer(request=>{
+    if(request.method!=="thread/start")return basic(request);
+    const response=versionedTaskStartResponse();response.reasoningEffort="medium";
+    response.thread={...(response.thread as Record<string,unknown>),reasoningEffort:"medium"};return response;
+  });
+  try{
+    await observed.client.initialize();await observed.client.discoverModels();
+    const identity=await observed.client.startThread(versionedTaskOptions);
+    assert.equal(identity.observedEffort,"medium");
+    const params=observed.messages.find(message=>message.method==="thread/start")!.params as Record<string,unknown>;
+    assert.equal(Object.hasOwn(params.config as Record<string,unknown>,"model_reasoning_effort"),false);
+  }finally{observed.client.close()}
+});
+
+test("versioned Task rejects an explicit effort mismatch from the provider",async()=>{
+  const f=fakeServer(request=>{
+    if(request.method!=="thread/start")return basic(request);
+    const response=versionedTaskStartResponse();response.reasoningEffort="low";
+    response.thread={...(response.thread as Record<string,unknown>),reasoningEffort:"low"};return response;
+  });
+  try{
+    await f.client.initialize();await f.client.discoverModels();
+    await assert.rejects(f.client.startThread({...versionedTaskOptions,task:{providerId:"openai",effort:"medium"}}),/different effective settings/);
+    const params=f.messages.find(message=>message.method==="thread/start")!.params as Record<string,unknown>;
+    assert.equal((params.config as Record<string,unknown>).model_reasoning_effort,"medium");
+    assert.equal(f.client.currentThread,null);
+  }finally{f.client.close()}
+});
+
+test("versioned Task holds explicit effort when effective response omits or nulls it", async()=>{
+  for(const missing of [undefined,null]) {
+    const f=fakeServer(request=>{
+      if(request.method!=="thread/start")return basic(request);
+      const response=versionedTaskStartResponse(); response.reasoningEffort=missing;
+      (response.thread as Record<string,unknown>).reasoningEffort=missing;return response;
+    });
+    try {
+      await f.client.initialize();await f.client.discoverModels();
+      await assert.rejects(f.client.startThread({...versionedTaskOptions,task:{providerId:"openai",effort:"medium"}}),/different effective settings/);
+      await assert.rejects(f.client.startTurn("must not dispatch","medium"));
+      assert.equal(f.messages.filter(message=>message.method==="turn/start").length,0);
+    }finally{f.client.close()}
+  }
+});
+
+test("versioned Task refuses conflicting root and thread effort observations", async()=>{
+  for(const rootEffort of [null,"low"]) {
+    const f=fakeServer(request=>{
+      if(request.method!=="thread/start")return basic(request);
+      const response=versionedTaskStartResponse();response.reasoningEffort=rootEffort;
+      (response.thread as Record<string,unknown>).reasoningEffort="medium";return response;
+    });
+    try{await f.client.initialize();await f.client.discoverModels();
+      await assert.rejects(f.client.startThread({...versionedTaskOptions,task:{providerId:"openai",effort:"medium"}}),/different effective settings/);
+    }finally{f.client.close()}
+  }
+});
 
 test("research native dispatch remains held even with clean metadata and a conforming provider reply",async()=>{
   const options={cwd:"E:/repo",model:"gpt-6-astra",sandbox:"read-only" as const,readOnlyContract:true as const};
@@ -375,6 +595,94 @@ test("account mode inspection retains the billing path without returning persona
   malformed.client.close();
 });
 
+const pseudonym=async(id:string)=>"account-"+createHmac("sha256",Buffer.alloc(32,1)).update(id).digest("hex");
+test("native planner consumes one backend identity and fences later source changes", async () => {
+  const descriptor = "negi-resident-master-app-server/3;planner-fixture", home = "D:\\planner-test", id = "private-planner-account";
+  const reference = await pseudonym(id);
+  let current = true, derivations = 0;
+  const f = fakeServer(request => {
+    if (request.method === "initialize") return { userAgent: descriptor, codexHome: home, platformFamily: "windows", platformOs: "windows" };
+    assert.equal(request.method, "account/identity/read");
+    const nonce = (request.params as { nonce: string }).nonce;
+    assert.match(nonce, /^[a-f0-9]{64}$/);
+    return { version: 1, nonce, accountId: id, backendVerified: true, credentialRefreshPerformed: false };
+  }, { nativePlanner: { descriptor, home, accountRef: reference, async assertAccount() { assert.ok(current); } } });
+  try {
+    await f.client.initialize();
+    const read = () => f.client.readChatgptAccountReference(async opaque => { derivations++; return pseudonym(opaque); });
+    assert.deepEqual(await Promise.all([read(), read()]), [reference, reference]);
+    current = false; await assert.rejects(read(), /identity unavailable/);
+    assert.equal(derivations, 1);
+    assert.equal(f.messages.filter(request => request.method === "account/identity/read").length, 1);
+  } finally { f.client.close(); }
+});
+
+test("account identity exports only a keyed reference and never uses email, plan or quota as identity",async()=>{
+  const notices:unknown[]=[],id="private-account-id";
+  const f=fakeServer(request=>request.method==="account/read"?{account:{type:"chatgpt",email:"private@example.invalid",planType:"pro"},requiresOpenaiAuth:true}:
+    request.method==="account/rateLimits/read"?{accountId:id,rateLimits:{privateQuota:123}}:basic(request),
+    {onNotice:(method,params)=>notices.push({method,params})});
+  try{
+    await f.client.initialize();const reference=await f.client.readChatgptAccountReference(pseudonym);
+    assert.equal(reference,await pseudonym(id));assert.equal(JSON.stringify(reference).includes(id),false);
+    assert.deepEqual(f.messages.find(m=>m.method==="account/rateLimits/read")!.params,{supportsLunaReserve:false,excludeResetCreditDetails:true});
+    f.notify("account/updated",{email:"private@example.invalid",accountId:id});
+    assert.deepEqual(notices,[{method:"account/metadata",params:{redacted:true}}]);
+    assert.equal(f.messages.some(m=>m.method==="thread/start"||m.method==="turn/start"),false);
+  }finally{f.client.close()}
+});
+
+test("account identity absence stays unverified; malformed, API and unhashed identities cannot be returned",async()=>{
+  for(const id of [undefined,null,"","has space","line\nbreak","x".repeat(513),123]){
+    let hashed=0;const f=fakeServer(request=>request.method==="account/read"?{account:{type:"chatgpt",email:"same@example.invalid"},requiresOpenaiAuth:true}:
+      request.method==="account/rateLimits/read"?{accountId:id}:basic(request));
+    try{
+      await f.client.initialize();const call=()=>f.client.readChatgptAccountReference(async value=>{hashed++;return pseudonym(value)});
+      if(id===null||id===undefined)assert.equal(await call(),null);else await assert.rejects(call(),/^Error: App Server account identity unavailable$/);
+      assert.equal(hashed,0);
+    }finally{f.client.close()}
+  }
+  for(const api of [false,true]){
+    const f=fakeServer(request=>request.method==="account/read"?{account:{type:api?"apiKey":"chatgpt"},requiresOpenaiAuth:true}:
+      request.method==="account/rateLimits/read"?{accountId:"private-id"}:basic(request));
+    try{await f.client.initialize();await assert.rejects(f.client.readChatgptAccountReference(async id=>id),/identity unavailable/);
+      if(api)assert.equal(f.messages.some(m=>m.method==="account/rateLimits/read"),false);
+    }finally{f.client.close()}
+  }
+});
+
+test("timed-out account metadata never retries and late replies cannot expose identity through diagnostics",async()=>{
+  const notices:unknown[]=[];
+  const f=fakeServer(request=>request.method==="account/read"?{account:{type:"chatgpt"},requiresOpenaiAuth:true}:
+    request.method==="account/rateLimits/read"?undefined:basic(request),{transportTimeoutMs:20,onNotice:(method,params)=>notices.push({method,params})});
+  try{
+    await f.client.initialize();await assert.rejects(f.client.readChatgptAccountReference(pseudonym),/^Error: App Server account identity unavailable$/);
+    const reads=f.messages.filter(m=>m.method==="account/rateLimits/read");assert.equal(reads.length,1);
+    f.toClient.write(JSON.stringify({jsonrpc:"2.0",id:reads[0].id,result:{accountId:"private-late-id",email:"private@example.invalid"}})+"\n");
+    assert.deepEqual(notices,[{method:"unknown/message",params:{code:"unmatched-or-malformed-message"}}]);
+  }finally{f.client.close()}
+});
+
+test("account RPC and pseudonymizer errors cannot expose personal fields in startup errors",async()=>{
+  for(const stage of ["mode","identity","pseudonym"]){
+    const privateText="private@example.invalid/private-backend-id";
+    const f=fakeServer(request=>{
+      if(request.method==="account/read"||request.method==="account/rateLimits/read"){
+        if(stage==="mode"&&request.method==="account/read"||stage==="identity"&&request.method==="account/rateLimits/read"){
+          queueMicrotask(()=>f.toClient.write(JSON.stringify({id:request.id,error:{code:-32000,message:privateText}})+"\n"));return undefined;
+        }
+        return request.method==="account/read"?{account:{type:"chatgpt"},requiresOpenaiAuth:true}:{accountId:"private-backend-id"};
+      }
+      return basic(request);
+    });
+    try{
+      await f.client.initialize();
+      const call=stage==="mode"?()=>f.client.readAccountMode():()=>f.client.readChatgptAccountReference(async()=>{throw Error(privateText)});
+      await assert.rejects(call(),error=>error instanceof Error&&!error.message.includes("private")&&error.message.startsWith("App Server account"));
+    }finally{f.client.close()}
+  }
+});
+
 test("a foreign or unscoped notification cannot complete the active turn", async () => {
   const f = fakeServer(basic);
   await f.client.initialize();
@@ -574,6 +882,17 @@ test("managed provider inspection pins the registered checkout and provider befo
   }
 });
 
+test("provider inspection rejects a model mismatch before reading any turn inventory", async () => {
+  const f = fakeServer(request => request.method === "thread/read" ?
+    { thread: { id: "thread-a", cwd: process.cwd(), modelProvider: "openai", model: "foreign-model" } } : basic(request));
+  try {
+    await f.client.initialize();
+    await assert.rejects(f.client.inspectProviderTurn("thread-a", "target", 20,
+      { cwd: process.cwd(), modelProvider: "openai", model: "saved-model" }), /checkout or provider/);
+    assert.equal(f.messages.some(m => ["thread/turns/list", "thread/items/list", "thread/start", "thread/resume", "turn/start"].includes(String(m.method))), false);
+  } finally { f.client.close(); }
+});
+
 test("provider inspection bounds unknown outcomes and rejects mismatched metadata", async () => {
   const endless = fakeServer((request) => {
     if (request.method === "thread/read") return { thread: { id: "thread-a" } };
@@ -640,6 +959,34 @@ test("exact-turn process inspection holds executable, unknown, incomplete and ch
     }finally{f.client.close()}
   }
 });
+test("exact-turn item closing inventory rejects additions and replacements at a stable terminal status", async () => {
+  for (const mode of ["added-after-list", "replaced", "inserted-between-pages"] as const) {
+    let reads = 0;
+    const f = fakeServer(request => {
+      if (request.method === "thread/read") return { thread: { id: "thread-a", cwd: process.cwd(), modelProvider: "openai", model: "saved-model" } };
+      if (request.method === "thread/turns/list") return { data: [{ id: "target", status: "interrupted" }], nextCursor: null };
+      if (request.method === "thread/items/list") {
+        reads++;
+        const params = request.params as { cursor: string | null };
+        if (mode === "inserted-between-pages") {
+          return { data: [{ turnId: "target", item: { id: !params.cursor && reads > 2 ? "inserted" : params.cursor ?? "first", type: "agentMessage" } }], nextCursor: params.cursor ? null : "second" };
+        }
+        const data = [{ turnId: "target", item: { id: "first", type: reads > 1 && mode === "replaced" ? "mcpToolCall" : "agentMessage" } }];
+        if (reads > 1 && mode === "added-after-list") data.push({ turnId: "target", item: { id: "late-executable", type: "commandExecution" } });
+        return { data, nextCursor: null };
+      }
+      return basic(request);
+    });
+    try {
+      await f.client.initialize();
+      const result = await f.client.inspectProviderTurnProcessSafety("thread-a", "target", { cwd: process.cwd(), modelProvider: "openai", model: "saved-model" });
+      assert.equal(result.status, "interrupted"); assert.equal(result.processSafety.complete, false);
+      assert.equal(result.processSafety.noExecutableItems, false); assert.ok(reads >= 2);
+      assert.equal(f.messages.some(m => ["thread/start", "thread/resume", "turn/start"].includes(String(m.method))), false);
+    } finally { f.client.close(); }
+  }
+});
+
 test("provider checkout case identity follows the host filesystem",async()=>{
   const f=fakeServer(request=>request.method==="thread/read"?{thread:{id:"thread-a",cwd:"/srv/Repo",modelProvider:"openai"}}:
     request.method==="thread/turns/list"?{data:[{id:"target",status:"interrupted"}],nextCursor:null}:basic(request));
@@ -755,4 +1102,166 @@ test("a mid-turn model reroute blocks acceptance and further dispatch", async ()
   assert.equal(f.client.dispatchBlocked, true);
   await assert.rejects(f.client.startTurn("continue", "medium"), /cannot start/);
   f.client.close();
+});
+
+
+test("SQLite-free metadata inventories cannot certify the current rollout after revert", async () => {
+  for (const [agent, currentSelectionVerified] of [
+    ["negi-isolated-app-server/1;tools=", false],
+    ["negi-isolated-app-server/2;tools=;history=unproven", false],
+    ["negi-isolated-app-server/1;tools=negi_read_task", true],
+    ["codex-test", true],
+  ] as const) {
+    const f = fakeServer(request => {
+      if (request.method === "initialize") return { userAgent: agent };
+      if (request.method === "thread/read") return { thread: { id: "thread-a", cwd: process.cwd(), modelProvider: "openai" } };
+      if (request.method === "thread/turns/list") return { data: [{ id: "target", status: "completed" }], nextCursor: null };
+      if (request.method === "thread/items/list") return { data: [{ turnId: "target", item: { id: "passive", type: "agentMessage" } }], nextCursor: null };
+      return basic(request);
+    });
+    try {
+      await f.client.initialize();
+      const before = f.client.dispatchBlocked;
+      const result = await f.client.inspectProviderTurnProcessSafety("thread-a", "target", { cwd: process.cwd(), modelProvider: "openai" });
+      assert.equal(result.status, "completed"); assert.equal(result.processSafety.inventoryComplete, true);
+      assert.equal(result.processSafety.currentSelectionVerified, currentSelectionVerified);
+      assert.equal(result.processSafety.complete, currentSelectionVerified);
+      assert.equal(result.processSafety.noExecutableItems, currentSelectionVerified);
+      assert.equal(result.processSafety.itemCount, 1); assert.equal(f.client.dispatchBlocked, before);
+      assert.equal(f.messages.some(message => ["thread/start", "thread/resume", "turn/start", "turn/interrupt"].includes(String(message.method))), false);
+    } finally { f.client.close(); }
+  }
+});
+
+const snapshotDescriptor = "negi-isolated-app-server/2;tools=;metadata=current-selection-v1";
+function metadataProof(changes: Partial<ProviderMetadataSnapshot> = {}): ProviderMetadataSnapshot {
+  const rolloutId = "01a13600-1111-7222-8333-444444444444";
+  const proof: ProviderMetadataSnapshot = { version: 1, threadId: "thread-a", rolloutId,
+    selectedPath: `${process.cwd()}/rollout-2026-10-14T00-00-00-${rolloutId}.jsonl`, archived: false,
+    rootsRevision: "a".repeat(64), rowMetadataRevision: "", selectionGeneration: "b".repeat(64),
+    historyRevision: null, modelProvider: "openai", model: "saved-model", reasoningEffort: "medium",
+    cwd: process.cwd(), nameOverride: "current title", ...changes };
+  proof.rowMetadataRevision = createHash("sha256").update("negi-metadata-row-v1\0").update(JSON.stringify([
+    proof.modelProvider, proof.model, proof.reasoningEffort, proof.cwd, proof.nameOverride,
+  ])).digest("hex");
+  return proof;
+}
+function metadataThread(proof: ProviderMetadataSnapshot) {
+  return { id: proof.threadId, path: proof.selectedPath, cwd: proof.cwd, modelProvider: proof.modelProvider,
+    model: proof.model, reasoningEffort: proof.reasoningEffort, name: proof.nameOverride };
+}
+
+test("metadata v2 accepts canonical revert and compressed paths with Windows native prefixes", () => {
+  const physical = "01a13600-1111-7222-8333-444444444444", logical = "01a13600-5555-7666-8777-888888888888";
+  for (const suffix of [".jsonl", ".jsonl.zst"]) {
+    const proof = metadataProof({ selectedPath: `${process.cwd()}/rollout-2026-10-14T00-00-00-${logical}_${physical}${suffix}` });
+    parseMetadataSnapshot(proof, "thread-a", false); assertSnapshotMetadata(proof, metadataThread(proof));
+    if (process.platform === "win32") {
+      const native = metadataProof({ cwd: "\\\\?\\E:\\fixture", selectedPath: `\\\\?\\E:\\fixture\\rollout-2026-10-14T00-00-00-${logical}_${physical}${suffix}` });
+      const thread = { ...metadataThread(native), cwd: "E:\\fixture", path: `E:\\fixture\\rollout-2026-10-14T00-00-00-${logical}_${physical}${suffix}` };
+      parseMetadataSnapshot(native, "thread-a", false); assertSnapshotMetadata(native, thread);
+    }
+  }
+  const empty = metadataProof({ model: "", reasoningEffort: null, nameOverride: null });
+  parseMetadataSnapshot(empty, "thread-a", false); assertSnapshotMetadata(empty, metadataThread(empty));
+});
+
+test("metadata v2 binds every empty page while leaving unattested reconciliation held", async () => {
+  for (const mode of ["empty-items", "passive", "paged", "empty-turns"] as const) {
+    const proof = metadataProof(), history = { ...proof, historyRevision: "c".repeat(64) };
+    const f = fakeServer(request => {
+      if (request.method === "initialize") return { userAgent: snapshotDescriptor };
+      if (request.method === "thread/read") return { thread: metadataThread(proof), metadataSnapshot: proof };
+      if (request.method === "thread/turns/list") return { data: mode === "empty-turns" ? [] : [{ id: "target", status: "completed" }], nextCursor: null, metadataSnapshot: history };
+      if (request.method === "thread/items/list") {
+        const cursor = (request.params as { cursor: string | null }).cursor;
+        return { data: mode === "empty-items" ? [] : [{ turnId: "target", item: { id: cursor ?? "first", type: "agentMessage" } }],
+          nextCursor: mode === "paged" && cursor === null ? "second" : null, metadataSnapshot: history };
+      }
+      return basic(request);
+    });
+    try {
+      await f.client.initialize();
+      const result = await f.client.inspectProviderTurnProcessSafety("thread-a", "target", {
+        cwd: process.cwd(), modelProvider: "openai", model: "saved-model", reasoningEffort: "medium",
+      });
+      assert.equal(result.processSafety.inventoryComplete, mode !== "empty-turns");
+      assert.equal(result.processSafety.metadataSnapshotConsistent, mode !== "empty-turns");
+      assert.equal(result.processSafety.currentSelectionVerified, false);
+      assert.equal(result.processSafety.complete, false); assert.equal(result.processSafety.noExecutableItems, false);
+      assert.equal(result.metadataSnapshot?.historyRevision, history.historyRevision);
+      assert.equal(f.messages.some(message => ["thread/start", "thread/resume", "turn/start", "turn/interrupt"].includes(String(message.method))), false);
+    } finally { f.client.close(); }
+  }
+});
+
+test("metadata v2 rejects missing, malformed and row-mismatched proofs before consuming histories", async () => {
+  for (const mode of ["missing", "extra-key", "unknown-version", "bad-digest", "relative-path", "physical-id",
+    "thread-id", "header-history", "model", "effort", "cwd", "name", "selected-path", "expected-effort"] as const) {
+    const proof = metadataProof(), raw: Record<string, unknown> = { ...proof };
+    const thread = metadataThread(proof);
+    if (mode === "extra-key") raw.extra = true;
+    if (mode === "unknown-version") raw.version = 2;
+    if (mode === "bad-digest") raw.rowMetadataRevision = "0".repeat(64);
+    if (mode === "relative-path") raw.selectedPath = "relative.jsonl";
+    if (mode === "physical-id") raw.rolloutId = "01a13600-5555-7666-8777-888888888888";
+    if (mode === "thread-id") raw.threadId = "foreign";
+    if (mode === "header-history") raw.historyRevision = "c".repeat(64);
+    if (mode === "model") thread.model = "foreign-model";
+    if (mode === "effort") thread.reasoningEffort = "low";
+    if (mode === "cwd") thread.cwd = `${process.cwd()}/foreign`;
+    if (mode === "name") thread.name = "old title";
+    if (mode === "selected-path") thread.path = `${process.cwd()}/foreign.jsonl`;
+    const f = fakeServer(request => {
+      if (request.method === "initialize") return { userAgent: snapshotDescriptor };
+      if (request.method === "thread/read") return { thread, ...(mode === "missing" ? {} : { metadataSnapshot: raw }) };
+      return basic(request);
+    });
+    try {
+      await f.client.initialize();
+      await assert.rejects(f.client.inspectProviderTurnProcessSafety("thread-a", "target", {
+        cwd: process.cwd(), modelProvider: "openai", model: "saved-model", reasoningEffort: mode === "expected-effort" ? "high" : "medium",
+      }), /snapshot|checkout or provider/);
+      assert.equal(f.messages.some(message => message.method === "thread/turns/list"), false);
+    } finally { f.client.close(); }
+  }
+});
+
+test("metadata v2 rejects changed generations and history revisions across the whole RPC chain", async () => {
+  for (const mode of ["turn-source", "turn-history", "item-source", "item-history", "empty-item-missing",
+    "closing-source", "root-identity", "row-metadata", "aba"] as const) {
+    const proof = metadataProof(), history = { ...proof, historyRevision: "c".repeat(64) };
+    let threadReads = 0, turns = 0, items = 0;
+    const f = fakeServer(request => {
+      if (request.method === "initialize") return { userAgent: snapshotDescriptor };
+      if (request.method === "thread/read") {
+        threadReads++;
+        const selected = mode === "closing-source" && threadReads > 1 ? { ...proof, selectionGeneration: "d".repeat(64) } : proof;
+        return { thread: metadataThread(selected), metadataSnapshot: selected };
+      }
+      if (request.method === "thread/turns/list") {
+        turns++;
+        const selected = { ...history };
+        if (mode === "turn-source" || mode === "aba" && turns === 1) selected.selectionGeneration = "d".repeat(64);
+        if (mode === "turn-history" && turns > 1) selected.historyRevision = "d".repeat(64);
+        return { data: [{ id: "target", status: "completed" }], nextCursor: null, metadataSnapshot: selected };
+      }
+      if (request.method === "thread/items/list") {
+        items++; let selected = { ...history };
+        if (mode === "item-source") selected.selectionGeneration = "d".repeat(64);
+        if (mode === "item-history" && items > 1) selected.historyRevision = "d".repeat(64);
+        if (mode === "root-identity") selected.rootsRevision = "d".repeat(64);
+        if (mode === "row-metadata") selected = metadataProof({ historyRevision: history.historyRevision, model: "changed-model" });
+        return { data: [], nextCursor: null, ...(mode === "empty-item-missing" ? {} : { metadataSnapshot: selected }) };
+      }
+      return basic(request);
+    });
+    try {
+      await f.client.initialize();
+      await assert.rejects(f.client.inspectProviderTurnProcessSafety("thread-a", "target", {
+        cwd: process.cwd(), modelProvider: "openai", model: "saved-model",
+      }), /snapshot|history revision/);
+      assert.equal(f.messages.some(message => ["thread/start", "thread/resume", "turn/start", "turn/interrupt"].includes(String(message.method))), false);
+    } finally { f.client.close(); }
+  }
 });

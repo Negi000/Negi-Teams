@@ -1,0 +1,169 @@
+--- a/codex-rs/app-server/src/bin/negi_task3_host.rs
++++ b/codex-rs/app-server/src/bin/negi_task3_host.rs
+@@ -223,14 +223,14 @@
+     }
+     #[test]
+     fn negi_task3_admission_records_one_backend_account_challenge_and_signed_original_connection() {
+-        let (state,key,subject,now)=admission_fixture();assert!(state.assert_recorded(7,now).is_err());
+-        let c=backend_and_challenge(&state,now);assert_eq!(c.process_id,std::process::id());assert_eq!(c.account_nonce,"c".repeat(64));
++        let (state,key,subject,now)=admission_fixture();assert!(state.assert_recorded(7,now).is_err());assert!(!state.has_recorded(now));
++        let c=backend_and_challenge(&state,now);assert!(!state.has_recorded(now));assert_eq!(c.process_id,std::process::id());assert_eq!(c.account_nonce,"c".repeat(64));
+         let encoded=serde_json::to_string(&c).unwrap();assert!(!encoded.contains("synthetic-backend-a"));
+         assert_eq!(c.nonce.len(),64);assert_ne!(c.nonce,"0".repeat(64));
+         let mut digest=Sha256::new();digest.update(b"negi-task3-backend-account/1\0");digest.update(b"synthetic-backend-a");
+         assert_eq!(c.backend_identity_sha256,format!("{:x}",digest.finalize()));
+         let (raw,sig)=signed_admission(&key,&admission_payload(&subject,&c));let receipt=state.accept(7,&raw,&sig,now).unwrap();
+-        assert_eq!(receipt.len(),64);assert_eq!(state.assert_recorded(7,now).unwrap(),receipt);assert!(state.assert_recorded(8,now).is_err());
++        assert!(state.has_recorded(now));assert_eq!(receipt.len(),64);assert_eq!(state.assert_recorded(7,now).unwrap(),receipt);assert!(state.assert_recorded(8,now).is_err());
+         assert!(!format!("{state:?}{c:?}").contains(&c.nonce));
+     }
+     #[test]
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1864,7 +1864,7 @@
+                 let sha=codex_core::negi_isolation::task3_admission_accept(connection_id.0,&params.payload,&params.signature)
+                     .map_err(|_| invalid_request("Original native Task3 admission unavailable"))?;
+                 Ok(Some(codex_app_server_protocol::NegiTask3AdmissionAcceptResponse {
+-                    schema:"negi-task3-recorded-admission/1".to_owned(),admission_sha256:sha,recorded:true,execution_enabled:false,
++                    schema:"negi-task3-recorded-admission/1".to_owned(),admission_sha256:sha,recorded:true,execution_enabled:codex_core::negi_isolation::task3_execution_enabled(connection_id.0),
+                 }.into()))
+             }
+             ClientRequest::GetAuthStatus { params, .. } => {
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -54,9 +54,9 @@
+ static HOST: OnceLock<HostIsolation> = OnceLock::new();
+ static ACCOUNT_IDENTITY_CONSUMED: AtomicBool = AtomicBool::new(false);
+ static TASK_ACCOUNT_VERIFIED: AtomicBool = AtomicBool::new(false);
+-// Native read policy is being verified separately. Account observation must
+-// never enable Task model execution until all admission gates are reviewed.
+-// No RPC/config/environment can lift this private hold.
++// Legacy /2 stays held. New /3 model methods require the independently verified
++// startup, backend account and recorded original signed admission below.
++// No RPC/config/environment can open the legacy execution path.
+ const TASK_MODEL_TURNS_ENABLED: bool = false;
+ 
+ impl HostIsolation {
+@@ -284,10 +284,22 @@
+                 "model/list" | "thread/read" | "thread/turns/list" | "thread/items/list"
+             )
+             || verified
+-                && TASK_MODEL_TURNS_ENABLED
+                 && matches!(method, "thread/start" | "turn/start" | "turn/interrupt")
+-    }
+-
++                && (TASK_MODEL_TURNS_ENABLED || self.task3_model_rpc_ready(method))
++    }
++
++    fn task3_model_rpc_ready(&self, method: &str) -> bool {
++        // Cleanup cannot create work. The typed scope below still requires the
++        // exact original connection/thread/turn and consumes interrupt once,
++        // including after expiry or an admission poison has fenced new sends.
++        if method == "turn/interrupt" {
++            return self.task3.as_ref().is_some_and(|task| task.signed_startup.is_some() && task.admission.is_some());
++        }
++        self.assert_live().is_ok() && self.task3.as_ref()
++            .and_then(|task| task.admission.as_ref())
++            .is_some_and(|admission| unix_ms().is_ok_and(|now| admission.has_recorded(now)))
++    }
++
+     pub fn rpc_allowed(&self, method: &str) -> bool {
+         if self.task_execution() {
+             return self.task_rpc_allowed(method, TASK_ACCOUNT_VERIFIED.load(Ordering::Acquire));
+@@ -679,6 +691,12 @@
+     } else if get().is_some_and(|host| host.task3.is_some()) { return Err(io::Error::other("Task3 original admission absent")); }
+     Ok(())
+ }
++/// Diagnostic capability of this original admitted connection only. The typed
++/// request/sampler gates remain authoritative for each subsequent operation.
++pub fn task3_execution_enabled(connection: u64) -> bool {
++    TASK_ACCOUNT_VERIFIED.load(Ordering::Acquire) && native_task3_admission().is_some() &&
++        assert_task3_admission_recorded(connection).is_ok()
++}
+ pub fn task3_admission_connection_closed(connection: u64) { if let Some(admission)=native_task3_admission() { admission.connection_closed(connection); } }
+ 
+ /// One attempt per explicitly opted-in process, including failed attempts. There
+@@ -877,7 +895,7 @@
+     get().map(|policy| {
+         if policy.task3.is_some() {
+             return format!(
+-                "negi-task3-app-server/1;tools={};account=backend-single-get-v1;state=split-home-v1;policy=raw-sha256-v1;startup=ed25519-sha256-v1;admission=nonce-ed25519-v1;execution=held-admission-v1",
++                "negi-task3-app-server/1;tools={};account=backend-single-get-v1;state=split-home-v1;policy=raw-sha256-v1;startup=ed25519-sha256-v1;admission=nonce-ed25519-v1;execution=single-turn-admission-v1",
+                 policy.names.join(",")
+             );
+         }
+@@ -946,7 +964,58 @@
+     }
+ 
+     #[test]
+-    fn task3_tool_free_role_is_execution_and_keeps_model_turns_held() {
++    fn task3_model_rpc_requires_recorded_original_admission_and_backend_identity() {
++        use ed25519_dalek::Signer;
++        use crate::negi_task3_startup::VerifiedTask3Startup;
++        let mut host = task3_fixture("read-only", "denied", &[], None);
++        let vector: serde_json::Value = serde_json::from_slice(include_bytes!("negi_task3_startup_fixture.json")).unwrap();
++        let now = unix_ms().unwrap();
++        let mut policy: serde_json::Value = serde_json::from_str(vector["policyJson"].as_str().unwrap()).unwrap();
++        policy["expiresAtUnixMs"] = (now + 60_000).into();
++        policy["tools"] = serde_json::json!([]); policy["filesystem"] = "read-only".into(); policy["network"] = "denied".into();
++        let bytes = serde_json::to_vec(&policy).unwrap();
++        let policy_sha = format!("{:x}", Sha256::digest(&bytes));
++        let policy = NativeTask3Policy::parse(&bytes, &policy_sha, now).unwrap();
++        let envelope: serde_json::Value = serde_json::from_str(vector["grantJson"].as_str().unwrap()).unwrap();
++        let mut subject: serde_json::Value = serde_json::from_str(envelope["payload"].as_str().unwrap()).unwrap();
++        subject["notBeforeUnixMs"] = now.into(); subject["expiresAtUnixMs"] = (now + 60_000).into(); subject["policySha256"] = policy_sha.clone().into();
++        let key = ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]);
++        let hex = |value: &[u8]| value.iter().map(|b| format!("{b:02x}")).collect::<String>();
++        let payload = serde_json::to_string(&subject).unwrap();
++        let signature = hex(&key.sign(format!("negi-task3-signed-startup/1\n{payload}").as_bytes()).to_bytes());
++        let grant = serde_json::to_vec(&serde_json::json!({"payload":payload,"signature":signature})).unwrap();
++        let startup = VerifiedTask3Startup::verify(&grant, &format!("{:x}", Sha256::digest(&grant)), &hex(&key.verifying_key().to_bytes()), &policy, &policy_sha, now).unwrap();
++        let admission = crate::negi_task3_admission::NativeTask3Admission::new(startup.clone(), now).unwrap();
++        host.task3 = Some(Arc::new(Task3Isolation { policy, raw_sha256: policy_sha, deadline: Instant::now() + Duration::from_secs(60),
++            signed_startup: Some(startup), admission: Some(admission), sampling: Arc::new(crate::negi_task3_sampling::SamplingRegistry::default()) }));
++        let admission = host.task3.as_ref().unwrap().admission.as_ref().unwrap();
++        for method in ["thread/start", "turn/start"] { assert!(!host.task_rpc_allowed(method, true)); }
++        admission.record_backend_identity(7, &"c".repeat(64), "synthetic-backend-a", now).unwrap();
++        let challenge = admission.challenge(7, now).unwrap();
++        for method in ["thread/start", "turn/start"] { assert!(!host.task_rpc_allowed(method, true)); }
++        let payload = serde_json::json!({"schema":"negi-task3-execution-admission/1","launchId":subject["launchId"],
++            "startupGrantSha256":challenge.startup_grant_sha256,"policySha256":challenge.policy_sha256,"configSha256":subject["configSha256"],
++            "requestSha256":subject["requestSha256"],"claimId":subject["claimId"],"accountRef":subject["accountRef"],"sourceRef":subject["sourceRef"],
++            "authorityRef":subject["authorityRef"],"connectionId":challenge.connection_id,"processId":challenge.process_id,"nonce":challenge.nonce,
++            "backendIdentitySha256":challenge.backend_identity_sha256,"accountNonce":challenge.account_nonce,"rootProofSha256":"d".repeat(64),
++            "sharedClaimSha256":"e".repeat(64),"expiresAtUnixMs":challenge.expires_at_unix_ms,"maxTurns":1});
++        let payload = serde_json::to_string(&payload).unwrap();
++        let signature = hex(&key.sign(format!("negi-task3-execution-admission/1\n{payload}").as_bytes()).to_bytes());
++        admission.accept(7, &payload, &signature, now).unwrap();
++        for method in ["thread/start", "turn/start", "turn/interrupt"] {
++            assert!(!host.task_rpc_allowed(method, false)); assert!(host.task_rpc_allowed(method, true));
++        }
++        for method in ["thread/resume", "thread/inject_items", "command/exec", "account/login/start"] { assert!(!host.task_rpc_allowed(method, true)); }
++        assert!(admission.assert_recorded(8, now).is_err());
++        assert!(!admission.has_recorded(now + 60_000));
++        assert!(host.task_rpc_allowed("turn/interrupt", true));
++        assert!(!host.task_rpc_allowed("turn/interrupt", false));
++        admission.connection_closed(7);
++        for method in ["thread/start", "turn/start"] { assert!(!host.task_rpc_allowed(method, true)); }
++    }
++
++    #[test]
++    fn task3_tool_free_unadmitted_role_is_execution_and_keeps_model_turns_held() {
+         let task = task3_fixture("read-only", "denied", &[], None);
+         assert!(task.task_execution() && !task.metadata_only());
+         assert!(task.tool_policy().require_managed_sandbox);
+--- a/codex-rs/core/src/negi_task3_admission.rs
++++ b/codex-rs/core/src/negi_task3_admission.rs
+@@ -125,6 +125,12 @@
+         let hash = format!("{:x}",sha.finalize());
+         *phase = Phase::Recorded { connection, sha256: hash.clone() }; Ok(hash)
+     }
++    /// Readiness for the method-only gate. The subsequent typed scope still
++    /// authenticates the exact owning connection and one-use thread/turn.
++    pub fn has_recorded(&self, now: u64) -> bool {
++        self.assert_healthy(now).is_ok() && self.phase.lock()
++            .is_ok_and(|phase| matches!(*phase, Phase::Recorded { .. }))
++    }
+     pub fn assert_recorded(&self, connection: u64, now: u64) -> io::Result<String> {
+         self.assert_healthy(now)?;
+         let phase = self.phase.lock().map_err(|_| invalid())?;

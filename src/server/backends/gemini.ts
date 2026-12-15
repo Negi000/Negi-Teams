@@ -21,6 +21,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { coreOutputPath, coreStateDirectory } from "../coreStatePaths.ts";
 import { EBI_CONTROL_MCP_NAME } from "./claude.ts";
 import { matchesCommandName } from "./commandName.ts";
 import { toGeminiSystemSettings, type GeminiSystemSettings } from "./mcpSpec.ts";
@@ -210,7 +211,7 @@ export function buildGeminiSettings(
 /** per-エビ runtime ディレクトリ（エビの作業ディレクトリの外）。 */
 export function geminiRuntimeDir(agentId: string, baseDir?: string): string {
   const base =
-    baseDir ?? process.env[GEMINI_RUNTIME_DIR_ENV] ?? join(process.cwd(), ".ebi-team", "gemini");
+    coreOutputPath(baseDir ?? process.env[GEMINI_RUNTIME_DIR_ENV] ?? join(coreStateDirectory(), "gemini"));
   return join(base, agentId);
 }
 

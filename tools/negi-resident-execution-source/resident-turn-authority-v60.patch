@@ -1,0 +1,1408 @@
+--- a/codex-rs/app-server/src/bin/negi_resident_master_host.rs
++++ b/codex-rs/app-server/src/bin/negi_resident_master_host.rs
+@@ -16,6 +16,16 @@
+ #[derive(Parser)]
+ #[command(version)]
+ struct Args {
++    /// Fixed server-owned credential source for the distinct normal profile.
++    #[arg(
++        long,
++        requires = "runtime_home",
++        requires = "stdio",
++        conflicts_with = "describe_policy"
++    )]
++    credential_source_home: Option<std::path::PathBuf>,
++    #[arg(long, requires = "credential_source_home")]
++    runtime_home: Option<std::path::PathBuf>,
+     /// Start the isolated local JSON-RPC server on stdin/stdout.
+     #[arg(long, conflicts_with = "describe_policy")]
+     stdio: bool,
+@@ -31,7 +41,14 @@
+             "resident Master execution is held; use --stdio for the isolated local RPC host or --describe-policy for a local policy description"
+         );
+     }
+-    codex_core::negi_isolation::install_resident_master()?;
++    if let (Some(source), Some(runtime)) = (args.credential_source_home, args.runtime_home) {
++        if std::env::var_os("CODEX_HOME").as_deref() != Some(runtime.as_os_str()) {
++            anyhow::bail!("resident runtime must match the server-owned CODEX_HOME");
++        }
++        codex_core::negi_isolation::install_resident_execution(source, runtime)?;
++    } else {
++        codex_core::negi_isolation::install_resident_master()?;
++    }
+     codex_core::negi_isolation::verify_tool_registration()?;
+     if args.describe_policy {
+         let policy = codex_core::negi_isolation::resident_master_policy_descriptor()?;
+--- a/codex-rs/app-server/src/outgoing_message.rs
++++ b/codex-rs/app-server/src/outgoing_message.rs
+@@ -147,6 +147,7 @@
+ }
+ 
+ struct PendingCallbackEntry {
++    resident_scope: Option<codex_core::negi_resident_turn::ResidentCallbackScope>,
+     verification_owner: Option<ConnectionId>,
+     verification_auth_revision: Option<u64>,
+     verification_identity: Option<user_verification_auth::Identity>,
+@@ -355,6 +356,36 @@
+                     || verification_identity != self.verification_identity())
+         };
+         let (tx_approve, rx_approve) = oneshot::channel();
++        let resident_scope = if codex_core::negi_isolation::resident_execution() {
++            let ServerRequest::DynamicToolCall { params, .. } = &request else {
++                return (outgoing_message_id, rx_approve);
++            };
++            let Some([owner]) = connection_ids else {
++                return (outgoing_message_id, rx_approve);
++            };
++            let registered = codex_core::negi_isolation::get().is_some_and(|policy| {
++                policy.tool_policy().allowed_tools.is_some_and(|tools| {
++                    tools
++                        .iter()
++                        .any(|tool| tool.is_default_namespace() && tool.name == params.tool)
++                })
++            });
++            if !registered
++                || thread_id.map(|id| id.to_string()).as_deref() != Some(params.thread_id.as_str())
++            {
++                return (outgoing_message_id, rx_approve);
++            }
++            match codex_core::negi_resident_turn::callback_scope(
++                &params.thread_id,
++                &params.turn_id,
++                owner.0 as u64,
++            ) {
++                Ok(scope) => scope,
++                Err(_) => return (outgoing_message_id, rx_approve),
++            }
++        } else {
++            None
++        };
+         // One app owns this ceremony. Reconnect and other subscribers cannot answer it.
+         let verification_owner = if user_verification {
+             let eligible = self.verification_connections.lock().await;
+@@ -377,6 +408,7 @@
+             request_id_to_callback.insert(
+                 id,
+                 PendingCallbackEntry {
++                    resident_scope,
+                     verification_owner,
+                     verification_auth_revision,
+                     verification_identity: verification_identity.clone(),
+@@ -565,6 +597,17 @@
+     ) -> Option<(RequestId, PendingCallbackEntry)> {
+         let mut callbacks = self.request_id_to_callback.lock().await;
+         let entry = callbacks.get(id)?;
++        if let Some(scope) = &entry.resident_scope {
++            if !scope.owner_matches(connection_id.0 as u64) {
++                return None;
++            }
++            if codex_core::negi_resident_turn::verify_callback(scope, connection_id.0 as u64)
++                .is_err()
++            {
++                callbacks.remove(id);
++                return None;
++            }
++        }
+         if let Some(owner) = entry.verification_owner {
+             if owner != connection_id {
+                 return None;
+@@ -587,8 +630,10 @@
+         let mut requests = request_id_to_callback
+             .values()
+             .filter_map(|entry| {
+-                (entry.thread_id == Some(thread_id) && entry.verification_owner.is_none())
+-                    .then_some(entry.request.clone())
++                (entry.thread_id == Some(thread_id)
++                    && entry.verification_owner.is_none()
++                    && entry.resident_scope.is_none())
++                .then_some(entry.request.clone())
+             })
+             .collect::<Vec<_>>();
+         requests.sort_by(|left, right| left.id().cmp(right.id()));
+@@ -763,6 +808,9 @@
+         connection_ids: &[ConnectionId],
+         notification: ServerNotification,
+     ) {
++        if let ServerNotification::TurnCompleted(params) = &notification {
++            codex_core::negi_resident_turn::finish(&params.thread_id, &params.turn.id);
++        }
+         tracing::trace!(
+             targeted_connections = connection_ids.len(),
+             "app-server event: {notification}"
+--- a/codex-rs/app-server/src/request_processors/account_processor/negi_identity.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/negi_identity.rs
+@@ -59,6 +59,10 @@
+             return Err(unavailable());
+         }
+         codex_core::negi_isolation::record_task_account_identity_verified();
++        if codex_core::negi_isolation::resident_execution() {
++            codex_core::negi_resident_turn::record_backend_identity(&selected)
++                .map_err(|_| unavailable())?;
++        }
+         Ok(Some(
+             NegiAccountIdentityResponse {
+                 version: 1,
+--- a/codex-rs/app-server/src/request_processors/turn_processor.rs
++++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
+@@ -649,29 +649,43 @@
+             )
+             .await?;
+ 
+-        let submission = thread
+-            .start_or_steer_turn(
+-                TurnInputRequest::new(input)
+-                    .with_thread_settings(thread_settings)
+-                    .on_start(TurnStartOptions {
+-                        turn_trigger: params.turn_trigger,
+-                        parent_turn_id: params.parent_turn_id,
+-                        initiating_agent_path: None,
+-                        root_turn_id: params.root_turn_id,
+-                        final_output_json_schema: params.output_schema,
+-                        service_tier: params.service_tier_for_turn,
+-                        cyber_access_program: params.cyber_access_program.map(Into::into),
+-                    })
+-                    .with_additional_context(additional_context)
+-                    .with_responses_metadata(params.responsesapi_client_metadata)
+-                    .with_trace(self.request_trace_context(&request_id).await),
+-            )
+-            .await
+-            .map_err(|err| {
+-                let error = internal_error(format!("failed to submit turn input: {err}"));
+-                self.track_error_response(&request_id, &error, /*error_type*/ None);
+-                error
+-            })?;
++        let resident_permit = if codex_core::negi_isolation::resident_execution() {
++            let auth = self
++                .auth_manager
++                .auth_cached()
++                .ok_or_else(|| invalid_request("resident account admission unavailable"))?;
++            let account = auth
++                .get_account_id()
++                .ok_or_else(|| invalid_request("resident account admission unavailable"))?;
++            codex_core::negi_resident_turn::prepare(&thread_id.to_string(), &account)
++                .map_err(|_| invalid_request("resident turn admission unavailable"))?
++        } else {
++            None
++        };
++        let turn_request = TurnInputRequest::new(input)
++            .with_thread_settings(thread_settings)
++            .on_start(TurnStartOptions {
++                turn_trigger: params.turn_trigger,
++                parent_turn_id: params.parent_turn_id,
++                initiating_agent_path: None,
++                root_turn_id: params.root_turn_id,
++                final_output_json_schema: params.output_schema,
++                service_tier: params.service_tier_for_turn,
++                cyber_access_program: params.cyber_access_program.map(Into::into),
++            })
++            .with_additional_context(additional_context)
++            .with_responses_metadata(params.responsesapi_client_metadata)
++            .with_trace(self.request_trace_context(&request_id).await);
++        let submission = if let Some(permit) = resident_permit {
++            thread.start_resident_turn(turn_request, permit).await
++        } else {
++            thread.start_or_steer_turn(turn_request).await
++        }
++        .map_err(|err| {
++            let error = internal_error(format!("failed to submit turn input: {err}"));
++            self.track_error_response(&request_id, &error, /*error_type*/ None);
++            error
++        })?;
+         let (turn_id, root_turn_id, started) = match submission {
+             TurnInputSubmission::Started {
+                 turn_id,
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1042,6 +1042,7 @@
+     /// This centralizes setup used by both prewarm and normal request paths so they stay in
+     /// lockstep when auth/provider resolution changes.
+     async fn current_client_setup(&self, routing: ClientRouting) -> Result<CurrentClientSetup> {
++        crate::negi_resident_turn::assert_provider_setup(&self.state.thread_id.to_string())?;
+         // Capture before resolving credentials so an account switch during setup cannot label
+         // an old connection with the new owner's revision.
+         let auth_owner_generation = self.auth_owner_generation();
+@@ -1483,6 +1484,10 @@
+         let mut provider_auth_recovery_attempted = false;
+         let mut pending_retry = PendingUnauthorizedRetry::default();
+         loop {
++            crate::negi_resident_turn::assert_model_turn(
++                &self.client.state.thread_id.to_string(),
++                responses_metadata.turn_id.as_deref(),
++            )?;
+             let client_setup = self
+                 .client
+                 .current_client_setup(ClientRouting::Workspace)
+@@ -1677,6 +1682,10 @@
+         let mut provider_auth_recovery_attempted = false;
+         let mut pending_retry = PendingUnauthorizedRetry::default();
+         loop {
++            crate::negi_resident_turn::assert_model_turn(
++                &self.client.state.thread_id.to_string(),
++                responses_metadata.turn_id.as_deref(),
++            )?;
+             let client_setup = self
+                 .client
+                 .current_client_setup(ClientRouting::Workspace)
+@@ -1873,6 +1882,10 @@
+         let mut provider_auth_recovery_attempted = false;
+         let mut pending_retry = PendingUnauthorizedRetry::default();
+         loop {
++            crate::negi_resident_turn::assert_model_turn(
++                &self.client.state.thread_id.to_string(),
++                responses_metadata.turn_id.as_deref(),
++            )?;
+             let client_setup = self
+                 .client
+                 .current_client_setup(ClientRouting::Workspace)
+--- a/codex-rs/core/src/codex_thread.rs
++++ b/codex-rs/core/src/codex_thread.rs
+@@ -414,6 +414,20 @@
+             .await
+     }
+ 
++    /// Resident admission moves into Core and binds its generated submission ID
++    /// before enqueueing. This path cannot steer or reuse another turn's permit.
++    pub async fn start_resident_turn(
++        &self,
++        request: impl Into<WithTurnExtensionData<TurnInputRequest>>,
++        permit: crate::negi_resident_turn::ResidentTurnCapability,
++    ) -> CodexResult<TurnInputSubmission> {
++        self.ensure_execution_capacity_for_turn_start(self.session.services.agent_control.as_ref())
++            .await?;
++        self.io
++            .submit_resident_turn_input(request, self.session.thread_id.to_string(), permit)
++            .await
++    }
++
+     /// Starts a regular turn only when the thread is idle.
+     ///
+     /// Core declines the input without recording or enqueueing it when idle
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -82,7 +82,6 @@
+ mod codex_delegate;
+ mod command_canonicalization;
+ pub mod config;
+-pub mod negi_isolation;
+ pub mod connectors;
+ pub mod context;
+ mod context_manager;
+@@ -105,6 +104,8 @@
+ mod mcp_skill_dependencies;
+ mod mcp_tool_approval_templates;
+ mod mcp_tool_exposure;
++pub mod negi_isolation;
++pub mod negi_resident_turn;
+ mod network_policy_decision;
+ pub use mcp::McpManager;
+ mod original_image_detail;
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -30,6 +30,7 @@
+     names: Vec<String>,
+     account_identity: bool,
+     resident_master: bool,
++    resident_source: Option<PathBuf>,
+     task_checkout: Option<AbsolutePathBuf>,
+     task_read_profile: Option<PermissionProfile>,
+ }
+@@ -79,6 +80,7 @@
+             names: unique.into_iter().collect(),
+             account_identity: false,
+             resident_master: false,
++            resident_source: None,
+             task_checkout: None,
+             task_read_profile: None,
+         })
+@@ -104,6 +106,40 @@
+         )?;
+         policy.resident_master = true;
+         Ok(policy)
++    }
++
++    pub fn with_resident_execution(source: PathBuf, runtime: PathBuf) -> io::Result<Self> {
++        if !source.is_absolute() || !runtime.is_absolute() {
++            return Err(io::Error::other("resident roots must be absolute"));
++        }
++        let source_real = std::fs::canonicalize(&source)?;
++        let runtime_real = std::fs::canonicalize(&runtime)?;
++        let normalize = |path: &std::path::Path| {
++            path.to_string_lossy()
++                .replace("\\\\?\\", "")
++                .replace('/', "\\")
++                .to_lowercase()
++        };
++        let a = normalize(&source_real);
++        let b = normalize(&runtime_real);
++        if a != normalize(&source)
++            || b != normalize(&runtime)
++            || a == b
++            || a.starts_with(&(b.clone() + "\\"))
++            || b.starts_with(&(a + "\\"))
++        {
++            return Err(io::Error::other(
++                "resident source and runtime must be canonical and disjoint",
++            ));
++        }
++        let mut policy = Self::with_resident_master()?;
++        policy.account_identity = true;
++        policy.resident_source = Some(source);
++        Ok(policy)
++    }
++
++    pub fn resident_execution(&self) -> bool {
++        self.resident_master && self.resident_source.is_some()
+     }
+ 
+     pub fn tool_policy(&self) -> ToolPolicy {
+@@ -151,6 +187,7 @@
+                 .collect(),
+             account_identity: true,
+             resident_master: false,
++            resident_source: None,
+             task_checkout: Some(checkout),
+             task_read_profile: Some(profile),
+         })
+@@ -190,6 +227,26 @@
+ 
+     pub fn rpc_allowed(&self, method: &str) -> bool {
+         if self.resident_master {
++            if self.resident_execution() {
++                return matches!(
++                    method,
++                    "initialize" | "config/read" | "account/identity/read"
++                ) || crate::negi_resident_turn::account_verified()
++                    && matches!(
++                        method,
++                        "account/read"
++                            | "account/rateLimits/read"
++                            | "model/list"
++                            | "thread/start"
++                            | "thread/resume"
++                            | "thread/inject_items"
++                            | "thread/read"
++                            | "thread/turns/list"
++                            | "thread/items/list"
++                            | "turn/start"
++                            | "turn/interrupt"
++                    );
++            }
+             return matches!(method, "initialize" | "config/read");
+         }
+         if self.task_execution() {
+@@ -476,6 +533,10 @@
+     install_policy(HostIsolation::with_resident_master()?)
+ }
+ 
++pub fn install_resident_execution(source: PathBuf, runtime: PathBuf) -> io::Result<()> {
++    install_policy(HostIsolation::with_resident_execution(source, runtime)?)
++}
++
+ /// Only the distinct Task executable installs this before config/auth or threads.
+ pub fn install_task_execution(
+     source: PathBuf,
+@@ -507,8 +568,12 @@
+         // This descriptor-only source profile has no auth observation mode.
+         // Install the fallible credential ceiling before publishing HOST.
+         codex_login::negi_subscription::install_resident_master_credentials(
+-            codex_login::negi_subscription::ResidentCredentialPolicy::Disabled,
+-            None,
++            if policy.resident_execution() {
++                codex_login::negi_subscription::ResidentCredentialPolicy::ReadOnlyFile
++            } else {
++                codex_login::negi_subscription::ResidentCredentialPolicy::Disabled
++            },
++            policy.resident_source.clone(),
+         )?;
+     } else {
+         // Reserve legacy credentials under the same login-owned lock used by
+@@ -535,7 +600,8 @@
+ 
+ pub fn account_identity_enabled() -> bool {
+     HOST.get().is_some_and(|policy| {
+-        policy.account_identity && (policy.metadata_only() || policy.task_execution())
++        policy.account_identity
++            && (policy.metadata_only() || policy.task_execution() || policy.resident_execution())
+     })
+ }
+ 
+@@ -544,6 +610,9 @@
+ }
+ pub fn resident_master() -> bool {
+     HOST.get().is_some_and(|policy| policy.resident_master)
++}
++pub fn resident_execution() -> bool {
++    HOST.get().is_some_and(HostIsolation::resident_execution)
+ }
+ pub fn quiet_startup() -> bool {
+     metadata_only() || task_execution() || HOST.get().is_some_and(|policy| policy.resident_master)
+@@ -682,6 +751,9 @@
+ pub fn descriptor() -> Option<String> {
+     get().map(|policy| {
+         if policy.resident_master {
++            if policy.resident_execution() {
++                return format!("negi-resident-master-app-server/3;tools={};credentials=pinned-readonly-file;account=backend-single-get-v1;turn=opaque-generation-v1;callback=owner-turn-v1", policy.names.join(","));
++            }
+             return format!(
+                 "negi-resident-master-app-server/2;tools={};rpc=initialize,config/read;credentials=disabled;execution=held",
+                 policy.names.join(",")
+--- a/codex-rs/core/src/negi_resident_turn.rs
++++ b/codex-rs/core/src/negi_resident_turn.rs
+@@ -0,0 +1,395 @@
++//! Process-local resident turn authority. No serialized token, environment,
++//! metadata result, or caller-provided ID can construct a turn/callback permit.
++use std::collections::HashMap;
++use std::io;
++use std::sync::Arc;
++use std::sync::Mutex;
++use std::sync::OnceLock;
++use uuid::Uuid;
++
++#[derive(Default)]
++struct Authority {
++    account: Option<String>,
++    generation: u64,
++    failed: bool,
++    turns: HashMap<String, Turn>,
++}
++struct Turn {
++    generation: u64,
++    nonce: Uuid,
++    id: Option<String>,
++    completed: bool,
++}
++static AUTHORITY: OnceLock<Arc<Mutex<Authority>>> = OnceLock::new();
++fn unavailable() -> io::Error {
++    io::Error::other("resident turn admission unavailable")
++}
++fn valid(value: &str) -> bool {
++    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
++}
++fn state() -> io::Result<std::sync::MutexGuard<'static, Authority>> {
++    AUTHORITY
++        .get_or_init(|| Arc::new(Mutex::new(Authority::default())))
++        .lock()
++        .map_err(|_| unavailable())
++}
++
++/// A reservation is rolled back on rejected submission, never replayed.
++pub struct ResidentTurnCapability {
++    thread: String,
++    generation: u64,
++    nonce: Uuid,
++    committed: bool,
++    owner: Option<Arc<Mutex<Authority>>>,
++}
++impl ResidentTurnCapability {
++    pub(crate) fn bind_submission(&mut self, thread: &str, actual_turn: &str) -> io::Result<()> {
++        if self.thread != thread {
++            return Err(unavailable());
++        }
++        let owner = self.owner.as_ref().ok_or_else(unavailable)?;
++        let mut authority = owner.lock().map_err(|_| unavailable())?;
++        if authority.failed || !valid(actual_turn) {
++            return Err(unavailable());
++        }
++        let admitted = authority.turns.get_mut(thread).ok_or_else(unavailable)?;
++        if admitted.completed
++            || admitted.generation != self.generation
++            || admitted.nonce != self.nonce
++            || admitted.id.is_some()
++        {
++            return Err(unavailable());
++        }
++        admitted.id = Some(actual_turn.to_owned());
++        Ok(())
++    }
++    pub fn commit(mut self, actual_turn: &str) -> io::Result<()> {
++        let owner = self.owner.as_ref().ok_or_else(unavailable)?;
++        let mut authority = owner.lock().map_err(|_| unavailable())?;
++        if authority.failed || !valid(actual_turn) {
++            return Err(unavailable());
++        }
++        let admitted = authority
++            .turns
++            .get_mut(&self.thread)
++            .ok_or_else(unavailable)?;
++        if admitted.generation != self.generation || admitted.nonce != self.nonce {
++            return Err(unavailable());
++        }
++        if admitted.id.as_deref() != Some(actual_turn) {
++            return Err(unavailable());
++        }
++        self.committed = true;
++        Ok(())
++    }
++}
++impl Drop for ResidentTurnCapability {
++    fn drop(&mut self) {
++        if !self.committed
++            && let Some(owner) = &self.owner
++            && let Ok(mut authority) = owner.lock()
++        {
++            authority.cancel(&self.thread, self.generation, self.nonce);
++        }
++    }
++}
++/// This scope is owned by one native pending callback, never deserialized.
++pub struct ResidentCallbackScope {
++    thread: String,
++    turn: String,
++    generation: u64,
++    nonce: Uuid,
++    owner: u64,
++}
++impl ResidentCallbackScope {
++    pub fn owner_matches(&self, owner: u64) -> bool {
++        self.owner == owner
++    }
++}
++
++impl Authority {
++    fn bind_account(&mut self, account: &str) -> io::Result<()> {
++        if self.failed || !valid(account) || self.account.is_some() || !self.turns.is_empty() {
++            return Err(unavailable());
++        }
++        self.account = Some(account.to_owned());
++        Ok(())
++    }
++    fn reserve(&mut self, thread: &str, account: &str) -> io::Result<ResidentTurnCapability> {
++        if self.failed || !valid(thread) || self.account.as_deref() != Some(account) {
++            return Err(unavailable());
++        }
++        self.turns.retain(|_, turn| !turn.completed);
++        if self.turns.contains_key(thread) || self.turns.len() >= 128 {
++            return Err(unavailable());
++        }
++        self.generation = self.generation.checked_add(1).ok_or_else(unavailable)?;
++        let generation = self.generation;
++        let nonce = Uuid::new_v4();
++        self.turns.insert(
++            thread.to_owned(),
++            Turn {
++                generation,
++                nonce,
++                id: None,
++                completed: false,
++            },
++        );
++        Ok(ResidentTurnCapability {
++            thread: thread.to_owned(),
++            generation,
++            nonce,
++            committed: false,
++            owner: None,
++        })
++    }
++    fn verify_model_turn(&self, thread: &str, turn: &str) -> io::Result<()> {
++        if self.failed || !valid(turn) {
++            return Err(unavailable());
++        }
++        let admitted = self.turns.get(thread).ok_or_else(unavailable)?;
++        if admitted.completed || admitted.id.as_deref() != Some(turn) {
++            return Err(unavailable());
++        }
++        Ok(())
++    }
++    fn cancel(&mut self, thread: &str, generation: u64, nonce: Uuid) {
++        if self
++            .turns
++            .get(thread)
++            .is_some_and(|turn| turn.generation == generation && turn.nonce == nonce)
++        {
++            self.turns.remove(thread);
++        }
++    }
++    fn callback(&self, thread: &str, turn: &str, owner: u64) -> io::Result<ResidentCallbackScope> {
++        let admitted = self.turns.get(thread).ok_or_else(unavailable)?;
++        if self.failed || admitted.completed || admitted.id.as_deref() != Some(turn) {
++            return Err(unavailable());
++        }
++        Ok(ResidentCallbackScope {
++            thread: thread.to_owned(),
++            turn: turn.to_owned(),
++            generation: admitted.generation,
++            nonce: admitted.nonce,
++            owner,
++        })
++    }
++    fn verify_callback(&self, scope: &ResidentCallbackScope, owner: u64) -> io::Result<()> {
++        if self.failed
++            || scope.owner != owner
++            || !self.turns.get(&scope.thread).is_some_and(|turn| {
++                !turn.completed
++                    && turn.generation == scope.generation
++                    && turn.nonce == scope.nonce
++                    && turn.id.as_deref() == Some(scope.turn.as_str())
++            })
++        {
++            return Err(unavailable());
++        }
++        Ok(())
++    }
++    fn finish(&mut self, thread: &str, turn: &str) {
++        if let Some(admitted) = self.turns.get_mut(thread) {
++            if admitted.id.as_deref() == Some(turn) {
++                admitted.completed = true;
++            }
++        }
++    }
++}
++
++/// Called only by the fixed backend identity handler after cached-token and
++/// selected-account equality checks; not by account/read or initialize.
++pub fn record_backend_identity(account: &str) -> io::Result<()> {
++    if !crate::negi_isolation::resident_execution() {
++        return Err(unavailable());
++    }
++    state()?.bind_account(account)
++}
++pub fn account_verified() -> bool {
++    state().is_ok_and(|authority| !authority.failed && authority.account.is_some())
++}
++pub fn prepare(thread: &str, account: &str) -> io::Result<Option<ResidentTurnCapability>> {
++    if !crate::negi_isolation::resident_execution() {
++        return Ok(None);
++    }
++    let mut permit = state()?.reserve(thread, account)?;
++    permit.owner = Some(Arc::clone(AUTHORITY.get().ok_or_else(unavailable)?));
++    Ok(Some(permit))
++}
++pub fn assert_provider_setup(thread: &str) -> io::Result<()> {
++    if crate::negi_isolation::resident_execution() {
++        let authority = state()?;
++        if authority.failed
++            || !authority
++                .turns
++                .get(thread)
++                .is_some_and(|turn| !turn.completed)
++        {
++            return Err(unavailable());
++        }
++    }
++    Ok(())
++}
++pub fn assert_model_turn(thread: &str, turn: Option<&str>) -> io::Result<()> {
++    if !crate::negi_isolation::resident_execution() {
++        return Ok(());
++    }
++    state()?.verify_model_turn(thread, turn.ok_or_else(unavailable)?)
++}
++pub fn callback_scope(
++    thread: &str,
++    turn: &str,
++    owner: u64,
++) -> io::Result<Option<ResidentCallbackScope>> {
++    if !crate::negi_isolation::resident_execution() {
++        return Ok(None);
++    }
++    Ok(Some(state()?.callback(thread, turn, owner)?))
++}
++pub fn verify_callback(scope: &ResidentCallbackScope, owner: u64) -> io::Result<()> {
++    state()?.verify_callback(scope, owner)
++}
++pub fn finish(thread: &str, turn: &str) {
++    if crate::negi_isolation::resident_execution()
++        && let Ok(mut authority) = state()
++    {
++        authority.finish(thread, turn);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn resident_turn_requires_backend_account_and_cannot_change_it() {
++        let mut authority = Authority::default();
++        assert!(authority.reserve("thread", "account").is_err());
++        authority.bind_account("account").unwrap();
++        assert!(authority.bind_account("other").is_err());
++        assert!(authority.reserve("thread", "other").is_err());
++        let permit = authority.reserve("thread", "account").unwrap();
++        assert!(authority.reserve("thread", "account").is_err());
++        authority.cancel(&permit.thread, permit.generation, permit.nonce);
++    }
++    #[test]
++    fn resident_turn_binds_actual_turn_once_and_continuations_match() {
++        let mut authority = Authority::default();
++        authority.bind_account("account").unwrap();
++        let permit = authority.reserve("thread", "account").unwrap();
++        assert!(authority.verify_model_turn("other", "turn").is_err());
++        assert!(authority.verify_model_turn("thread", "").is_err());
++        assert!(authority.verify_model_turn("thread", "turn").is_err());
++        authority.turns.get_mut("thread").unwrap().id = Some("turn".to_owned());
++        authority.verify_model_turn("thread", "turn").unwrap();
++        authority.verify_model_turn("thread", "turn").unwrap();
++        assert!(authority.verify_model_turn("thread", "second").is_err());
++        authority.cancel(&permit.thread, permit.generation, permit.nonce);
++    }
++    #[test]
++    fn resident_callback_is_bound_to_original_owner_and_turn_generation() {
++        let mut authority = Authority::default();
++        authority.bind_account("account").unwrap();
++        let permit = authority.reserve("thread", "account").unwrap();
++        assert!(authority.callback("thread", "turn", 1).is_err());
++        authority.turns.get_mut("thread").unwrap().id = Some("turn".to_owned());
++        let callback = authority.callback("thread", "turn", 1).unwrap();
++        assert!(authority.verify_callback(&callback, 2).is_err());
++        authority.verify_callback(&callback, 1).unwrap();
++        authority.finish("thread", "turn");
++        assert!(authority.verify_callback(&callback, 1).is_err());
++        let next = authority.reserve("thread", "account").unwrap();
++        authority.turns.get_mut("thread").unwrap().id = Some("next".to_owned());
++        assert!(next.generation > permit.generation);
++        assert!(authority.verify_callback(&callback, 1).is_err());
++        authority.cancel(&next.thread, next.generation, next.nonce);
++    }
++    #[test]
++    fn resident_stale_cancel_cannot_remove_a_new_turn_and_wrong_finish_cannot_close_it() {
++        let mut authority = Authority::default();
++        authority.bind_account("account").unwrap();
++        let first = authority.reserve("thread", "account").unwrap();
++        authority.turns.get_mut("thread").unwrap().id = Some("one".to_owned());
++        authority.finish("thread", "wrong");
++        assert!(authority.turns.contains_key("thread"));
++        authority.finish("thread", "one");
++        let second = authority.reserve("thread", "account").unwrap();
++        authority.cancel(&first.thread, first.generation, first.nonce);
++        assert!(authority.turns.contains_key("thread"));
++        authority.cancel(&second.thread, second.generation, second.nonce);
++    }
++    #[test]
++    fn resident_early_completion_can_commit_but_cannot_authorize_a_late_provider_request() {
++        let owner = Arc::new(Mutex::new(Authority::default()));
++        owner.lock().unwrap().bind_account("account").unwrap();
++        let mut permit = owner.lock().unwrap().reserve("thread", "account").unwrap();
++        permit.owner = Some(Arc::clone(&owner));
++        assert!(
++            permit
++                .bind_submission("other", "ended-before-response")
++                .is_err()
++        );
++        permit
++            .bind_submission("thread", "ended-before-response")
++            .unwrap();
++        assert!(permit.bind_submission("thread", "another").is_err());
++        owner
++            .lock()
++            .unwrap()
++            .finish("thread", "ended-before-response");
++        assert!(
++            owner
++                .lock()
++                .unwrap()
++                .verify_model_turn("thread", "ended-before-response")
++                .is_err()
++        );
++        permit.commit("ended-before-response").unwrap();
++        assert!(
++            owner
++                .lock()
++                .unwrap()
++                .callback("thread", "ended-before-response", 1)
++                .is_err()
++        );
++        assert!(owner.lock().unwrap().reserve("thread", "account").is_ok());
++    }
++    #[test]
++    fn resident_rejected_submission_drops_only_its_original_reservation() {
++        let owner = Arc::new(Mutex::new(Authority::default()));
++        owner.lock().unwrap().bind_account("account").unwrap();
++        let mut permit = owner.lock().unwrap().reserve("thread", "account").unwrap();
++        permit.owner = Some(Arc::clone(&owner));
++        drop(permit);
++        assert!(!owner.lock().unwrap().turns.contains_key("thread"));
++    }
++    #[test]
++    fn resident_failed_account_cannot_modify_completed_reservations() {
++        let mut authority = Authority::default();
++        authority.bind_account("account").unwrap();
++        let permit = authority.reserve("thread", "account").unwrap();
++        authority.turns.get_mut("thread").unwrap().id = Some("done".to_owned());
++        authority.finish("thread", "done");
++        assert!(authority.reserve("thread", "other-account").is_err());
++        assert_eq!(
++            authority.turns.get("thread").unwrap().generation,
++            permit.generation
++        );
++    }
++    #[test]
++    fn resident_generation_overflow_and_active_limit_fail_closed() {
++        let mut authority = Authority::default();
++        authority.bind_account("account").unwrap();
++        for n in 0..128 {
++            authority
++                .reserve(&format!("thread-{n}"), "account")
++                .unwrap();
++        }
++        assert!(authority.reserve("overflow", "account").is_err());
++        assert_eq!(authority.turns.len(), 128);
++        authority.turns.clear();
++        authority.generation = u64::MAX;
++        assert!(authority.reserve("overflow", "account").is_err());
++        assert!(authority.turns.is_empty());
++    }
++}
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -1039,7 +1039,34 @@
+         request: impl Into<WithTurnExtensionData<TurnInputRequest>>,
+         mode: TurnInputMode,
+     ) -> CodexResult<TurnInputSubmission> {
++        self.submit_turn_input_inner(request, mode, None).await
++    }
++
++    pub(crate) async fn submit_resident_turn_input(
++        &self,
++        request: impl Into<WithTurnExtensionData<TurnInputRequest>>,
++        thread: String,
++        permit: crate::negi_resident_turn::ResidentTurnCapability,
++    ) -> CodexResult<TurnInputSubmission> {
++        self.submit_turn_input_inner(request, TurnInputMode::StartIfIdle, Some((thread, permit)))
++            .await
++    }
++
++    async fn submit_turn_input_inner(
++        &self,
++        request: impl Into<WithTurnExtensionData<TurnInputRequest>>,
++        mode: TurnInputMode,
++        mut resident: Option<(String, crate::negi_resident_turn::ResidentTurnCapability)>,
++    ) -> CodexResult<TurnInputSubmission> {
+         let id = new_submission_id();
++        if crate::negi_isolation::resident_execution() {
++            let (thread, permit) = resident
++                .as_mut()
++                .ok_or_else(|| std::io::Error::other("resident admission required"))?;
++            permit.bind_submission(thread, &id)?;
++        } else if resident.is_some() {
++            return Err(std::io::Error::other("resident execution unavailable").into());
++        }
+         let (reply_tx, reply_rx) = oneshot::channel();
+         let WithTurnExtensionData {
+             mut request,
+@@ -1060,7 +1087,13 @@
+             residency_guard: None,
+         })
+         .await?;
+-        reply_rx.await.unwrap_or(Err(CodexErr::InternalAgentDied))
++        let result = reply_rx.await.unwrap_or(Err(CodexErr::InternalAgentDied));
++        if let Some((_, permit)) = resident {
++            if let Ok(TurnInputSubmission::Started { turn_id, .. }) = &result {
++                permit.commit(turn_id)?;
++            }
++        }
++        result
+     }
+ 
+     pub(crate) async fn submit_recover_turn(
+--- a/codex-rs/model-provider/src/auth.rs
++++ b/codex-rs/model-provider/src/auth.rs
+@@ -15,6 +15,7 @@
+ use codex_login::auth::AgentIdentityAuth;
+ use codex_login::auth::AgentIdentityAuthError;
+ use codex_login::auth::AgentIdentityAuthPolicy;
++use codex_login::negi_subscription::ResidentCredentialPolicy;
+ use codex_model_provider_info::ModelProviderInfo;
+ use codex_protocol::error::CodexErr;
+ use codex_protocol::protocol::SessionSource;
+@@ -25,6 +26,7 @@
+ 
+ const BEDROCK_API_KEY_UNSUPPORTED_MESSAGE: &str =
+     "Bedrock API key auth is only supported by the Amazon Bedrock model provider";
++const RESIDENT_AUTH_REJECTED_MESSAGE: &str = "resident read-only credentials rejected";
+ 
+ #[derive(Clone, Debug)]
+ pub struct ProviderAuthScope {
+@@ -221,12 +223,63 @@
+     })
+ }
+ 
++pub(crate) fn resolve_provider_auth_for_request(
++    auth_manager: Option<Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++) -> codex_protocol::error::Result<SharedAuthProvider> {
++    resolve_provider_auth_for_request_with_policy(
++        codex_login::negi_subscription::resident_credential_policy(),
++        auth_manager.as_ref(),
++        auth,
++        provider,
++    )
++}
++
++fn resolve_provider_auth_for_request_with_policy(
++    resident_policy: Option<ResidentCredentialPolicy>,
++    auth_manager: Option<&Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++) -> codex_protocol::error::Result<SharedAuthProvider> {
++    if let Some(auth) =
++        resolve_resident_auth_for_policy(resident_policy, auth_manager, auth, provider)?
++    {
++        return Ok(auth);
++    }
++
++    resolve_provider_auth(auth, provider)
++}
++
+ pub(crate) async fn resolve_provider_auth_for_scope(
+     auth_manager: Option<Arc<AuthManager>>,
+     auth: Option<&CodexAuth>,
+     provider: &ModelProviderInfo,
+     scope: ProviderAuthScope,
+ ) -> codex_protocol::error::Result<ResolvedProviderAuth> {
++    resolve_provider_auth_for_scope_with_policy(
++        codex_login::negi_subscription::resident_credential_policy(),
++        auth_manager,
++        auth,
++        provider,
++        scope,
++    )
++    .await
++}
++
++async fn resolve_provider_auth_for_scope_with_policy(
++    resident_policy: Option<ResidentCredentialPolicy>,
++    auth_manager: Option<Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++    scope: ProviderAuthScope,
++) -> codex_protocol::error::Result<ResolvedProviderAuth> {
++    if let Some(auth) =
++        resolve_resident_auth_for_policy(resident_policy, auth_manager.as_ref(), auth, provider)?
++    {
++        return Ok(ResolvedProviderAuth::new(auth));
++    }
++
+     let ProviderAuthScope {
+         agent_identity_policy,
+         session_source,
+@@ -281,6 +334,94 @@
+     }
+ }
+ 
++fn resolve_resident_auth_for_policy(
++    resident_policy: Option<ResidentCredentialPolicy>,
++    auth_manager: Option<&Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++) -> codex_protocol::error::Result<Option<SharedAuthProvider>> {
++    if resident_policy != Some(ResidentCredentialPolicy::ReadOnlyFile) {
++        return Ok(None);
++    }
++
++    let auth_manager = auth_manager
++        .ok_or_else(|| resident_auth_rejection("a managed ChatGPT auth manager is required"))?;
++    if !is_resident_first_party_provider(provider) {
++        return Err(resident_auth_rejection(
++            "the provider must use the first-party ChatGPT Codex route",
++        ));
++    }
++    if auth_manager.has_external_auth()
++        || auth_manager.is_workload_identity_selected()
++        || auth_manager.codex_api_key_env_enabled()
++    {
++        return Err(resident_auth_rejection(
++            "external or environment-selected authentication is unavailable",
++        ));
++    }
++
++    let auth = auth
++        .filter(|auth| is_resident_chatgpt_auth(auth))
++        .ok_or_else(|| resident_auth_rejection("cached ChatGPT file authentication is required"))?;
++    if auth.get_account_id().is_none()
++        || auth.get_chatgpt_user_id().is_none()
++        || auth.get_token().is_err()
++    {
++        return Err(resident_auth_rejection(
++            "the cached ChatGPT identity is incomplete",
++        ));
++    }
++
++    let provider = AuthManagerAuthProvider {
++        auth_manager: Arc::clone(auth_manager),
++        expected_auth: auth.clone(),
++    };
++    let Some(current_auth) = provider.current_auth() else {
++        return Err(resident_auth_rejection(
++            "the cached ChatGPT identity changed or does not match",
++        ));
++    };
++    if !is_resident_chatgpt_auth(&current_auth)
++        || current_auth.get_account_id().is_none()
++        || current_auth.get_chatgpt_user_id().is_none()
++        || current_auth.get_token().is_err()
++    {
++        return Err(resident_auth_rejection(
++            "the cached ChatGPT identity changed or does not match",
++        ));
++    }
++
++    Ok(Some(Arc::new(provider)))
++}
++
++fn resident_auth_rejection(reason: &str) -> CodexErr {
++    CodexErr::InvalidRequest(format!("{RESIDENT_AUTH_REJECTED_MESSAGE}: {reason}"))
++}
++
++fn is_resident_chatgpt_auth(auth: &CodexAuth) -> bool {
++    matches!(auth, CodexAuth::Chatgpt(_)) && auth.uses_codex_backend()
++}
++
++fn is_resident_first_party_provider(provider: &ModelProviderInfo) -> bool {
++    provider.is_openai()
++        && provider.requires_openai_auth
++        && provider.env_key.is_none()
++        && provider.experimental_bearer_token.is_none()
++        && provider.auth.is_none()
++        && provider.gateway_oauth.is_none()
++        && provider.aws.is_none()
++        && provider.base_url.as_deref().is_none_or(|base_url| {
++            let Ok(url) = url::Url::parse(base_url) else {
++                return false;
++            };
++            url.scheme() == "https"
++                && url.path().trim_end_matches('/') == "/backend-api/codex"
++                && url
++                    .host_str()
++                    .is_some_and(codex_http_client::is_allowed_chatgpt_host)
++        })
++}
++
+ fn should_bootstrap_chatgpt_agent_identity(
+     agent_identity_policy: AgentIdentityAuthPolicy,
+     auth: Option<&CodexAuth>,
+@@ -347,6 +488,7 @@
+     use codex_login::auth::AgentIdentityAuthRecord;
+     use codex_login::auth::BedrockApiKeyAuth;
+     use codex_login::auth::login_with_chatgpt_auth_tokens;
++    use codex_login::negi_subscription::ResidentCredentialPolicy;
+     use codex_model_provider_info::WireApi;
+     use codex_model_provider_info::create_oss_provider_with_base_url;
+     use codex_protocol::account::PlanType;
+@@ -561,6 +703,227 @@
+     }
+ 
+     #[test]
++    fn resident_read_only_auth_preserves_uninstalled_and_disabled_semantics() {
++        let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++        assert!(
++            resolve_resident_auth_for_policy(None, None, None, &provider)
++                .expect("uninstalled resident policy should be ignored")
++                .is_none()
++        );
++        assert!(
++            resolve_resident_auth_for_policy(
++                Some(ResidentCredentialPolicy::Disabled),
++                None,
++                None,
++                &provider,
++            )
++            .expect("disabled resident policy should preserve legacy auth")
++            .is_none()
++        );
++    }
++
++    #[tokio::test]
++    async fn resident_normal_auth_uses_cached_chatgpt_manager_binding() {
++        let (_codex_home, auth_manager, auth) =
++            chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++        let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++        let resolved = resolve_provider_auth_for_request_with_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            Some(&auth_manager),
++            Some(&auth),
++            &provider,
++        )
++        .expect("resident ChatGPT auth should resolve");
++
++        assert_eq!(
++            resolved.to_auth_headers().get(AUTHORIZATION),
++            Some(&HeaderValue::from_static("Bearer test-access-token"))
++        );
++        assert_eq!(
++            resolved
++                .to_auth_headers()
++                .get("ChatGPT-Account-ID")
++                .and_then(|value| value.to_str().ok()),
++            Some("account-123")
++        );
++    }
++
++    #[tokio::test]
++    async fn resident_scoped_auth_skips_agent_identity_bootstrap() {
++        let (_codex_home, auth_manager, auth) =
++            chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++        let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++        let resolved = resolve_provider_auth_for_scope_with_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            Some(auth_manager),
++            Some(&auth),
++            &provider,
++            provider_auth_scope(
++                AgentIdentityAuthPolicy::ChatGptAuth,
++                AgentIdentitySessionFallback::default(),
++            ),
++        )
++        .await
++        .expect("resident scoped auth should not bootstrap agent identity");
++
++        assert!(resolved.agent_identity_telemetry.is_none());
++        assert_eq!(
++            resolved.auth.to_auth_headers().get(AUTHORIZATION),
++            Some(&HeaderValue::from_static("Bearer test-access-token"))
++        );
++    }
++
++    #[tokio::test]
++    async fn resident_read_only_auth_rejects_missing_or_poisoned_manager() {
++        let (_codex_home, auth_manager, auth) =
++            chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++        let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++        let missing_manager = resolve_resident_auth_for_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            None,
++            Some(&auth),
++            &provider,
++        )
++        .err()
++        .expect("resident auth must require a manager");
++        assert!(matches!(
++            missing_manager.details(),
++            CodexErrorDetails::InvalidRequest(message)
++                if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++        ));
++
++        let poisoned_manager =
++            AuthManager::from_auth_for_testing(CodexAuth::from_api_key("poisoned-manager-token"));
++        let poisoned = resolve_resident_auth_for_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            Some(&poisoned_manager),
++            Some(&auth),
++            &provider,
++        )
++        .err()
++        .expect("resident auth must reject a manager with a different auth kind");
++        assert!(matches!(
++            poisoned.details(),
++            CodexErrorDetails::InvalidRequest(message)
++                if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++        ));
++
++        let wrong_auth = CodexAuth::from_api_key("ambient-api-key");
++        let wrong_auth_result = resolve_resident_auth_for_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            Some(&auth_manager),
++            Some(&wrong_auth),
++            &provider,
++        )
++        .err()
++        .expect("resident auth must reject non-ChatGPT auth");
++        assert!(matches!(
++            wrong_auth_result.details(),
++            CodexErrorDetails::InvalidRequest(message)
++                if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++        ));
++    }
++
++    #[tokio::test]
++    async fn resident_read_only_auth_rejects_external_and_custom_provider_credentials() {
++        let (_codex_home, auth_manager, auth) =
++            chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++        let external_config = ModelProviderAuthInfo {
++            command: "unused".to_string(),
++            args: Vec::new(),
++            timeout_ms: NonZeroU64::new(5_000).expect("timeout should be non-zero"),
++            refresh_interval_ms: 300_000,
++            cwd: std::env::current_dir()
++                .expect("current directory should be available")
++                .try_into()
++                .expect("current directory should be absolute"),
++        };
++        let external_manager = AuthManager::external_bearer_only(external_config.clone());
++        let first_party = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++        let external_result = resolve_resident_auth_for_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            Some(&external_manager),
++            Some(&auth),
++            &first_party,
++        )
++        .err()
++        .expect("resident auth must reject provider-managed external auth");
++        assert!(matches!(
++            external_result.details(),
++            CodexErrorDetails::InvalidRequest(message)
++                if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++        ));
++
++        let custom_providers = [
++            {
++                let mut provider = first_party.clone();
++                provider.env_key = Some("RESIDENT_TEST_API_KEY".to_string());
++                provider
++            },
++            {
++                let mut provider = first_party.clone();
++                provider.experimental_bearer_token = Some("configured-token".into());
++                provider
++            },
++            {
++                let mut provider = first_party.clone();
++                provider.auth = Some(external_config.clone());
++                provider
++            },
++            {
++                let mut provider = first_party.clone();
++                provider.gateway_oauth = Some(
++                    serde_json::from_value(json!({
++                        "authorization_url": "https://gateway.invalid/authorize",
++                        "token_url": "https://gateway.invalid/token",
++                        "client_id": "resident-test",
++                        "resource": null,
++                        "scopes": [],
++                        "redirect_port": null,
++                        "delivery": {
++                            "kind": "header",
++                            "name": "x-gateway-token",
++                            "scheme": "Bearer"
++                        }
++                    }))
++                    .expect("gateway OAuth fixture should parse"),
++                );
++                provider
++            },
++            {
++                let mut provider = first_party.clone();
++                provider.base_url = Some("https://proxy.invalid/backend-api/codex".to_string());
++                provider
++            },
++            {
++                let mut provider = first_party.clone();
++                provider.requires_openai_auth = false;
++                provider
++            },
++        ];
++
++        for provider in custom_providers {
++            let result = resolve_resident_auth_for_policy(
++                Some(ResidentCredentialPolicy::ReadOnlyFile),
++                Some(&auth_manager),
++                Some(&auth),
++                &provider,
++            )
++            .err()
++            .expect("resident auth must reject provider credential substitution");
++            assert!(matches!(
++                result.details(),
++                CodexErrorDetails::InvalidRequest(message)
++                    if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++            ));
++        }
++    }
++
++    #[test]
+     fn openai_provider_preserves_ambient_auth_headers() {
+         let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+         let mut expected = HeaderMap::new();
+--- a/codex-rs/model-provider/src/provider.rs
++++ b/codex-rs/model-provider/src/provider.rs
+@@ -13,6 +13,7 @@
+ use codex_login::GatewayAuthManager;
+ use codex_login::WorkspaceRoutingRequest;
+ use codex_login::default_client::ClientRedirectPolicy;
++use codex_login::negi_subscription::ResidentCredentialPolicy;
+ use codex_model_provider_info::ModelProviderInfo;
+ use codex_models_manager::cache::ModelsCache;
+ use codex_models_manager::manager::OpenAiModelsManager;
+@@ -30,7 +31,7 @@
+ use crate::auth::ProviderAuthScope;
+ use crate::auth::ResolvedProviderAuth;
+ use crate::auth::auth_manager_for_provider;
+-use crate::auth::resolve_provider_auth;
++use crate::auth::resolve_provider_auth_for_request;
+ use crate::auth::resolve_provider_auth_for_scope;
+ use crate::combined_auth::compose_auth;
+ use crate::models_endpoint::OpenAiModelsEndpoint;
+@@ -85,6 +86,18 @@
+ impl std::error::Error for ProviderAccountError {}
+ 
+ pub type ProviderAccountResult = std::result::Result<ProviderAccountState, ProviderAccountError>;
++
++async fn auth_snapshot_for_request<T: ModelProvider + ?Sized>(provider: &T) -> Option<CodexAuth> {
++    if codex_login::negi_subscription::resident_credential_policy()
++        == Some(ResidentCredentialPolicy::ReadOnlyFile)
++    {
++        return provider
++            .auth_manager()
++            .and_then(|auth_manager| auth_manager.auth_cached());
++    }
++
++    provider.auth().await
++}
+ 
+ /// Default model used for automatic approval review when a provider does not
+ /// require a backend-specific model ID.
+@@ -262,8 +275,8 @@
+         &self,
+     ) -> ModelProviderFuture<'_, codex_protocol::error::Result<SharedAuthProvider>> {
+         Box::pin(async move {
+-            let auth = self.auth().await;
+-            resolve_provider_auth(auth.as_ref(), self.info())
++            let auth = auth_snapshot_for_request(self).await;
++            resolve_provider_auth_for_request(self.auth_manager(), auth.as_ref(), self.info())
+         })
+     }
+ 
+@@ -276,7 +289,7 @@
+             if !provider_uses_first_party_auth_path(self.info()) {
+                 return self.api_auth().await.map(ResolvedProviderAuth::new);
+             }
+-            let auth = self.auth().await;
++            let auth = auth_snapshot_for_request(self).await;
+             resolve_provider_auth_for_scope(self.auth_manager(), auth.as_ref(), self.info(), scope)
+                 .await
+         })
+@@ -473,8 +486,12 @@
+         &self,
+     ) -> ModelProviderFuture<'_, codex_protocol::error::Result<SharedAuthProvider>> {
+         Box::pin(async move {
+-            let auth = self.auth().await;
+-            let primary = resolve_provider_auth(auth.as_ref(), &self.info)?;
++            let auth = auth_snapshot_for_request(self).await;
++            let primary = resolve_provider_auth_for_request(
++                self.auth_manager.clone(),
++                auth.as_ref(),
++                &self.info,
++            )?;
+             Ok(compose_auth(
+                 &self.info,
+                 self.gateway_auth_manager.as_ref(),
+@@ -491,7 +508,7 @@
+     ) -> ModelProviderFuture<'_, codex_protocol::error::Result<ResolvedProviderAuth>> {
+         Box::pin(async move {
+             let resolved = if provider_uses_first_party_auth_path(&self.info) {
+-                let auth = self.auth().await;
++                let auth = auth_snapshot_for_request(self).await;
+                 resolve_provider_auth_for_scope(
+                     self.auth_manager.clone(),
+                     auth.as_ref(),
+@@ -500,8 +517,12 @@
+                 )
+                 .await?
+             } else {
+-                let auth = self.auth().await;
+-                ResolvedProviderAuth::new(resolve_provider_auth(auth.as_ref(), &self.info)?)
++                let auth = auth_snapshot_for_request(self).await;
++                ResolvedProviderAuth::new(resolve_provider_auth_for_request(
++                    self.auth_manager.clone(),
++                    auth.as_ref(),
++                    &self.info,
++                )?)
+             };
+             compose_auth(&self.info, self.gateway_auth_manager.as_ref(), resolved).await
+         })

@@ -1,0 +1,106 @@
+--- a/codex-rs/core/src/tools/mod.rs
++++ b/codex-rs/core/src/tools/mod.rs
+@@ -72,8 +72,19 @@
+     }
+ }
+ 
++fn model_tool_mode(model_mode: Option<ToolMode>, native_task3: bool) -> Option<ToolMode> {
++    if native_task3 {
++        // The signed registry includes direct tools only. The model's default
++        // code-mode wrapper is outside this turn's approved tool surface.
++        Some(ToolMode::Direct)
++    } else {
++        model_mode
++    }
++}
++
+ pub(crate) fn requested_tool_mode(turn_context: &TurnContext, model_info: &ModelInfo) -> ToolMode {
+-    model_info.tool_mode.unwrap_or_else(|| {
++    let native_task3 = turn_context.turn_metadata_state.native_sampling().is_some();
++    model_tool_mode(model_info.tool_mode, native_task3).unwrap_or_else(|| {
+         if turn_context.config.features.enabled(Feature::CodeModeOnly) {
+             ToolMode::CodeModeOnly
+         } else if turn_context.config.features.enabled(Feature::CodeMode) {
+@@ -82,6 +93,14 @@
+             ToolMode::Direct
+         }
+     })
++}
++
++#[cfg(test)]
++#[test]
++fn negi_task3_direct_tools_override_only_the_original_task3_model_default() {
++    assert_eq!(model_tool_mode(Some(ToolMode::CodeModeOnly), true), Some(ToolMode::Direct));
++    assert_eq!(model_tool_mode(Some(ToolMode::CodeModeOnly), false), Some(ToolMode::CodeModeOnly));
++    assert_eq!(model_tool_mode(None, false), None);
+ }
+ 
+ pub(crate) fn effective_tool_mode(turn_context: &TurnContext, model_info: &ModelInfo) -> ToolMode {
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1033,6 +1033,9 @@
+         include_internal: bool,
+         sampling_request: Option<&SamplingRequest>,
+     ) -> Result<ResponsesApiRequest> {
++        if sampling_request.is_some() {
++            crate::negi_isolation::verify_task3_model_tools(&prompt.tools)?;
++        }
+         let mut input = prompt.get_formatted_input_for_request(model_info);
+         if !self.reasoning_effort_override_enabled(model_info) {
+             // Unsupported models and disabled overrides must also accept saved history.
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -792,6 +792,27 @@
+     assert_sampling_allowed_for(get(), model, effort)
+ }
+ 
++/// Verify the tools that will be encoded for this model request, independently
++/// of the locally installed registry. Tool modes can hide a registered tool.
++pub(crate) fn verify_task3_model_tools(specs: &[codex_tools::ToolSpec]) -> io::Result<()> {
++    let host = get().filter(|host| host.task3.is_some())
++        .ok_or_else(|| io::Error::other("Task3 native policy is not installed"))?;
++    verify_task3_model_tools_for(specs, &host.names)
++}
++
++fn verify_task3_model_tools_for(specs: &[codex_tools::ToolSpec], approved: &[String]) -> io::Result<()> {
++    use codex_tools::ToolSpec;
++
++    let mut names = specs.iter().map(ToolSpec::name).collect::<Vec<_>>();
++    names.sort_unstable();
++    if !specs.iter().all(|spec| matches!(spec, ToolSpec::Function(_) | ToolSpec::Freeform(_)))
++        || !names.into_iter().eq(approved.iter().map(String::as_str))
++    {
++        return Err(io::Error::other("Task3 model-visible tools differ from approved tools"));
++    }
++    Ok(())
++}
++
+ pub(crate) fn verify_task_native_registry(
+     registry: &crate::tools::registry::ToolRegistry,
+ ) -> io::Result<()> {
+@@ -1135,6 +1156,25 @@
+     }
+ 
+     #[test]
++    fn negi_task3_model_visible_tools_reject_hidden_duplicate_and_extra_tools() {
++        let apply_patch = codex_tools::ToolSpec::Freeform(codex_tools::FreeformTool {
++            name: "apply_patch".into(),
++            description: "fixture".into(),
++            defer_loading: None,
++            format: codex_tools::FreeformToolFormat {
++                r#type: "text".into(),
++                syntax: String::new(),
++                definition: String::new(),
++            },
++        });
++        let approved = vec!["apply_patch".to_string()];
++        assert!(verify_task3_model_tools_for(std::slice::from_ref(&apply_patch), &approved).is_ok());
++        assert!(verify_task3_model_tools_for(&[], &approved).is_err());
++        assert!(verify_task3_model_tools_for(&[apply_patch.clone(), apply_patch.clone()], &approved).is_err());
++        assert!(verify_task3_model_tools_for(&[apply_patch], &[]).is_err());
++    }
++
++    #[test]
+     fn task3_public_constructor_rejects_unbound_policy_before_any_installation() {
+         let root = std::env::temp_dir().join("task3-unbound");
+         let error = HostIsolation::with_task3_execution(root.join("source"), root.join("runtime"), root.join("checkout"), root.join("helper.exe"), b"{}", &"0".repeat(64)).unwrap_err();

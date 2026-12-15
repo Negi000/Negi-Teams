@@ -3,8 +3,10 @@ import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { CodexAppServerBrainOptions } from "./codexAppServerBrain.ts";
 import { boundedAppServerArgs } from "./boundedAppServer.ts";
+import { createResidentMasterContainedLauncher } from "./residentMasterLauncher.ts";
 
 export interface CodexMasterLaunchSpec {
+  masterId?: string;
   model: string | null;
   extraArgs: readonly string[];
 }
@@ -29,6 +31,9 @@ export function codexMasterLaunchOptions(spec: CodexMasterLaunchSpec,
   const timeoutMs = Number(env.EBI_CODEX_MASTER_TURN_TIMEOUT_MS ?? 120_000);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 600_000)
     throw new Error("Codex master turn timeout must be 1000..600000 ms");
-  return { executable, args: boundedAppServerArgs(true), effort,
-    turnTimeoutMs: timeoutMs, subscriptionOnly: true };
+  const args = boundedAppServerArgs(true);
+  const launch = createResidentMasterContainedLauncher({ runtimeRoot: env.NEGI_MASTER_RUNTIME_ROOT ?? null,
+    masterId: spec.masterId ?? "negi-master", executable, args });
+  return { executable, args, effort, launch,
+    turnTimeoutMs: timeoutMs, subscriptionOnly: true, toolPolicy: "registered-tools-only" };
 }

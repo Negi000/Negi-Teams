@@ -1,0 +1,27 @@
+{
+  "applyAfter": "native-task3-https-first.patch",
+  "files": [
+    {
+      "afterSha256": "66d9370e608c7fccb7c4b9bee8c5093fc07cda481fac3e016ed784063d63dc4b",
+      "beforeSha256": "8380016684529dfc7130b8fe3bf6f67bf3a7c7801b09ba4fc6d3009f8b49d2b3",
+      "bytes": 140799,
+      "path": "codex-rs/core/src/client.rs"
+    },
+    {
+      "afterSha256": "a0a9ed325aa841a7d50bf245f47a2c2f12f80e41301f93157e01af9f55b70dfa",
+      "beforeSha256": "ee43e508d211b7c3605f135ae997f570d28b1ab1c5e4d96390dd569327a885d4",
+      "bytes": 15925,
+      "path": "codex-rs/core/src/negi_task3_sampling.rs"
+    },
+    {
+      "afterSha256": "ce1eea6c7dd6428837d8cd88edbe9d9fab2d5106f8d47899c4a5e1d869d9256f",
+      "beforeSha256": "6079c7ac8095f9136f0593c3cf835bf7a2825dfa56b64c00346622b51eb094ae",
+      "bytes": 129654,
+      "path": "codex-rs/core/src/session/turn.rs"
+    }
+  ],
+  "patchSha256": "ad78437c8bcbab9ba42ca6a8b8aca791b9edd6b95b767fd6c2fb796d4491d1bd",
+  "priorRealQa": "model-task-qa-a10/terminal.json",
+  "schema": "negi-task3-native-sampling-trace-source/1",
+  "sourceFiles": 9017
+}

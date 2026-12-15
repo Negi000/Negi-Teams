@@ -17,12 +17,19 @@ import negi_vault as vault
 import negi_task_contract as contracts
 
 
-def inspect(root, project, refs):
+def inspect(root, project, refs, *, task_class=None, knowledge_proof_ref=None):
+    before = vault.source_fingerprint(root)
     notes = vault.load_notes(root)
+    authority = None
+    if knowledge_proof_ref is not None:
+        from negi_knowledge import KnowledgeAuthority
+        from negi_task_authoring_v2 import knowledge_proof_directory
+        directory = knowledge_proof_directory(root, knowledge_proof_ref)
+        authority = KnowledgeAuthority(directory, root, proof_ref=knowledge_proof_ref)
     seeds = {n.id.casefold() for n in notes.values()
              if vault._eligible(n, project) and n.properties.get("required")}
     seeds.update(r.casefold() for r in refs)
-    selected = vault._required_closure(notes, seeds, project)
+    selected = vault._required_closure(notes, seeds, project, task_class=task_class, knowledge_authority=authority)
     sources = [{"id": n.id, "kind": n.properties["kind"],
                 "version": int(n.properties["version"]), "sha256": n.sha256, "path": n.relative}
                for n in sorted((notes[k] for k in selected), key=lambda n: n.id.casefold())]
@@ -31,6 +38,12 @@ def inspect(root, project, refs):
     context = "\n\n".join(notes[s["id"].casefold()].path.read_text(encoding="utf-8-sig") for s in sources)
     if len(context) > 16000:
         raise vault.VaultError("計画参照が大きすぎるためTaskを分割する")
+    if knowledge_proof_ref is not None:
+        closing = KnowledgeAuthority(directory, root, proof_ref=knowledge_proof_ref)
+        if vault.authority_fingerprint(authority, notes) != vault.authority_fingerprint(closing, notes):
+            raise vault.VaultError("Task計画中にKnowledge承認が変更された")
+    if vault.source_fingerprint(root) != before:
+        raise vault.VaultError("Task計画中に参照原文が変更された")
     return {"sources": sources, "context": context}
 
 
@@ -101,13 +114,16 @@ def main():
     read = sub.add_parser("inspect")
     read.add_argument("--project", required=True)
     read.add_argument("--reference", action="append", default=[])
+    read.add_argument("--task-class")
+    read.add_argument("--knowledge-proof-ref")
     write = sub.add_parser("apply")
     write.add_argument("--proof-dir", required=True)
     write.add_argument("--request-id", required=True)
     args = parser.parse_args()
     try:
         root = vault.vault_root(args.vault)
-        result = inspect(root, args.project, args.reference) if args.command == "inspect" else apply(root, args.proof_dir, args.request_id)
+        result = inspect(root, args.project, args.reference, task_class=args.task_class,
+            knowledge_proof_ref=args.knowledge_proof_ref) if args.command == "inspect" else apply(root, args.proof_dir, args.request_id)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     except (vault.VaultError, KeyError, ValueError, OSError) as error:
         parser.exit(2, str(error) + "\n")

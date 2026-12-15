@@ -36,7 +36,7 @@ MAX_MASTERS = 10000
 MAX_ARTIFACT = 24000
 MAX_DATABASE_BYTES = 1_500_000_000
 READ_WORKERS = 8  # Concurrent operation readers; retained handles have a separate budget.
-MAX_RETAINED_HANDLES = 8192  # Per one-shot append; larger histories keep legacy full-open reads.
+MAX_RETAINED_HANDLES = 8192  # Per operation; larger histories keep full-open reads.
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 SHA = re.compile(r"[0-9a-f]{64}")
 MASTER = re.compile(r"[a-zA-Z0-9_-]{1,100}")
@@ -60,12 +60,23 @@ def unique(pairs):
     return value
 
 
+_canonical_encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
 def encoded(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return _canonical_encoder.encode(value).encode("utf-8")
 
 
 def canonical(raw, limit):
     require(type(raw) is bytes and 0 < len(raw) <= limit, "artifact size/type")
+    value = json.loads(raw)
+    # Re-encoding cannot reproduce duplicate members, even in nested objects.
+    try:
+        if type(value) is dict and encoded(value) + b"\n" == raw:
+            return value
+    except ValueError:
+        pass
+    # Use the original strict diagnostic path for malformed artifacts.
     value = json.loads(raw, object_pairs_hook=unique)
     require(type(value) is dict and encoded(value) + b"\n" == raw, "noncanonical JSON")
     return value
@@ -113,10 +124,10 @@ def native_stamp(info):
 
 
 class RetainedStageReads:
-    """One append only: retain protected handles, never cached artifact bytes.
+    """Retain protected handles for one append or one latest-stage audit.
 
     Every pass still reads and hashes every stage. Windows denies compatible
-    write/delete opens until commit/hold and cleanup; attribute/path checks remain.
+    write/delete opens until the handles close; attribute/path checks remain.
     """
     def __init__(self):
         require(os.name == "nt", "protected stage handles require Windows")
@@ -1000,15 +1011,20 @@ class Inventory:
             result.update(action="ownerBaseline", ownerSha256=request["ownerSha256"])
             return result
 
+    @contextmanager
+    def retain_stage_reads(self):
+        require(self.retained is None, "nested protected stage reads")
+        if os.name == "nt":self.retained = RetainedStageReads()
+        try:yield
+        finally:
+            if self.retained is not None:
+                try:self.retained.close()
+                finally:self.retained = None
+
     @storage_action
     def append(self, request):
-        require(self.retained is None, "nested append is not supported")
-        if os.name != "nt":return self.append_checked(request)
-        self.retained = RetainedStageReads()
-        try:return self.append_checked(request)
-        finally:
-            try:self.retained.close()
-            finally:self.retained = None
+        with self.retain_stage_reads():
+            return self.append_checked(request)
 
     def append_checked(self, request):
         fields = {"action", "root", "masterId", "expectedHead", "ownerSha256", "relativePath", "bytes"}
@@ -1228,7 +1244,9 @@ class Inventory:
     @storage_action
     def latest_stage(self, request):
         require(set(request) == {"action", "root", "masterId", "requestId"} and valid_uuid(request["requestId"]), "latest stage input")
-        with self.connection() as (conn, meta):
+        # Each observation releases its handles before the caller inspects it.
+        # A closing observation independently opens and authenticates the tree.
+        with self.retain_stage_reads(), self.connection() as (conn, meta):
             checkpoint, paths, operations, missing = self.audited(conn, meta)
             operation = operations.get(request["requestId"])
             latest = None
@@ -1242,6 +1260,29 @@ class Inventory:
             result = self.result(checkpoint, paths, missing)
             result.update(action="latestStage", requestId=request["requestId"], latest=latest)
             return result
+
+
+def observe_inventory(action):
+    raw = sys.stdin.buffer.readline(100001)
+    require(0 < len(raw) <= 100000 and raw.endswith(b"\n"), "observation input size")
+    request = json.loads(raw, object_pairs_hook=unique)
+    fields = {"action", "root", "masterId", "storageTicket"}
+    if action == "latestStage":fields.add("requestId")
+    require(type(request) is dict and set(request) in (fields, fields | {"bootstrapContext"})
+        and request["action"] == action, "observation input shape")
+    context = request.pop("bootstrapContext", None)
+    ticket = request.pop("storageTicket")
+    require(type(ticket) is dict, "observation requires parent storage guard")
+    def read():
+        inventory = Inventory(request["root"], request["masterId"], context)
+        return inventory.audit() if action == "audit" else inventory.latest_stage(request)
+    with storage_guard(request["root"], ticket, create=False):
+        opening = read()
+        sys.stdout.buffer.write(encoded(opening) + b"\n")
+        sys.stdout.buffer.flush()
+        require(sys.stdin.buffer.readline(9) == b"close\n" and not sys.stdin.buffer.read(1), "observation closing framing")
+        closing = read()
+        sys.stdout.buffer.write(encoded(closing) + b"\n")
 
 
 def main():
@@ -1284,7 +1325,12 @@ def main():
 
 
 if __name__ == "__main__":
-    try:main()
+    try:
+        if sys.argv[1:] == ["--observe-latest-stage"]:observe_inventory("latestStage")
+        elif sys.argv[1:] == ["--observe-audit"]:observe_inventory("audit")
+        else:
+            require(len(sys.argv) == 1, "unexpected inventory arguments")
+            main()
     except Exception as error:
         # Avoid printing payloads, keys, traceback or child environment.
         sys.stderr.write(str(error)[:300] + "\n")

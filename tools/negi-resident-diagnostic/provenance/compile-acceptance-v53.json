@@ -1,0 +1,142 @@
+{
+  "schema": "negi-v53-native-build-acceptance/1",
+  "at": "2026-10-16T21:23:56.359362+00:00",
+  "accepted": true,
+  "sourceManifestSha256": "7dbda22e2d89e785bbfed79fa3c253c29964f3e4421ae1cb3154f6fdfce55d3c",
+  "nativeSourceRoot": "D:\\NegiTeamsBuild\\resident-config-read-v43-recovery-20261016\\upstream-master-v49-formatted-v52",
+  "outputRoot": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1",
+  "actualContainerExitCode": 0,
+  "sourceFullTreeUnchanged": true,
+  "sourceFullTreeProofFromController": "79ea396c2f79a197a0070912d71b280819597bf1cddf7575809aac212665928e",
+  "controllerCodeSha256": "e4f7d80c96ae316bdd959cbec04f5332293d652832830c35e70f4545e208f73f",
+  "networkMode": "none",
+  "sourceWritable": false,
+  "onlyWorkAndOutputWritable": true,
+  "dStorageProven": true,
+  "imageId": "sha256:9856b895265d4966f212228ba64802cf89337e2a2a537aa2533c1b8784cbc81b",
+  "helperSha256": "1448bed7bf7f891f6817d1458b1ac9cb15424f4c49052f9dfed628046f00a66b",
+  "containerId": "eaeb905bd7f19f7e70a845f0b738a869cf4d7d23ffd01e286e4048cc68a881de",
+  "actualMounts": [
+    {
+      "Type": "bind",
+      "Source": "/run/desktop/mnt/host/d/NegiTeamsBuild/docker-build-budget-v45-20261016/v49-native-inputs/compile-native-v53.sh",
+      "Destination": "/out/compile-native-v53.sh",
+      "Mode": "",
+      "RW": false,
+      "Propagation": "rprivate"
+    },
+    {
+      "Type": "volume",
+      "Name": "negi-task-v22-20261016-a1",
+      "Source": "/var/lib/docker/volumes/negi-task-v22-20261016-a1/_data",
+      "Destination": "/work",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+    },
+    {
+      "Type": "volume",
+      "Name": "negi-isolated-rust-20261014",
+      "Source": "/var/lib/docker/volumes/negi-isolated-rust-20261014/_data",
+      "Destination": "/cache",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": false,
+      "Propagation": ""
+    },
+    {
+      "Type": "bind",
+      "Source": "/run/desktop/mnt/host/d/NegiTeamsBuild/resident-config-read-v43-recovery-20261016/upstream-master-v49-formatted-v52",
+      "Destination": "/src",
+      "Mode": "",
+      "RW": false,
+      "Propagation": "rprivate"
+    },
+    {
+      "Type": "bind",
+      "Source": "/run/desktop/mnt/host/d/NegiTeamsBuild/docker-build-budget-v45-20261016",
+      "Destination": "/packet",
+      "Mode": "",
+      "RW": false,
+      "Propagation": "rprivate"
+    },
+    {
+      "Type": "bind",
+      "Source": "/run/desktop/mnt/host/d/NegiTeamsBuild/docker-build-budget-v45-20261016",
+      "Destination": "/supervisor",
+      "Mode": "",
+      "RW": false,
+      "Propagation": "rprivate"
+    },
+    {
+      "Type": "bind",
+      "Source": "/run/desktop/mnt/host/d/NegiTeamsBuild/resident-stdio-native-output-v53-20261017-a1",
+      "Destination": "/out",
+      "Mode": "",
+      "RW": true,
+      "Propagation": "rprivate"
+    }
+  ],
+  "actualResourceLimits": {
+    "Memory": 8589934592,
+    "MemorySwap": 8589934592,
+    "NanoCpus": 2000000000,
+    "PidsLimit": 64,
+    "CapDrop": [
+      "ALL"
+    ],
+    "SecurityOpt": [
+      "no-new-privileges=true"
+    ],
+    "ReadonlyRootfs": true,
+    "NetworkMode": "none"
+  },
+  "binaries": [
+    {
+      "file": "service-tests-v53.exe",
+      "sha256": "0e897fe5b1e619ffedc16dfd7f2c6e9f0193cd7b7ffe840d54641b9acf42fa5c",
+      "size": 283833344,
+      "fileId": 281474982634146,
+      "device": 8264199898658099177
+    },
+    {
+      "file": "negi-resident-master-app-server-v53.exe",
+      "sha256": "1f92a60c82d0d350dca8c4ea07f259f55550bfd9f99d58d58ea6496d4d1ff464",
+      "size": 275288576,
+      "fileId": 281474982634150,
+      "device": 8264199898658099177
+    },
+    {
+      "file": "resident-rpc-tests-v53.exe",
+      "sha256": "d4c92f8d30a5657ef39b5991e6c436d0a4678eca6c939772d78f3ad8f3130e1e",
+      "size": 347187712,
+      "fileId": 281474982634148,
+      "device": 8264199898658099177
+    }
+  ],
+  "compiledInventorySha256": "183700b599b28d5d382f05ffeda8857abd4766cca1496cea2056c87cc2cec871",
+  "evidenceSha256": {
+    "controllerTerminal": "e2cd183fbd6c0ee4d81fb5cb97fa098925164bbcbe7363217ac96fe7d536b15c",
+    "controllerResult": "79ea396c2f79a197a0070912d71b280819597bf1cddf7575809aac212665928e",
+    "controllerStarted": "3eb4133f1f4c30661cf9dca20562cbf2232785ff2d57132cf0b93c543d554d76",
+    "wrapperResult": "2bbc7e3bc5c00f1860ece47aa11f4ca8122cf633db7a1403ef19cd33b541f63d",
+    "wrapperStarted": "ba922722ce4421d8bd8db10a22bf678a4f3ab84befb064aa5d878242ff8aa9ab",
+    "wrapperClient": "713c104c7369098f4c180a97def092dc9ba667c65e264589f41b08678e98e0f9",
+    "wrapper": "00b0c4399616e0a80c98662fca1f28fbfd3c0602c81f7ca2871ef8124589bcb3",
+    "helper": "1448bed7bf7f891f6817d1458b1ac9cb15424f4c49052f9dfed628046f00a66b",
+    "manifest": "7dbda22e2d89e785bbfed79fa3c253c29964f3e4421ae1cb3154f6fdfce55d3c",
+    "controller": "e4f7d80c96ae316bdd959cbec04f5332293d652832830c35e70f4545e208f73f",
+    "serviceMetadata": "54bccd18e65d2edcf34ec85fdfe5239011d06a83e74bbf3c96c3d43c71dc4dec",
+    "nativeMetadata": "00b3a196078a15ae7ef75549e9a9460c294428294bbdd996d3e61e4d21d08bb5",
+    "integrationMetadata": "2eec363472d5e55ad2e7fa74d645ae6dce8900ce361d407778168731e76e5f16",
+    "sourceReview": "ab4d1064ac810baa1daccd03067d2fd2618754bb94382f22f19f055e08b602fc"
+  },
+  "nativeTestsExecuted": false,
+  "syntheticTestsApproved": false,
+  "realAccountChecksHeld": true,
+  "runtimeInstalled": false,
+  "modelTurnsEnabled": false,
+  "backendRequestCount": null,
+  "backendEgressMeasured": false
+}

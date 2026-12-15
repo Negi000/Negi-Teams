@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { AppServerTransport } from "../src/server/master/appServerTransport.ts";
+import { AppServerTimeoutError, AppServerTransport } from "../src/server/master/appServerTransport.ts";
 
 function fixture(options: ConstructorParameters<typeof AppServerTransport>[2] = {}) {
   const input = new PassThrough();
@@ -34,7 +34,7 @@ test("split UTF-8 frames, multiple messages and response IDs", async () => {
 test("timeout and disconnect leave unknown outcome and never retry", async () => {
   const f = fixture({ timeoutMs: 10 });
   const pending = f.transport.request("turn/start", { input: [] });
-  await assert.rejects(pending, /outcome unknown/);
+  await assert.rejects(pending, error => error instanceof AppServerTimeoutError && /outcome unknown/.test(error.message));
   assert.equal(f.sent().trim().split("\n").length, 1);
   f.input.write('{"id":1,"result":{"turnId":"late"}}\n');
   const next = f.transport.request("turn/interrupt", { threadId: "t", turnId: "u" });

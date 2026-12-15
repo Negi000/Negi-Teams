@@ -1,0 +1,71 @@
+{
+  "schema": "negi-task3-signed-startup-source/1",
+  "applyAfter": "entrypoint-scope.patch",
+  "baseSourceFiles": 9013,
+  "resultSourceFiles": 9015,
+  "baseSourceManifestSha256": "617b2c59d14f594f1749ba61ea5b8c2e9fee3bb97b8d85116e63fdf708b74c71",
+  "resultSourceManifestSha256": "383145c925b945323a4d4a49dfbe2ca0ab16c570bf4a7b1c269dbed1a8800ea8",
+  "patch": "signed-startup.patch",
+  "patchSha256": "7a34399e7004dbabe31da6005591aceb777997968f412868a1d85844a5f2aa46",
+  "files": [
+    {
+      "path": "codex-rs/app-server/src/bin/negi_task3_host.rs",
+      "beforeSha256": "5a61c5be0bb82fcc54b83ea13746e1a10963f5696c2ad1c7ac03fb779850f419",
+      "afterSha256": "1d8cb1363223cde15f8a69bd0e71b4023efbd10a320392b25850c79129cf0e67",
+      "bytes": 12096
+    },
+    {
+      "path": "codex-rs/app-server/src/bin/negi_task_host.rs",
+      "beforeSha256": "202e609e389de9374de2b96514f0b888f21d941364ccfefc3d9cc5f4ee569270",
+      "afterSha256": "4d6a2210b0db0b7f92f8f2eba3e7f2761601bebd599958e4187445923c01ee6d",
+      "bytes": 9788
+    },
+    {
+      "path": "codex-rs/Cargo.lock",
+      "beforeSha256": "0692bc78cf51db5fa1251a4cc5338960088fa47d76a421235a29ee828c494056",
+      "afterSha256": "3d58e0a34a1b4990379e59195fc65b842fd12695b94c5e087588161c419a6730",
+      "bytes": 410158
+    },
+    {
+      "path": "codex-rs/core/Cargo.toml",
+      "beforeSha256": "768e2aaa4199855c75d86616e06c588cd5bafa6b1f44982ed4ebd207a34b8750",
+      "afterSha256": "cefa84e065260b978a6945ce2aee60a92f7c7fce51f7f83df2c816b417688f6d",
+      "bytes": 6608
+    },
+    {
+      "path": "codex-rs/core/src/lib.rs",
+      "beforeSha256": "b66f933202714d6bdb578e165d07ee53b1234cddf4cf17152097ba518440608b",
+      "afterSha256": "e69758d4d0ca2d185f80bdc963736f2bbdfd428f5a24ca1ad9004e2b0e002389",
+      "bytes": 8940
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "beforeSha256": "ed742f0e5021062888cde573c52be3c71d91719c94c7d129e7554d8e1cd319aa",
+      "afterSha256": "8b0fb347cd97ec1a54d518526b32e0eaacf785343e15bdb4a5356612a8f23088",
+      "bytes": 50074
+    },
+    {
+      "path": "codex-rs/core/src/negi_task3_startup.rs",
+      "beforeSha256": null,
+      "afterSha256": "51ff496a473024ce1817bce83e441ae79e3f537957ed1417847b537c47b53c5a",
+      "bytes": 5050
+    },
+    {
+      "path": "codex-rs/core/src/negi_task3_startup_fixture.json",
+      "beforeSha256": null,
+      "afterSha256": "abc19715d6cf3a414bba99124a86b82217864ec1a05a44746ad64691626bdd56",
+      "bytes": 3216
+    }
+  ],
+  "verificationPacket": "D:\\NegiTeamsBuild\\task3-signed-startup-20261105",
+  "nativeVerificationState": "linux-unit-verified-windows-not-installed",
+  "modelTurnsEnabled": false,
+  "applyRoot": "native-source (parent of codex-rs)",
+  "nativeTests": {
+    "library": 13,
+    "startupBinary": 11,
+    "total": 24
+  },
+  "baseSourceManifest": "native-inputs-before.json",
+  "resultSourceManifest": "native-inputs-signed-a1.json"
+}

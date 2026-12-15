@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { taskReviewPresentation } from "../src/server/orchestration/reviewPresentation.ts";
+import { parseMarkdown } from "../src/client/markdown.ts";
 
 const head = "# Synthetic review\n\nTask: NT-TASK-SYNTHETIC v1\nObjective: A fixed objective\nBase SHA: " + "a".repeat(40);
 const criteria = "- Preserve the required condition.\n- Inspect all changed files.";
@@ -18,4 +19,10 @@ test("unknown or malformed review formats fall back to the complete original rat
   assert.equal(taskReviewPresentation(artifact.replace('"passed":true', '"passed":"true"')), null);
   assert.equal(taskReviewPresentation(artifact.replace('"checks":', '"unknown":')), null);
   assert.equal(taskReviewPresentation(artifact.replace("## Acceptance criteria", "## Something else")), null);
+});
+test("long fences keep embedded shorter fences and reserved headings inside the code block", () => {
+  assert.deepEqual(parseMarkdown("````text\n```\n## embedded heading\n```\n````\n## Actual heading"), [
+    { type: "code", lang: "text", value: "```\n## embedded heading\n```" },
+    { type: "heading", level: 2, children: [{ type: "text", value: "Actual heading" }] },
+  ]);
 });

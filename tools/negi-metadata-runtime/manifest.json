@@ -1,0 +1,25 @@
+{
+  "schema": "negi-metadata-runtime-package/1",
+  "packageId": "negi-metadata-v8-win-x64",
+  "platform": "win32",
+  "architecture": "x64",
+  "executable": "bin/negi-metadata-host.exe",
+  "imageSha256": "2505ab604f317a853fb43eddc3bf809077262a41bf48753b0ec7cf23b93e8190",
+  "imageSizeBytes": 275523584,
+  "upstreamCommit": "740e5af33c71225640e0c1c1555c514c2c93ab74",
+  "buildProfile": "dev-small",
+  "patchSha256": "aedf29c3a952c3b86477890eb010da010ac4f54209de4ccb1184d54f7f0ea6d9",
+  "cargoLockSha256": "5b11bc0ebc63fbb19d3337c6df4958d9efa5484fbce037aaafea29056a7f5e9f",
+  "sourceManifestSha256": "95d65caa9d6acbd4f1ed11bb831ad92b37d0f72b617d007b472b5e115bc7ca23",
+  "upstreamLicenseSha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+  "protocolAbi": "negi-isolated-app-server/2",
+  "descriptor": "negi-isolated-app-server/2;tools=;metadata=current-selection-v1",
+  "args": [
+    "--tools",
+    "[]"
+  ],
+  "capabilities": [
+    "metadata-readonly"
+  ],
+  "modelTurnsEnabled": false
+}

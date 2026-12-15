@@ -6,7 +6,10 @@ import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { masterStorageTicket, withMasterStorageGuard } from "./masterStorageGuard.ts";
+import { masterStorageChildEnv, masterStorageTicket, withMasterStorageGuard } from "./masterStorageGuard.ts";
+
+// Both archive readers load this helper as an in-memory Python module.
+export const MASTER_CONVERSATION_INVENTORY_HELPER_SHA256 = "16b7b65818101108a2004a72563a05a2d2e0735c76c060a7b95dd696e1e1eea4";
 
 export interface MasterInventoryHead { seq: number; sha256: string }
 export interface MasterInventoryAudit {
@@ -50,6 +53,42 @@ function head(value: unknown): MasterInventoryHead {
   check(Number.isSafeInteger(row.seq) && Number(row.seq) >= 0 && Number(row.seq) <= 60_000 && typeof row.sha256 === "string" && sha.test(row.sha256), "checkpoint invalid");
   return row as unknown as MasterInventoryHead;
 }
+function auditResult(row: Record<string, unknown>): MasterInventoryAudit {
+  const checkpoint = head(row.head);
+  check(["clean", "pending"].includes(String(row.state)) && Number.isSafeInteger(row.artifactCount) &&
+    Number(row.artifactCount) >= 0 && Number(row.artifactCount) <= 60_000 && Array.isArray(row.missing) &&
+    row.missing.length <= Number(row.artifactCount) && row.missing.every(name => typeof name === "string" && path.test(name)) &&
+    new Set(row.missing).size === row.missing.length && row.state === (row.missing.length ? "pending" : "clean") &&
+    checkpoint.seq === row.artifactCount, "audit result invalid");
+  return { head: checkpoint, state: row.state as "clean" | "pending", artifactCount: Number(row.artifactCount), missing: row.missing as string[] };
+}
+function readResult(value: unknown, action: string, masterId: string): Record<string, unknown> {
+  check(value && typeof value === "object" && !Array.isArray(value), "read row missing");
+  const row = value as Record<string, unknown>;
+  check(row.schema === "negi-master-inventory-result/1" && row.action === action && row.masterId === masterId, "helper registration mismatch");
+  return row;
+}
+/** Shared strict decoders; a paired helper does not relax registration or bounds. */
+export function decodeMasterInventoryAudit(value: unknown, masterId: string): MasterInventoryAudit {
+  const row = readResult(value, "audit", masterId);
+  fields(row, ["schema", "action", "masterId", "head", "state", "artifactCount", "missing"]);
+  return auditResult(row);
+}
+export function decodeMasterInventoryLatestStage(value: unknown, masterId: string, requestId: string): MasterInventoryLatestStage {
+  check(uuid.test(requestId), "conversation request ID invalid");
+  const row = readResult(value, "latestStage", masterId);
+  fields(row, ["schema", "action", "masterId", "head", "state", "artifactCount", "missing", "requestId", "latest"]);
+  const audit = auditResult(row);
+  check(row.requestId === requestId, "conversation request differs");
+  if (row.latest === null) return { ...audit, latest: null };
+  check(row.latest && typeof row.latest === "object" && !Array.isArray(row.latest), "latest stage invalid");
+  const item = row.latest as Record<string, unknown>;
+  fields(item, ["relativePath", "bytes", "artifactSha256"]);
+  check(typeof item.relativePath === "string" && stagePath(item.relativePath) && item.relativePath.startsWith(requestId + "/") &&
+    typeof item.bytes === "string" && Buffer.byteLength(item.bytes) <= 24_000 && typeof item.artifactSha256 === "string" &&
+    sha.test(item.artifactSha256) && item.artifactSha256 === hash(item.bytes), "latest indexed stage invalid");
+  return { ...audit, latest: item as unknown as NonNullable<MasterInventoryLatestStage["latest"]> };
+}
 async function script() {
   let filename = fileURLToPath(new URL("../../../scripts/negi_master_conversation_inventory.py", import.meta.url));
   try { await lstat(filename); } catch (error) {
@@ -74,7 +113,7 @@ async function invokeHeld(request: Record<string, unknown>): Promise<Record<stri
   const filename = await script();
   // No shell, no payload/key in command line. Wait for exit even after timeout.
   const output = await new Promise<string>((accept, reject) => {
-    const child = spawn("python", ["-B", filename], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    const child = spawn("python", ["-S", "-B", filename], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       env: { ...withoutControlPlaneEnv(), PYTHONIOENCODING: "utf-8" } });
     let stdout = "", stderr = "", size = 0, failure: Error | null = null;
     // Do not terminate an explicit adoption on an elapsed-time deadline: it may
@@ -102,6 +141,50 @@ async function invokeHeld(request: Record<string, unknown>): Promise<Record<stri
   const row = value as Record<string, unknown>;
   check(row.schema === "negi-master-inventory-result/1" && row.action === request.action && row.masterId === request.masterId, "helper registration mismatch");
   return row;
+}
+
+/** Two fresh native observations in a single readonly helper lifetime. */
+async function observeStageHeld<S extends MasterInventoryAudit, T>(input: string, decode: (row: unknown) => S,
+  inspect: (opening: S) => Promise<T>, mode: "--observe-latest-stage" | "--observe-audit" = "--observe-latest-stage") {
+  const child = spawn("python", ["-S", "-B", await script(), mode], {
+    windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...masterStorageChildEnv(), PYTHONIOENCODING: "utf-8" },
+  });
+  const closed = new Promise<number | null>(accept => child.once("close", accept));
+  let failure: Error | undefined;
+  const noteFailure = (error: Error) => { failure ??= error; };
+  child.on("error", noteFailure);
+  child.stdin.on("error", noteFailure);
+  child.stderr.resume();
+  const timer = setTimeout(() => { noteFailure(Error("Master stage observation timed out")); child.kill(); }, 60_000);
+  const chunks: Buffer[] = [];
+  let size = 0, opening: S | undefined;
+  let closing: S | undefined, inspected: { value: T } | undefined;
+  try {
+    child.stdin.write(input);
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      check(!closing && size <= 8_000_000, "stage observation output limit");
+      chunks.push(chunk);
+      const end = chunk.indexOf(10);
+      if (end < 0) continue;
+      check(end === chunk.length - 1, "unexpected stage observation frame");
+      const frame = Buffer.concat(chunks, size), row: unknown = JSON.parse(frame.toString("utf8", 0, size - 1));
+      check(Buffer.from(JSON.stringify(row) + "\n").equals(frame), "noncanonical stage observation");
+      chunks.length = 0; size = 0;
+      if (!opening) {
+        opening = decode(row);
+        inspected = { value: await inspect(structuredClone(opening)) };
+        if (failure) throw failure;
+        child.stdin.end("close\n");
+      } else closing = decode(row);
+    }
+    const code = await closed;
+    if (failure) throw failure;
+    check(code === 0 && opening && closing && inspected && size === 0, "incomplete stage observation");
+    return { opening, closing, value: inspected.value };
+  } catch (error) {
+    child.stdin.destroy(); child.kill(); await closed; throw error;
+  } finally { clearTimeout(timer); }
 }
 
 /** Create-only explicit bootstrap; audit and lookup never initialize or repair. */
@@ -185,18 +268,10 @@ export class MasterConversationInventory {
     return { ...preview, decisionId: frozen.decisionId, recovered: true };
   }
   private auditResult(row: Record<string, unknown>): MasterInventoryAudit {
-    const checkpoint = head(row.head);
-    check(["clean", "pending"].includes(String(row.state)) && Number.isSafeInteger(row.artifactCount) &&
-      Number(row.artifactCount) >= 0 && Number(row.artifactCount) <= 60_000 && Array.isArray(row.missing) &&
-      row.missing.length <= Number(row.artifactCount) && row.missing.every(name => typeof name === "string" && path.test(name)) &&
-      new Set(row.missing).size === row.missing.length && row.state === (row.missing.length ? "pending" : "clean") &&
-      checkpoint.seq === row.artifactCount, "audit result invalid");
-    return { head: checkpoint, state: row.state as "clean" | "pending", artifactCount: Number(row.artifactCount), missing: row.missing as string[] };
+    return auditResult(row);
   }
   async audit(): Promise<MasterInventoryAudit> {
-    const row = await invoke(this.request("audit"));
-    fields(row, ["schema", "action", "masterId", "head", "state", "artifactCount", "missing"]);
-    return this.auditResult(row);
+    return decodeMasterInventoryAudit(await invoke(this.request("audit")), this.masterId);
   }
   /** Check an indexed owner's signed acquisition head and only its own tail. */
   async ownerBaseline(ownerSha256: string): Promise<MasterInventoryAudit> {
@@ -293,17 +368,28 @@ export class MasterConversationInventory {
   /** Authenticated last stage from the index, including a not-materialized intent. */
   async latestStage(requestId: string): Promise<MasterInventoryLatestStage> {
     check(uuid.test(requestId), "conversation request ID invalid");
-    const row = await invoke(this.request("latestStage", { requestId }));
-    fields(row, ["schema", "action", "masterId", "head", "state", "artifactCount", "missing", "requestId", "latest"]);
-    const audit = this.auditResult(row);
-    check(row.requestId === requestId, "conversation request differs");
-    if (row.latest === null) return { ...audit, latest: null };
-    check(row.latest && typeof row.latest === "object" && !Array.isArray(row.latest), "latest stage invalid");
-    const value = row.latest as Record<string, unknown>;
-    fields(value, ["relativePath", "bytes", "artifactSha256"]);
-    check(typeof value.relativePath === "string" && stagePath(value.relativePath) && value.relativePath.startsWith(requestId + "/") &&
-      typeof value.bytes === "string" && Buffer.byteLength(value.bytes) <= 24_000 && typeof value.artifactSha256 === "string" &&
-      sha.test(value.artifactSha256) && value.artifactSha256 === hash(value.bytes), "latest indexed stage invalid");
-    return { ...audit, latest: value as unknown as NonNullable<MasterInventoryLatestStage["latest"]> };
+    return decodeMasterInventoryLatestStage(await invoke(this.request("latestStage", { requestId })), this.masterId, requestId);
+  }
+
+  async observeLatestStage<T>(requestId: string, inspect: (opening: MasterInventoryLatestStage) => Promise<T>) {
+    check(uuid.test(requestId), "conversation request ID invalid");
+    return withMasterStorageGuard(this.root, () => {
+      const storageTicket = masterStorageTicket(this.root);
+      check(storageTicket, "stage observation requires a storage ticket");
+      const input = JSON.stringify(this.request("latestStage", { requestId, storageTicket })) + "\n";
+      check(Buffer.byteLength(input) <= 100_000, "input too large");
+      return observeStageHeld(input, row => decodeMasterInventoryLatestStage(row, this.masterId, requestId), inspect);
+    }, { createIfMissing: false });
+  }
+  /** Two independent full audits in one short-lived helper. No inventory or
+   * file handles from the opening are retained during the caller's read. */
+  async observeAudit<T>(inspect: (opening: MasterInventoryAudit) => Promise<T>) {
+    return withMasterStorageGuard(this.root, () => {
+      const storageTicket = masterStorageTicket(this.root);
+      check(storageTicket, "stage observation requires a storage ticket");
+      const input = JSON.stringify(this.request("audit", { storageTicket })) + "\n";
+      check(Buffer.byteLength(input) <= 100_000, "input too large");
+      return observeStageHeld(input, row => decodeMasterInventoryAudit(row, this.masterId), inspect, "--observe-audit");
+    }, { createIfMissing: false });
   }
 }

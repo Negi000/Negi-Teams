@@ -1,0 +1,208 @@
+--- a/codex-rs/core/src/negi_task3_sampling.rs
++++ b/codex-rs/core/src/negi_task3_sampling.rs
+@@ -17,6 +17,16 @@
+     HttpsFailed,
+     FirstEvent,
+     StreamCompleted,
++}
++
++tokio::task_local! {
++    static WORKSPACE_ROUTING_TURN: SamplingTurn;
++}
++
++pub(crate) fn workspace_routing_scope_live() -> bool {
++    WORKSPACE_ROUTING_TURN
++        .try_with(|turn| turn.assert_context(&turn.0.session, &turn.0.id).is_ok())
++        .unwrap_or(false)
+ }
+ 
+ pub(crate) fn trace_phase(phase: Phase) {
+@@ -227,6 +237,17 @@
+     pub(crate) fn revoke(&self) { self.turn.revoke(); }
+ }
+ impl SamplingRequest {
++    pub(crate) async fn scope_workspace_routing<T>(
++        &self,
++        setup: impl std::future::Future<Output = codex_protocol::error::Result<T>>,
++    ) -> codex_protocol::error::Result<T> {
++        self.assert_live(&self.turn.0.session)?;
++        if self.sent.load(Ordering::Acquire) {
++            return Err(invalid().into());
++        }
++        WORKSPACE_ROUTING_TURN.scope(self.turn.clone(), setup).await
++    }
++
+     pub(crate) fn cancellation(&self) -> io::Result<CancellationToken> {
+         self.assert_live(&self.turn.0.session)?;
+         self.turn.0.cancellation.get().cloned().ok_or_else(invalid)
+@@ -268,6 +289,23 @@
+         let cancellation = CancellationToken::new(); let client = turn.bind_client(&session, "native-turn", cancellation.clone()).unwrap();
+         (registry, session, turn, client, cancellation)
+     }
++    #[tokio::test]
++    async fn negi_task3_workspace_routing_exists_only_during_the_live_original_setup() {
++        let (_registry, _session, turn, client, cancellation) = fixture();
++        let request = client.begin_request(&turn).unwrap();
++        assert!(!workspace_routing_scope_live());
++        request.scope_workspace_routing(async {
++            assert!(workspace_routing_scope_live());
++            tokio::task::yield_now().await;
++            assert!(workspace_routing_scope_live());
++            cancellation.cancel();
++            assert!(!workspace_routing_scope_live());
++            Ok(())
++        }).await.unwrap();
++        assert!(!workspace_routing_scope_live());
++        assert!(request.scope_workspace_routing(std::future::ready(Ok(()))).await.is_err());
++    }
++
+     #[test]
+     fn original_native_generations_continue_only_after_a_known_completed_response() {
+         let (_registry, session, turn, client, _cancellation) = fixture();
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -650,6 +650,13 @@
+ pub fn quiet_startup() -> bool {
+     metadata_only() || task_execution()
+ }
++
++/// Account routing for the fixed HTTPS request is distinct from startup or account/read.
++pub fn task3_workspace_routing_allowed() -> bool {
++    crate::negi_task3_sampling::workspace_routing_scope_live()
++        && TASK_ACCOUNT_VERIFIED.load(Ordering::Acquire)
++        && get().is_some_and(|host| host.task3_model_rpc_ready("turn/start"))
++}
+ pub fn blocks_trusted_tools() -> bool {
+     enabled() && !task_execution()
+ }
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1932,10 +1932,11 @@
+         let mut pending_retry = PendingUnauthorizedRetry::default();
+         loop {
+             self.assert_native_sampling_request(sampling_request)?;
+-            let client_setup = self
+-                .client
+-                .current_client_setup(ClientRouting::Workspace)
+-                .await?;
++            let setup = self.client.current_client_setup(ClientRouting::Workspace);
++            let client_setup = match sampling_request {
++                Some(request) => request.scope_workspace_routing(setup).await?,
++                None => setup.await?,
++            };
+             self.assert_native_sampling_setup(sampling_request, client_setup.auth_owner_generation)?;
+             let setup_auth_owner_generation = client_setup.auth_owner_generation;
+             let include_internal = self
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+@@ -63,6 +63,8 @@
+     MissingAccountId,
+     #[error("workspace routing discovery cancelled")]
+     DiscoveryCancelled,
++    #[error("workspace routing is outside the isolated Task3 account endpoint")]
++    IsolatedBackend,
+     #[error("account changed during workspace routing discovery")]
+     AccountChanged,
+     #[error("workspace routing discovery unauthorized (401)")]
+@@ -194,7 +196,10 @@
+         &self,
+         request: Option<&WorkspaceRoutingRequest>,
+     ) -> Result<AccountRead, AccountReadError> {
+-        if codex_core::negi_isolation::quiet_startup() {
++        let quiet = codex_core::negi_isolation::quiet_startup();
++        let isolated_sampling = quiet && request.is_some()
++            && codex_core::negi_isolation::task3_workspace_routing_allowed();
++        if quiet && !isolated_sampling {
+             if request.is_some() {
+                 return Err(WorkspaceRoutingError::RequirementsLoad.into());
+             }
+@@ -210,11 +215,23 @@
+                 workspace_routing: None,
+             });
+         }
++        if isolated_sampling
++            && request.is_none_or(|request| {
++                request.provider_base_url != codex_model_provider::CHATGPT_CODEX_BASE_URL
++                    || request.chatgpt_base_url != "https://chatgpt.com/backend-api/"
++            })
++        {
++            return Err(WorkspaceRoutingError::IsolatedBackend.into());
++        }
+         let mut auth_changes = self.auth_manager.auth_change_state_receiver();
+         let auth_state = *auth_changes.borrow_and_update();
+         let current_auth_changes = auth_changes.clone();
+         let read = Box::pin(async {
+             let load_config = async || {
++                if isolated_sampling {
++                    // Task3 keeps the startup configuration already checked by its native policy.
++                    return Ok(self.config.as_ref().clone());
++                }
+                 match request.and_then(|request| request.session.as_deref()) {
+                     Some(session) => {
+                         self.config_manager
+@@ -312,16 +329,31 @@
+                     let mut discovery_auth = auth.clone();
+                     let mut discovery_generation = auth_state.generation;
+                     let response = loop {
+-                        let client = BackendClient::from_auth(
+-                            &config.chatgpt_base_url,
+-                            &discovery_auth,
+-                            config.http_client_factory(),
+-                        );
++                        let client = if isolated_sampling {
++                            if !codex_core::negi_isolation::task3_workspace_routing_allowed() {
++                                return Err(WorkspaceRoutingError::DiscoveryCancelled.into());
++                            }
++                            BackendClient::new_without_redirects(
++                                "https://chatgpt.com/backend-api/",
++                                config.http_client_factory(),
++                            )
++                            .with_user_agent(codex_login::default_client::get_codex_user_agent())
++                            .with_auth_provider(codex_model_provider::auth_provider_from_auth(
++                                &discovery_auth,
++                            ))
++                        } else {
++                            BackendClient::from_auth(
++                                &config.chatgpt_base_url,
++                                &discovery_auth,
++                                config.http_client_factory(),
++                            )
++                        };
+                         match client.get_accounts_check().await {
+                             Ok(response) => break response,
+                             Err(error) => {
+                                 let unauthorized = error.is_unauthorized();
+                                 if unauthorized
++                                    && !isolated_sampling
+                                     && recovery.has_next()
+                                     && recovery.next().await.is_ok()
+                                 {
+@@ -373,6 +405,9 @@
+                         required_chatgpt_base_url.as_deref(),
+                         &config.chatgpt_base_url,
+                     )?;
++                    if isolated_sampling && routing.backend_origin != "https://chatgpt.com" {
++                        return Err(WorkspaceRoutingError::IsolatedBackend.into());
++                    }
+                     let mut cached = self.workspace_routing.lock().await;
+                     if current_auth_changes.borrow().owner_generation != auth_state.owner_generation
+                     {
+@@ -439,6 +474,18 @@
+         if auth_changes.borrow().owner_generation != auth_state.owner_generation {
+             return Err(WorkspaceRoutingError::AccountChanged.into());
+         }
++        if isolated_sampling {
++            if !codex_core::negi_isolation::task3_workspace_routing_allowed() {
++                return Err(WorkspaceRoutingError::DiscoveryCancelled.into());
++            }
++            if result.as_ref().is_ok_and(|account| {
++                account.workspace_routing.as_ref().is_none_or(|routing| {
++                    routing.backend_origin != "https://chatgpt.com"
++                })
++            }) {
++                return Err(WorkspaceRoutingError::IsolatedBackend.into());
++            }
++        }
+         result
+     }
+ }

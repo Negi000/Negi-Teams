@@ -1,0 +1,9 @@
+# Preserve the reviewed Core source hashes on every checkout.
+# Line breaks in multiline strings also affect the emitted JavaScript.
+masterConversations.ts text eol=crlf
+scheduler.ts text eol=lf
+task3AuthoringHttp.ts text eol=lf
+task3OverviewPage.ts text eol=lf
+task3PlanningService.ts text eol=lf
+task3ProjectSpace.ts text eol=crlf
+task3StepScheduling.ts text eol=lf

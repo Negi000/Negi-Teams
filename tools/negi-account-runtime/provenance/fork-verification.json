@@ -1,0 +1,33 @@
+{
+  "schema": "negi-account-v14-full-fork-verification/1",
+  "baseFiles": 8999,
+  "candidateFiles": 9005,
+  "changedFiles": [
+    "codex-rs/Cargo.lock",
+    "codex-rs/app-server-protocol/schema/json/ClientRequest.json",
+    "codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json",
+    "codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json",
+    "codex-rs/app-server-protocol/schema/json/v2/NegiAccountIdentityParams.json",
+    "codex-rs/app-server-protocol/schema/json/v2/NegiAccountIdentityResponse.json",
+    "codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst",
+    "codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst",
+    "codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts",
+    "codex-rs/app-server-protocol/schema/typescript/v2/NegiAccountIdentityParams.ts",
+    "codex-rs/app-server-protocol/schema/typescript/v2/NegiAccountIdentityResponse.ts",
+    "codex-rs/app-server-protocol/schema/typescript/v2/index.ts",
+    "codex-rs/app-server-protocol/src/protocol/common.rs",
+    "codex-rs/app-server-protocol/src/protocol/v2/account.rs",
+    "codex-rs/app-server/src/bin/negi_host.rs",
+    "codex-rs/app-server/src/message_processor.rs",
+    "codex-rs/app-server/src/request_processors/account_processor.rs",
+    "codex-rs/app-server/src/request_processors/account_processor/negi_identity.rs",
+    "codex-rs/core/src/negi_isolation.rs",
+    "codex-rs/http-client/src/lib.rs",
+    "codex-rs/http-client/src/negi_account_identity.rs"
+  ],
+  "changedFileCount": 21,
+  "unexpectedChanges": 0,
+  "aggregateSha256": "b37db9ddbac8a3c6e59950c48ac710c5fa9566e93998c3954abd3001732feddc",
+  "frozenBaseModified": false,
+  "candidateMainIntegrated": false
+}

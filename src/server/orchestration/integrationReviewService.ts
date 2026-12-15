@@ -58,7 +58,8 @@ export class LocalIntegrationReviewService {
         await reviews.registerWritableRoots([checkout, ...context.knowledgeRegistrations().flatMap(source => [source.checkout, source.vault])]);
         options.push({ id: item.id as string, title: item.title as string, baseSha: item.baseSha as string,
           evidenceSha256: item.evidenceSha256 as string, limits: item.limits as string,
-          checkout, outputDir, sources, scheduler: context.registeredScheduler(sources[0].config.schedulerPath) });
+          checkout, outputDir, sources, scheduler: context.registeredScheduler(sources[0].config.schedulerPath),
+          withSources: operation => context!.withIntegrationSources(operation) });
       }
       await this.register(options, reviews,authoring);
       return new LocalIntegrationReviewService([...contexts.values()]);
@@ -76,39 +77,42 @@ export class LocalIntegrationReviewService {
     };
     for(const item of options)assertStorage(item);
     for (const item of options) {
-      await reviews.registerWritableRoots([item.checkout, ...item.sources.flatMap(source => [source.config.checkout, source.config.vault])]);
-      const path = join(item.outputDir, "integration-review-manifest.json");
-      let manifest: IntegrationReviewManifest;
-      try {
-        manifest = await json(path) as unknown as IntegrationReviewManifest;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        manifest = await captureIntegrationReview(item);
-      }
-      if (manifest.schema !== "negi-integration-review/1" || manifest.id !== item.id || manifest.baseSha !== item.baseSha ||
-          manifest.review?.id !== `integration-${createHash("sha256").update(item.id).digest("hex").slice(0, 24)}` ||
-          manifest.review?.limits !== item.limits ||
-          manifest.review?.evidenceSha256 !== item.evidenceSha256 || manifest.review?.title !== item.title ||
-          manifest.review?.ledgerPath !== join(item.outputDir, "integration-review.jsonl") ||
-          manifest.review?.artifactRoot !== item.outputDir || manifest.review?.evidencePath !== join(item.outputDir, "integration-verification.json") ||
-          !Array.isArray(manifest.sourcePins) || manifest.sourcePins.length !== item.sources.length)
-        throw new Error("Integration review manifest differs from its registered identity");
-      const artifact = join(item.outputDir, "integration-review-result.md"), entry = await lstat(artifact);
-      if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 100_000) throw new Error("Integration artifact type/size invalid");
-      const content = await readFile(artifact, "utf8");
-      const block = content.split("\n\n## Mechanical verification\n\n")[1]?.split("\n\n## Git diff\n\n")[0];
-      if (!block || JSON.stringify(JSON.parse(block).sourcePins) !== JSON.stringify(manifest.sourcePins) ||
-          createHash("sha256").update(content).digest("hex") !== manifest.review.verifiedArtifactSha256)
-        throw new Error("Integration source presentation differs from its pinned artifact");
-      await reviews.registerPinnedResult(manifest.review, item.id, join(item.outputDir, "integration-review-result.md"));
-      reviews.bindCurrentCheck(manifest.review.id, async () => {
-        try { assertStorage(item);await verifyIntegrationReview(item, manifest); }
-        catch (cause) { throw new Error("統合成果または元Taskの状態が、表示した固定版と一致しません。受入を保留しています。", { cause }); }
-      });
-      reviews.bindIntegrationDetails(manifest.review.id, { id: item.id, baseSha: item.baseSha,
-        sources: manifest.sourcePins.map(({ runId, taskId, taskVersion, revision, artifactSha256, evidenceSha256 }) =>
-          ({ runId, taskId, taskVersion, revision, artifactSha256, evidenceSha256 })) });
-      await authoring?.bindIntegration(item,manifest,reviews);
+      const register = async () => {
+        await reviews.registerWritableRoots([item.checkout, ...item.sources.flatMap(source => [source.config.checkout, source.config.vault])]);
+        const path = join(item.outputDir, "integration-review-manifest.json");
+        let manifest: IntegrationReviewManifest;
+        try {
+          manifest = await json(path) as unknown as IntegrationReviewManifest;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          manifest = await captureIntegrationReview(item);
+        }
+        if (manifest.schema !== "negi-integration-review/1" || manifest.id !== item.id || manifest.baseSha !== item.baseSha ||
+            manifest.review?.id !== `integration-${createHash("sha256").update(item.id).digest("hex").slice(0, 24)}` ||
+            manifest.review?.limits !== item.limits ||
+            manifest.review?.evidenceSha256 !== item.evidenceSha256 || manifest.review?.title !== item.title ||
+            manifest.review?.ledgerPath !== join(item.outputDir, "integration-review.jsonl") ||
+            manifest.review?.artifactRoot !== item.outputDir || manifest.review?.evidencePath !== join(item.outputDir, "integration-verification.json") ||
+            !Array.isArray(manifest.sourcePins) || manifest.sourcePins.length !== item.sources.length)
+          throw new Error("Integration review manifest differs from its registered identity");
+        const artifact = join(item.outputDir, "integration-review-result.md"), entry = await lstat(artifact);
+        if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 100_000) throw new Error("Integration artifact type/size invalid");
+        const content = await readFile(artifact, "utf8");
+        const block = content.split("\n\n## Mechanical verification\n\n")[1]?.split("\n\n## Git diff\n\n")[0];
+        if (!block || JSON.stringify(JSON.parse(block).sourcePins) !== JSON.stringify(manifest.sourcePins) ||
+            createHash("sha256").update(content).digest("hex") !== manifest.review.verifiedArtifactSha256)
+          throw new Error("Integration source presentation differs from its pinned artifact");
+        await reviews.registerPinnedResult(manifest.review, item.id, join(item.outputDir, "integration-review-result.md"));
+        reviews.bindCurrentCheck(manifest.review.id, async () => {
+          try { assertStorage(item);await verifyIntegrationReview(item, manifest); }
+          catch (cause) { throw new Error("統合成果または元Taskの状態が、表示した固定版と一致しません。受入を保留しています。", { cause }); }
+        });
+        reviews.bindIntegrationDetails(manifest.review.id, { id: item.id, baseSha: item.baseSha,
+          sources: manifest.sourcePins.map(({ runId, taskId, taskVersion, revision, artifactSha256, evidenceSha256 }) =>
+            ({ runId, taskId, taskVersion, revision, artifactSha256, evidenceSha256 })) });
+        await authoring?.bindIntegration(item,manifest,reviews);
+      };
+      await reviews.withResultSource(() => item.withSources ? item.withSources(register) : register());
     }
   }
   async close(): Promise<void> { await Promise.all(this.contexts.map(context => context.close())); }

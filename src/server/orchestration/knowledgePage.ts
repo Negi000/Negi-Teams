@@ -1,8 +1,9 @@
 import { negiPageStart } from "../../shared/material3.ts";
 
-export function knowledgePageHtml(): string {
+export function knowledgePageHtml(automaticReferenceAvailable = true): string {
   return negiPageStart("知識の承認", "review") + `
 <div class="md-page-heading"><div><div class="md-eyebrow">KNOWLEDGE</div><h1>知識の承認</h1><p>指摘を、次の作業で使える限定的な知識にします。</p></div><button id="reload" class="md-icon-button" aria-label="知識を更新">↻</button></div>
+${automaticReferenceAvailable ? "" : '<section class="md-surface md-section" aria-label="現在利用できる機能"><p>この環境では、新しい作業への自動参照は準備中です。候補の保存・承認・失効は行えます。</p></section>'}
 <p><a class="md-button md-tonal" href="/reviews">成果レビューへ</a></p>
 <p id="message" class="md-message" role="status" aria-live="polite"></p>
 <div class="md-compact-picker"><label>知識候補<select id="picker" aria-label="知識候補"></select></label></div>

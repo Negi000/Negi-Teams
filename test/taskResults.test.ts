@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TaskResultStore } from "../src/server/orchestration/taskResults.ts";
-import { taskResultRecipient, type TaskResultNotice } from "../src/shared/taskResults.ts";
+import { taskResultRecipient, taskResultApplicationLabel, type TaskResultNotice } from "../src/shared/taskResults.ts";
 import { ChatTranscript } from "../src/client/chatModel.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -23,6 +23,37 @@ async function fixture(run: (store: TaskResultStore, root: string) => Promise<vo
 const current = async () => true;
 const terminal = { turnId: "reply-turn", status: "completed" as const, finalText: "Result observed; human review remains",
   contextInputTokens: null, contextWindow: null, lastUsage: null };
+test("saved application summaries survive notification restart and deliver only to the original conversation",async()=>fixture(async(store,root)=>{
+ const original=resultNotice();await store.publish(original);
+ const next={...original,id:sha("application-notice"),sourceSha256:sha("application-source"),application:{
+  schema:"negi-task-result-application/1" as const,status:"ready" as const,catalogSha256:sha("operations"),total:1,applied:1,rolledBack:0,held:0,undoRolledBack:1,undoHeld:0}};
+ await store.publish(next,{resultRevision:0,artifactSha256:null});
+ const restored=await TaskResultStore.open(root),summaries=await restored.list();assert.equal(summaries.length,2);
+ const latest=summaries.find(n=>!n.supersededBy)!;assert.equal(latest.update?.kind,"state");assert.deepEqual(latest.origin,original.origin);
+ assert.match(taskResultApplicationLabel(latest)!,/元に戻した操作 1/);assert.equal(taskResultApplicationLabel(original),null);
+ const context=await restored.prepareContext("master","thread","next request",current);assert.ok(context);assert.match(context.text,/negi-task-result-application\/1/);assert.match(context.text,/現在のファイルの状態ではありません/);
+ assert.equal(await restored.prepareContext("another","thread","foreign",current),null);
+ await assert.rejects(restored.publish({...next,id:sha("invalid"),sourceSha256:sha("invalid-source"),application:{...next.application,total:2}}, {resultRevision:0,artifactSha256:null}));
+}));
+
+test("V2 result execution pins survive delivery and cannot change or disappear in later notices", async () => fixture(async (store, root) => {
+  const role = { providerId: "fixture-provider", model: "future-model", effort: "future-effort", profileId: "profile", profileVersion: 1, profileHash: sha("profile") };
+  const execution: NonNullable<TaskResultNotice["execution"]> = { schema: "negi-task-result-execution/2", bindingHash: sha("binding"),
+    roles: { coordinator: role, implementer: role } };
+  const notice = { ...resultNotice(), execution }, facts = { resultRevision: 0, artifactSha256: sha("artifact") };
+  await store.publish(notice, facts);
+  const context = (await store.prepareContext("master", "thread", "followup", current))!;
+  assert.deepEqual(JSON.parse(context.text.split("\n").at(-1)!)[0].execution, execution);
+  await context.dispatching(); await context.bind(terminal.turnId); await context.terminal(terminal);
+  const reopened = await TaskResultStore.open(root); assert.deepEqual((await reopened.list())[0].execution, execution);
+  for (const changed of [undefined, { ...execution, bindingHash: sha("later binding") },
+    { ...execution, roles: { ...execution.roles, implementer: { ...role, model: "later-default" } } }])
+    await assert.rejects(store.publish({ ...notice, execution: changed, sourceSha256: sha("later") }, facts), /origin changed/);
+  const accepted = { ...notice, status: "accepted", acceptedBy: "user:original-proof", sourceSha256: sha("acceptance") };
+  await store.publish(accepted, facts); assert.deepEqual((await reopened.list())[1].execution, execution);
+  await assert.rejects(store.publish({ ...resultNotice("malformed"), execution: { ...execution, roles: { ...execution.roles,
+    implementer: { ...role, profileHash: "invalid" } } } }, facts), /execution profile/);
+}));
 
 test("browser execution keeps its origin and delivers only to its verified creation conversation without replay", async () => {
   await fixture(async (store, root) => {
@@ -223,6 +254,21 @@ test("successive result, acceptance and revocation notices preserve immutable hi
     const reopened=await TaskResultStore.open(root);assert.equal((await reopened.list()).length,4);
     assert.equal(await reopened.prepareContext("master","thread","repeat",current),null);
     await assert.rejects(store.publish({...revoked,origin:{kind:"browser"}},facts),/origin changed/);
+  });
+});
+
+test("feedback after a recorded revocation is a state update and preserves the single revocation notice", async () => {
+  await fixture(async store => {
+    const initial = resultNotice(), facts = { resultRevision: 0, artifactSha256: sha("artifact") };
+    await store.publish(initial, facts);
+    const accepted = { ...initial, sourceSha256: sha("accept"), status: "accepted", acceptedBy: "user:proof" };
+    await store.publish(accepted, facts);
+    const revoked = { ...accepted, sourceSha256: sha("revoke"), status: "review_revoked", acceptedBy: null };
+    await store.publish(revoked, facts);
+    await store.publish({ ...revoked, sourceSha256: sha("feedback after revoke"), reason: "A future preference" }, facts);
+    const history = await store.list();
+    assert.deepEqual(history.map(notice => notice.update?.kind), ["initial", "accepted", "revoked", "state"]);
+    assert.equal(history[3].update?.previousId, history[2].id);
   });
 });
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import { LocalIntegrationReviewService } from "../src/server/orchestration/integ
 import { integrateVerifiedTasks } from "../src/server/orchestration/taskIntegration.ts";
 import type { IntegrationReviewOptions } from "../src/server/orchestration/integrationReview.ts";
 import { FileScheduler } from "../src/server/orchestration/scheduler.ts";
+import { HumanReviewProofStore } from "../src/server/orchestration/humanReviewProof.ts";
 import { createHash } from "node:crypto";
 import { taskDecomposition, type TaskDecompositionFields } from "../src/server/orchestration/taskDecomposition.ts";
 
@@ -55,6 +56,21 @@ test("resident Astra drafts once, concrete approval writes Vault and isolated ru
       const recoveredAuthoring=await LocalTaskAuthoringService.open(f.authoringConfig,recovered);
       assert.equal((await recoveredAuthoring.list())[0].status,"registered");assert.equal((await recovered.snapshot(initial.id)).status,"ready_for_review");assert.deepEqual(f.calls(),{astra:0,sol:1});
     }finally{await recovered.close()}
+  }finally{await f.close()}
+});
+
+test("authoring parent exemption never admits a legacy checkout, repository or Vault",async()=>{
+  const f=await setup();try{
+    assert.equal(await f.tasks.isPreparedAuthoringWorktree(join(f.root,"worktrees"),f.repo),false);
+    const before=await readFile(f.spec);
+    for(const worktreeRoot of [f.repo,f.vault,f.root,join(f.repo,"nested-worktrees")]){
+      const invalid=structuredClone(f.authoringConfig);invalid.profiles[0].worktreeRoot=worktreeRoot;
+      await assert.rejects(LocalTaskAuthoringService.open(invalid,f.tasks),/overlap writable source roots/);
+    }
+    const invalid=structuredClone(f.authoringConfig);invalid.storageRoot=f.repo;
+    await assert.rejects(LocalTaskAuthoringService.open(invalid,f.tasks),/overlap writable source roots/);
+    assert.deepEqual(await readFile(f.spec),before);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});assert.equal(f.tasks.list().length,1);
   }finally{await f.close()}
 });
 
@@ -114,11 +130,32 @@ test("signed snapshot, authority and profile changes prevent dispatch or recover
 test("lost approval pointer is recovered as pending authority; no automatic creation or model dispatch",async()=>{
   const f=await setup();try{
     const d=await f.authoring.propose("docs-project",f.fields,origin),v=await f.authoring.finalize(d.id,d.hash,randomUUID());
+    const proofs=await HumanReviewProofStore.openExisting(f.tasks.authoringTemplate(v.runId!).config.approvedPlan!.proofDirectory);
+    // More than the human catalog's bound must not consume that catalog or be
+    // interpreted as authenticated human approval during pointer recovery.
+    for(let index=0;index<102;index++)await proofs.createTaskExecutionReceipt({runId:"v2-test",configSha256:"a".repeat(64),bindingHash:"b".repeat(64),
+      attemptId:"attempt",intentId:"intent",action:"thread",data:{threadId:"thread-"+index}});
     await unlink(join(f.root,"authoring","runs",v.runId!,"approval.json"));
     assert.equal((await f.authoring.list())[0].status,"registered");
     await f.tasks.close();const tasks=await LocalTaskService.open(f.catalog,f.runtime);try{
       const recovered=await LocalTaskAuthoringService.open(f.authoringConfig,tasks);assert.equal((await recovered.list())[0].status,"registered");assert.equal(tasks.list().length,2);assert.deepEqual(f.calls(),{astra:0,sol:0});
     }finally{await tasks.close()}
+  }finally{await f.close()}
+});
+
+test("V1 publication and pointer recovery share the signed V2 approval capacity boundary",async()=>{
+  const f=await setup();try{
+    const d=await f.authoring.propose("docs-project",f.fields,origin);
+    const proofs=await HumanReviewProofStore.openExisting(join(f.root,"authoring","approvals"));
+    for(let index=0;index<99;index++)await proofs.create({id:randomUUID(),action:"operation",caseId:"catalog-boundary",runId:`fixture-${index}`,
+      artifactSha256:"a".repeat(64),verificationRef:null,data:{domain:"fixture-human"}});
+    const approvalId=randomUUID(),approved=await f.authoring.finalize(d.id,d.hash,approvalId);
+    assert.equal(approved.status,"registered");assert.equal(f.tasks.list().length,2);
+    await unlink(join(f.root,"authoring","runs",approved.runId!,"approval.json"));
+    assert.equal((await f.authoring.list()).find(item=>item.id===d.id)?.status,"registered");
+    const next=await f.authoring.propose("docs-project",{...f.fields,title:"境界後の文書"},{...origin,callId:"catalog-boundary-followup"});
+    await assert.rejects(f.authoring.finalize(next.id,next.hash,randomUUID()),/shared human approval catalog is full/);
+    assert.equal(f.tasks.list().length,2);
   }finally{await f.close()}
 });
 
@@ -141,6 +178,19 @@ test("separate server writers cannot approve the same draft twice and stale lock
     await writeFile(join(f.root,"authoring","writer.lock"),"stale writer evidence\n");
     assert.equal((await f.authoring.list()).find(v=>v.id===next.id)?.canFinalize,false);
     await assert.rejects(f.authoring.finalize(next.id,next.hash,randomUUID()));assert.equal(f.tasks.list().length,2);assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await f.close()}
+});
+
+test("V1 finalization preserves a replacement shared authoring lock",async()=>{
+  const f=await setup();try{
+    const draft=await f.authoring.propose("docs-project",f.fields,origin),path=join(f.root,"authoring","writer.lock");
+    const proofs=(f.authoring as unknown as {proofs:import("../src/server/orchestration/humanReviewProof.ts").HumanReviewProofStore}).proofs;
+    proofs.create=async()=>{
+      await rename(path,path+".original");await writeFile(path,"replacement writer");throw Error("fixture interruption");
+    };
+    await assert.rejects(f.authoring.finalize(draft.id,draft.hash,randomUUID()),/writer replaced/);
+    assert.equal(await readFile(path,"utf8"),"replacement writer");
+    assert.equal(f.tasks.list().length,1);assert.deepEqual(f.calls(),{astra:0,sol:0});
   }finally{await f.close()}
 });
 

@@ -4,6 +4,7 @@ import { Viewer } from "./viewer.ts";
 import { FilePicker } from "./filePicker.ts";
 import { ChatPanel } from "./chat.ts";
 import { Workbench } from "./workbench.ts";
+import { HostActivationMonitor } from "./activation.ts";
 import { material3Styles, materialIcon, negiBrand, negiNavigation } from "../shared/material3.ts";
 import {
   type ClientMessage,
@@ -69,7 +70,7 @@ let viewers: ViewerRecord[] = [];
 // クライアント側の擬似エントリ。選択するとメイン領域に xterm ではなくダッシュボード DOM を出す。
 const DASHBOARD_ID = "__dashboard__";
 const OVERVIEW_ID = "__overview__";
-const workbench = new Workbench(document.getElementById("workbench")!, openTeam);
+const workbench = new Workbench(document.getElementById("workbench")!, openTeam, () => void activation.refresh(true));
 function openTeam(): void { setActive(chatMasterId() ?? registry[0]?.id ?? null); }
 document.getElementById("nav-overview")!.addEventListener("click", event => { event.preventDefault(); setActive(OVERVIEW_ID); });
 document.getElementById("nav-workspace")!.addEventListener("click", event => { event.preventDefault(); openTeam(); });
@@ -103,6 +104,10 @@ const chatPanel = new ChatPanel(
   (id, requestId, answer) => sendMsg({ type: "chatAnswer", id, requestId, ...answer }),
   (id, requestId) => sendMsg({ type: "chatConversationStatus", id, requestId }),
 );
+const activation = new HostActivationMonitor(phase => {
+  workbench.setActivation(phase);
+  chatPanel.setActivation(phase);
+});
 
 /** chat モードの master の id（未確定なら null＝従来どおり PTY ペインを出す）。 */
 function chatMasterId(): string | null {
@@ -168,6 +173,7 @@ function connect(): void {
   ws = new WebSocket(wsUrl());
 
   ws.addEventListener("open", () => {
+    activation.connect();
     connStatus.textContent = "接続済み";
     connStatus.className = "conn ok";
     sendMsg({ type: "list" });
@@ -178,6 +184,7 @@ function connect(): void {
   });
 
   ws.addEventListener("close", () => {
+    activation.disconnect();
     connStatus.textContent = "切断（再接続中…）";
     connStatus.className = "conn ng";
     // 再接続時はサーバから chatSnapshot が再送されて会話が戻る。

@@ -1,0 +1,133 @@
+{
+  "schema": "negi-resident-execution-source/1",
+  "deployment": "source-only",
+  "baseManifest": {
+    "repositoryPath": "tools/negi-resident-diagnostic/provenance/source-manifest.json",
+    "sha256": "7dbda22e2d89e785bbfed79fa3c253c29964f3e4421ae1cb3154f6fdfce55d3c",
+    "fileCount": 9015
+  },
+  "license": {
+    "repositoryPath": "tools/negi-resident-diagnostic/provenance/UPSTREAM-LICENSE",
+    "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+  },
+  "patch": {
+    "file": "resident-turn-authority-v60.patch",
+    "sha256": "90c33485eadaf00a242646e4465849a4419d4c1d3c6a0ec4f3cdac533adb1104",
+    "size": 56516
+  },
+  "resultFileCount": 9016,
+  "unchangedFiles": 9004,
+  "changedFiles": [
+    {
+      "path": "codex-rs/app-server/src/bin/negi_resident_master_host.rs",
+      "size": 4176,
+      "sha256": "633c027338e4ea0aaf9f5b3ebbd226c97faf5fcb4490b1673b5d48ab22c41d42",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/app-server/src/outgoing_message.rs",
+      "size": 61347,
+      "sha256": "45baada1d212edbf0d89fff0bf9aae09f23d41f2c0cb7637592ad7dd9ae76c8e",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/account_processor/negi_identity.rs",
+      "size": 3688,
+      "sha256": "c88a81a7046c2698871cd9c3aecd36ddb9913346bb4da5857804d06aa2b7457e",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/app-server/src/request_processors/turn_processor.rs",
+      "size": 68407,
+      "sha256": "a257187edb5bf079aa6872e7a3ba5cff37f3360fed9192fe7e6762ba505fcd88",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/core/src/client.rs",
+      "size": 120328,
+      "sha256": "dba86dff9a5ba7b067c0f99b46fec14cfac3bb5656f213ffacd538e645a78005",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/core/src/codex_thread.rs",
+      "size": 48632,
+      "sha256": "702fac7fd400987ae0cc397c89e78b85f9da430c1d3bb0c3a52127a42bf3fca5",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/core/src/lib.rs",
+      "size": 8920,
+      "sha256": "b1a7636e128eea80637157f424abf05750e12a12f6cdeb90136ac6586295450d",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "size": 44215,
+      "sha256": "534e10025b8f284516464ce5ced6765151e558864ab6f2980464445ce27f8d61",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/core/src/negi_resident_turn.rs",
+      "size": 14952,
+      "sha256": "257026126f9246185a7a0e9b3db51f74e64c26a4f4879a8417c528f47c629e23",
+      "kind": "added"
+    },
+    {
+      "path": "codex-rs/core/src/session/mod.rs",
+      "size": 210780,
+      "sha256": "17c85bfd489cbfb584d690cb959f0d42c8984eb97e8b93dfc47adf11aab2980a",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/model-provider/src/auth.rs",
+      "size": 44012,
+      "sha256": "104714f1956e22973b0b4b069b93b8902dab98bbed3b36572297e5ff556aef87",
+      "kind": "modified"
+    },
+    {
+      "path": "codex-rs/model-provider/src/provider.rs",
+      "size": 55020,
+      "sha256": "f8311cac5050397e5fb459ff56cf435fbcd3530b296fe7c8464750f954971f52",
+      "kind": "modified"
+    }
+  ],
+  "cargoLockUnchanged": true,
+  "validation": {
+    "nativeCompileExitCode": 0,
+    "nativeUnitTests": 36,
+    "newAuthAndAuthorityTests": 13,
+    "legacyRegressionTests": 23,
+    "diagnosticDescriptorPassed": true,
+    "nativeTestsEvidenceSha256": "2346a3ba5e52d6766a5efe2453261d388d541b67f69ebe471f9e17e5919e3310",
+    "independentSourceReviewSha256": "0d840bfa60e8a598500e7fe2a270b7d8f80aa514cc84dc52c34829d031d5127a",
+    "patchForwardAndReverseCheck": true,
+    "crossCrateResidentE2eVerified": false
+  },
+  "candidateArtifacts": [
+    {
+      "file": "codex_model_provider-v60.exe",
+      "size": 57793024,
+      "sha256": "0369091fe90d63d8f3390954b6a13eec3517d7d59410ba5b413a1d24d6466571"
+    },
+    {
+      "file": "codex_app_server-v60.exe",
+      "size": 283679232,
+      "sha256": "f04d31c26933e32b6b47d7f825721a38b8211945fa002a05b2c49d79c5217d93"
+    },
+    {
+      "file": "codex_core-v60.exe",
+      "size": 294680576,
+      "sha256": "fb6a444593360b1dc140ccb83eeca07d5b91e7f4c8f9bbcb97f74adbcbf571ca"
+    },
+    {
+      "file": "negi-resident-master-app-server-v60.exe",
+      "size": 275356672,
+      "sha256": "e8879dae89de709a8099140a0372f5b44ce02b6727f3651b26451dc24122e8ce"
+    }
+  ],
+  "runtimeInstalled": false,
+  "normalMasterEnabled": false,
+  "realAccountChecksHeld": true,
+  "backendRequestCount": null,
+  "backendEgressMeasured": false
+}

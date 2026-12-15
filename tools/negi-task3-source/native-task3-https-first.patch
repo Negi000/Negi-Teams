@@ -1,0 +1,54 @@
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1164,7 +1164,10 @@
+     ///
+     /// WebSocket use is controlled by provider capability and session-scoped fallback state.
+     pub fn responses_websocket_enabled(&self) -> bool {
+-        if !self.state.provider.info().supports_websockets
++        // A signed Task3 request starts on HTTPS. An interrupted WebSocket
++        // cannot switch transports without issuing another sampling request.
++        if self.native_sampling_session().is_some()
++            || !self.state.provider.info().supports_websockets
+             || self.state.disable_websockets.load(Ordering::Relaxed)
+         {
+             return false;
+--- a/codex-rs/core/src/client_tests.rs
++++ b/codex-rs/core/src/client_tests.rs
+@@ -1325,6 +1325,22 @@
+ }
+ 
+ #[test]
++fn negi_task3_starts_with_https_for_the_bound_sampling_session() {
++    let (mut client, _) = model_client_with_counting_attestation(/*include_attestation*/ true);
++    assert!(client.responses_websocket_enabled());
++
++    let thread = client.state.thread_id.to_string();
++    let registry = Arc::new(crate::negi_task3_sampling::SamplingRegistry::default());
++    registry.reserve_thread(1, &thread).expect("reserve Task3 thread");
++    let session = registry.bind_session(&thread).expect("bind Task3 sampler");
++    Arc::get_mut(&mut client.state)
++        .expect("original client state")
++        .native_sampling_session = Some(session);
++
++    assert!(!client.responses_websocket_enabled());
++}
++
++#[test]
+ fn negi_task3_provider_retry_pin_disables_sdk_retries_only_when_active() {
+     let provider_info = test_model_provider();
+     let configured_provider = provider_info
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -1711,6 +1711,12 @@
+             },
+         };
+ 
++        // The original Task3 sampler consumes an attempt before sending.
++        // Surface its first stream failure as a terminal native error.
++        if turn_context.turn_metadata_state.native_sampling().is_some() {
++            return Err(err);
++        }
++
+         let original_input = original_input.get_or_insert(prompt.input);
+ 
+         let retry = handle_response_stream_error(

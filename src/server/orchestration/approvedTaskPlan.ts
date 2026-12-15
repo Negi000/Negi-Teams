@@ -2,7 +2,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, relative } from "node:path";
 import { HumanReviewProofStore } from "./humanReviewProof.ts";
-import type { VaultRunConfig } from "./vaultRunConfig.ts";
+import { assertLegacyVaultRunConfig, type VaultRunConfig } from "./vaultRunConfig.ts";
 import type { VaultTaskContract } from "./vaultTaskContract.ts";
 import type { MasterOrigin } from "../../shared/conversations.ts";
 
@@ -12,6 +12,7 @@ function inside(root: string, target: string): boolean {
   return !rel || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 async function readApprovedPlan(config: VaultRunConfig) {
+  assertLegacyVaultRunConfig(config);
   if (!config.approvedPlan) return;
   const { proofDirectory, requestId } = config.approvedPlan;
   const root = await realpath(proofDirectory);

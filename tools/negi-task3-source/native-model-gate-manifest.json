@@ -1,0 +1,39 @@
+{
+  "schema": "negi-task3-native-model-gate-source/1",
+  "applyAfter": "native-sampling.patch",
+  "applyRoot": "native-source (parent of codex-rs)",
+  "baseSourceFiles": 9017,
+  "resultSourceFiles": 9017,
+  "baseSourceManifestSha256": "1cd930ad0c493f2425022d8c31e1f97f322d92037102d23011ed2c686d753d58",
+  "resultSourceManifestSha256": "90866cf29b72910e1690c902a8a53fea61c84b87f774d4c400f74a38f569ad19",
+  "patch": "native-model-gate.patch",
+  "patchSha256": "8a2546e1254b44940eb54c5f0d1d3382249498da5611b835303fa76c323f5c4e",
+  "files": [
+    {
+      "path": "codex-rs/app-server/src/bin/negi_task3_host.rs",
+      "beforeSha256": "8ce82a7dfc28f1762fa4c6c76d80048681662ed6301fcb90b6f584e2cb8ff89d",
+      "afterSha256": "3fcdc696cad5fa9d5d26b029c65169a07832dfb345a8edccb11883877e436743",
+      "bytes": 23097
+    },
+    {
+      "path": "codex-rs/app-server/src/message_processor.rs",
+      "beforeSha256": "b6c4f9426805bc76615355a224b20c49716a1fd562e9b8ca2517ff1475a24f11",
+      "afterSha256": "0cd8c13f14783303e0727eaa1791280077745fcce4b0fd47a5e43e6e2dac19b1",
+      "bytes": 84720
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "beforeSha256": "5d407a7a59bf63b712d5b687d9028de2ad59e7a6cfb9a723408958388949e1fc",
+      "afterSha256": "0efc3c1e0651bf547cd9b7c5a89c2b2ee6f3bea3a583a5eed3694df455294797",
+      "bytes": 61871
+    },
+    {
+      "path": "codex-rs/core/src/negi_task3_admission.rs",
+      "beforeSha256": "37dd234c69cc101b52d623c6baa030cb908765892b3e47cfc19740e1b699fcce",
+      "afterSha256": "ab629ba78d1767cb0fddb82dd7d64cd82554f7f4aa405fbd1367ffc82fa31226",
+      "bytes": 8315
+    }
+  ],
+  "task3ModelGate": "live original signed admission and backend identity; typed same-connection/turn scope",
+  "legacyModelTurnsEnabled": false
+}

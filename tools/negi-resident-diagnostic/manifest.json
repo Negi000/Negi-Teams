@@ -1,0 +1,54 @@
+{
+  "schema": "negi-resident-diagnostic-package/1",
+  "packageId": "negi-resident-diagnostic-v53-win-x64",
+  "deployment": "candidate",
+  "platform": "win32",
+  "architecture": "x64",
+  "payloadRoot": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1",
+  "fixtureRoot": "D:\\NegiTeamsBuild\\resident-diagnostic-package-v55-20261017\\diagnostic-runs",
+  "executable": "negi-resident-master-app-server-v53.exe",
+  "imageSha256": "1f92a60c82d0d350dca8c4ea07f259f55550bfd9f99d58d58ea6496d4d1ff464",
+  "imageSizeBytes": 275288576,
+  "abi": "negi-resident-master-app-server/2",
+  "descriptor": "negi-resident-master-app-server/2;tools=negi_dispatch_task,negi_list_projects,negi_list_task_results,negi_list_tasks,negi_propose_resolution_task,negi_propose_task,negi_propose_task_decomposition,negi_read_integration_sources,negi_read_project,negi_read_task,negi_read_task_feedback,negi_read_task_result;rpc=initialize,config/read;credentials=disabled;execution=held",
+  "args": [
+    "--stdio"
+  ],
+  "provenance": {
+    "inventory": {
+      "path": "provenance/compiled-output-inventory-v53.json",
+      "size": 4124,
+      "sha256": "183700b599b28d5d382f05ffeda8857abd4766cca1496cea2056c87cc2cec871"
+    },
+    "identityBridge": {
+      "path": "provenance/portable-root-identity.json",
+      "size": 478,
+      "sha256": "710810cabd5b82e08e61bac65a2d6909138cc71256924411dd132ba663a8b87c"
+    },
+    "sourceManifest": {
+      "path": "provenance/source-manifest.json",
+      "size": 1807125,
+      "sha256": "7dbda22e2d89e785bbfed79fa3c253c29964f3e4421ae1cb3154f6fdfce55d3c"
+    },
+    "license": {
+      "path": "provenance/UPSTREAM-LICENSE",
+      "size": 10926,
+      "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+    },
+    "compileAcceptance": {
+      "path": "provenance/compile-acceptance-v53.json",
+      "size": 5632,
+      "sha256": "5d01dd00f577c3e6967939ba71dd0db605d2732b731a20487c2f497b2ec01dcb"
+    },
+    "nativeAcceptance": {
+      "path": "provenance/native-synthetic-acceptance-v53.json",
+      "size": 4823,
+      "sha256": "b8e9e4ee0d5ee853f7d3ba3f370a8105730d1afb46126fd9e9a845e1297d7a6d"
+    }
+  },
+  "registered": false,
+  "executionEnabled": false,
+  "modelTurnsEnabled": false,
+  "runtimeInstalled": false,
+  "accountProvenanceVerified": false
+}

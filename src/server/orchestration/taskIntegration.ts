@@ -11,6 +11,8 @@ import type { TaskStorageRegistration } from "./taskService.ts";
 import { verifyTaskReviewCheckout, type TaskReviewManifest } from "./taskReviewArtifact.ts";
 import { assertVaultRunOutputPaths, type VaultRunConfig } from "./vaultRunConfig.ts";
 import { changedGitPaths, pathsOutsideScope } from "./vaultTaskContract.ts";
+import { IntegrationReviewCapacityError, integrationSourcePin, integrationReviewPatch, MAX_INTEGRATION_REVIEW_FILES,
+  prepareIntegrationReviewContent, renderIntegrationReviewContent } from "./integrationReviewContent.ts";
 
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 function git(cwd: string, args: string[]): string {
@@ -33,6 +35,21 @@ export interface IntegrationSource {
   readState: () => Promise<TaskSnapshot>;
   // Catalog services supply the latest pinned revision; legacy sources use A.
   readManifest?: () => Promise<TaskReviewManifest>;
+  // One fresh state/manifest proof under the service's result-source gate.
+  // This is a per-call read, never a cached proof or a browser-supplied pair.
+  readCurrent?: () => Promise<{ state: TaskSnapshot; manifest: TaskReviewManifest }>;
+}
+
+export async function readIntegrationSource(source: IntegrationSource): Promise<{ state: TaskSnapshot; manifest: TaskReviewManifest }> {
+  if (source.readCurrent) return structuredClone(await source.readCurrent());
+  const state = await source.readState();
+  if (source.readManifest) return structuredClone({ state, manifest: await source.readManifest() });
+  const path = join(source.config.outputDir, "review-manifest.json"), entry = await lstat(path);
+  if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 200_000)
+    throw Error("Integration manifest type/size invalid");
+  const bytes = await readFile(path);
+  if (bytes.length > 200_000) throw Error("Integration manifest changed size");
+  return structuredClone({ state, manifest: JSON.parse(bytes.toString("utf8")) as TaskReviewManifest });
 }
 export interface TaskIntegrationOptions {
   id: string;
@@ -45,7 +62,11 @@ export interface TaskIntegrationOptions {
   signal?: AbortSignal;
   onPhase?: (phase: "capturing" | "applying" | "verifying") => Promise<void>;
   checkBeforePublish?: () => Promise<void>;
-  publish?: (settle: () => Promise<void>) => Promise<void>;
+  // The host holds its result/source gates through final checks and publication.
+  publish?: (operation: () => Promise<void>) => Promise<void>;
+  settle?: (operation: () => Promise<void>) => Promise<void>;
+  reviewTitle?: string;
+  onPublished?: (result: TaskIntegrationResult) => Promise<void>;
 }
 export interface TaskIntegrationResult {
   status: "ready_for_review" | "failed";
@@ -95,6 +116,7 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
   const files: OwnedFile[] = [];
   const owners = new Set<string>();
   const manifests = new Map<IntegrationSource, TaskReviewManifest>();
+  const pins: ReturnType<typeof integrationSourcePin>[] = [];
   for (const source of options.sources) {
     const config = source.config;
     if (inside(checkout, await realpath(config.checkout)) || inside(await realpath(config.checkout), checkout))
@@ -102,7 +124,7 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
     await assertVaultRunOutputPaths({ ...config, checkout, outputDir: options.outputDir,
       schedulerPath: options.scheduler.path });
     await assertVaultRunOutputPaths({ ...config, outputDir: options.outputDir, schedulerPath: options.scheduler.path });
-    const state = await source.readState();
+    const { state, manifest } = await readIntegrationSource(source);
     const prior = scheduled.entries.find((item) => item.work.id === config.runId);
     if (state.runId !== config.runId || !["ready_for_review", "accepted"].includes(state.status) ||
         state.verification?.outcome !== "passed" || state.contract.baseSha !== options.baseSha ||
@@ -113,8 +135,6 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
     const manifestEntry = await lstat(manifestPath);
     if (!manifestEntry.isFile() || manifestEntry.isSymbolicLink() || manifestEntry.size > 200_000)
       throw new Error("Integration manifest type/size invalid");
-    const manifest = source.readManifest ? await source.readManifest() :
-      JSON.parse(await readFile(manifestPath, "utf8")) as TaskReviewManifest;
     if (manifest.schema !== "negi-task-review/1" || manifest.runId !== config.runId ||
         manifest.baseSha !== options.baseSha || manifest.configSha256 !== source.configSha256 ||
         !Array.isArray(manifest.files) || !manifest.files.length || manifest.files.length > 100 ||
@@ -140,6 +160,7 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
       throw new Error("File metadata changes require separate integration");
     await verifyTaskReviewCheckout(config, manifest);
     manifests.set(source, manifest);
+    pins.push(integrationSourcePin(source.configSha256, state, manifest));
     for (const file of manifest.files) {
       const key = file.path.toLowerCase();
       if ([...owners].some((owned) => owned === key || owned.startsWith(key + "/") || key.startsWith(owned + "/")))
@@ -154,8 +175,15 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
           ((await lstat(join(config.checkout, file.path))).mode & 0o111))
         throw new Error("New executable files require a separate integration plan");
       files.push({ ...file, source, mode: baseEntry.startsWith("100755") ? 0o755 : 0o644 });
+      if (files.length > MAX_INTEGRATION_REVIEW_FILES)
+        throw new IntegrationReviewCapacityError("Integration exceeds the combined review file limit");
     }
   }
+  const title = options.reviewTitle ?? `Integration ${options.id}`;
+  // Fixed presentation alone must fit before claiming or modifying the target.
+  // Command evidence and final diff are checked with the actual renderer later.
+  renderIntegrationReviewContent({ id: options.id, title, baseSha: options.baseSha,
+    pins, programs: Buffer.from("{}"), changes: "", sections: [] });
   options.signal?.throwIfAborted();
   await options.scheduler.claim(options.id, `${options.id}:integration-dispatch`);
   let mutated = false;
@@ -175,7 +203,9 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
     }
     for (const [source, manifest] of manifests) await verifyTaskReviewCheckout(source.config, manifest);
     for (const source of options.sources) {
-      const state = await source.readState();
+      const { state, manifest } = await readIntegrationSource(source);
+      if (hash(JSON.stringify(manifest)) !== hash(JSON.stringify(manifests.get(source)!)))
+        throw Error("Integration source revision changed before apply");
       const current = (await options.scheduler.read()).state?.entries.find((item) => item.work.id === source.config.runId);
       if (!["ready_for_review", "accepted"].includes(state.status) || state.verification?.outcome !== "passed" ||
           current?.status !== "verified" || current.evidenceRef !== state.verification.evidenceRef)
@@ -197,51 +227,80 @@ export async function integrateVerifiedTasks(options: TaskIntegrationOptions): P
     }
     await options.onPhase?.("verifying");
     const verification = await options.verify();
-    await options.checkBeforePublish?.(); options.signal?.throwIfAborted();
-    // Verification may take time. Recheck the exact source versions before
-    // publishing a verified result; changing/revoked sources leave this copy held.
-    for (const [source, manifest] of manifests) {
-      const state=await source.readState();
-      if(!["ready_for_review","accepted"].includes(state.status)||state.verification?.outcome!=="passed")throw Error("Integration source changed during verification");
-      if(source.readManifest&&hash(Buffer.from(JSON.stringify(await source.readManifest())))!==hash(Buffer.from(JSON.stringify(manifest))))throw Error("Integration source revision changed during verification");
-      await verifyTaskReviewCheckout(source.config,manifest);
-    }
-    // Commands may modify the checkout even when they exit successfully. Bind
-    // the result to the final bytes, paths and modes, including safe parents.
-    const paths = changedGitPaths(checkout);
-    const expectedPaths = files.map(file => file.path).sort();
-    const scopePassed = JSON.stringify([...paths].sort()) === JSON.stringify(expectedPaths);
-    let contentPassed = !/^(?:old mode|new mode|new file mode 100755) /m.test(
-      git(checkout, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"]));
-    for (const file of files) {
-      let parent = checkout, safe = true;
-      for (const part of file.path.split("/").slice(0, -1)) {
-        parent = join(parent, part); const entry = await optionalEntry(parent);
-        if (!entry?.isDirectory() || entry.isSymbolicLink() || !inside(checkout, await realpath(parent))) { safe = false; break; }
-      }
-      const target = safe ? await optionalEntry(join(checkout, file.path)) : null;
-      contentPassed &&= safe && (file.sha256 === null ? target === null : Boolean(target?.isFile() &&
-        !target.isSymbolicLink() && (process.platform === "win32" || (target.mode & 0o111) === (file.mode & 0o111)) &&
-        hash(await readFile(join(checkout, file.path))) === file.sha256));
-    }
-    const passed = scopePassed && contentPassed && git(checkout, ["rev-parse", "HEAD"]).trim() === options.baseSha &&
-      verification.outcome === "passed" && Boolean(verification.evidenceRef);
-    const evidenceRef = await writeEvidence(join(options.outputDir, "integration-verification.json"), {
-      schema: "negi-task-integration/1", id: options.id, baseSha: options.baseSha,
-      sourceRuns: ids, files: files.map(({ source, ...file }) => ({ ...file, runId: source.config.runId })),
-      changedPaths: paths, scopePassed, contentPassed, verification, mechanicalChecksPassed: passed,
-      humanAcceptance: null, modelTurnStarted: false });
-    const settle = async () => {
+    let result: TaskIntegrationResult | undefined;
+    const publish = async () => {
       await options.checkBeforePublish?.(); options.signal?.throwIfAborted();
-      await options.scheduler.append({ key: `${options.id}:integration-settle`, at: new Date().toISOString(),
-        action: { type: "settle", workId: options.id, outcome: passed ? "verified" : "failed", evidenceRef, actualCostUsd: null } });
+      // Verification may take time. Recheck the exact source versions before
+      // publishing a verified result; changing/revoked sources leave this copy held.
+      for (const [source, manifest] of manifests) {
+        const current=await readIntegrationSource(source),state=current.state;
+        if(!["ready_for_review","accepted"].includes(state.status)||state.verification?.outcome!=="passed")throw Error("Integration source changed during verification");
+        if(hash(JSON.stringify(current.manifest))!==hash(JSON.stringify(manifest)))throw Error("Integration source revision changed during verification");
+        await verifyTaskReviewCheckout(source.config,manifest);
+      }
+      const finalSchedule = (await options.scheduler.read()).state;
+      for (const [source, manifest] of manifests) {
+        const dependency = finalSchedule?.entries.find(item => item.work.id === source.config.runId);
+        if (dependency?.status !== "verified" || dependency.evidenceRef !== `${manifest.review.evidencePath}#sha256=${manifest.review.evidenceSha256}`)
+          throw Error("Integration source dependency changed during verification");
+      }
+      // Commands may modify the checkout even when they exit successfully. Bind
+      // the result to the final bytes, paths and modes, including safe parents.
+      const paths = changedGitPaths(checkout);
+      const expectedPaths = files.map(file => file.path).sort();
+      const scopePassed = JSON.stringify([...paths].sort()) === JSON.stringify(expectedPaths);
+      let contentPassed = !/^(?:old mode|new mode|new file mode 100755) /m.test(
+        git(checkout, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"]));
+      for (const file of files) {
+        let parent = checkout, safe = true;
+        for (const part of file.path.split("/").slice(0, -1)) {
+          parent = join(parent, part); const entry = await optionalEntry(parent);
+          if (!entry?.isDirectory() || entry.isSymbolicLink() || !inside(checkout, await realpath(parent))) { safe = false; break; }
+        }
+        const target = safe ? await optionalEntry(join(checkout, file.path)) : null;
+        contentPassed &&= safe && (file.sha256 === null ? target === null : Boolean(target?.isFile() &&
+          !target.isSymbolicLink() && (process.platform === "win32" || (target.mode & 0o111) === (file.mode & 0o111)) &&
+          hash(await readFile(join(checkout, file.path))) === file.sha256));
+      }
+      const passed = scopePassed && contentPassed && git(checkout, ["rev-parse", "HEAD"]).trim() === options.baseSha &&
+        verification.outcome === "passed" && Boolean(verification.evidenceRef);
+      if (passed) {
+        const programPath = join(options.outputDir, "command-verification.json"), entry = await lstat(programPath);
+        if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 200_000)
+          throw Error("Integration program evidence type/size invalid");
+        const programs = await readFile(programPath);
+        if (programs.length > 200_000 || verification.evidenceRef !== `${programPath}#sha256=${hash(programs)}`)
+          throw Error("Integration program evidence changed before publication");
+        const checks = JSON.parse(programs.toString("utf8"));
+        if (checks.mechanicalChecksPassed !== true || !Array.isArray(checks.checks) || !checks.checks.length ||
+            checks.checks.length > 100 || checks.checks.some((check: { requirement: unknown; passed: unknown }) =>
+              typeof check.requirement !== "string" || !check.requirement.trim() || check.passed !== true))
+          throw Error("Integration program evidence is not passing review evidence");
+        await prepareIntegrationReviewContent({ id: options.id, title, baseSha: options.baseSha,
+          checkout, files, pins, programs, changes: integrationReviewPatch(checkout) });
+      }
+      const evidenceRef = await writeEvidence(join(options.outputDir, "integration-verification.json"), {
+        schema: "negi-task-integration/1", id: options.id, baseSha: options.baseSha,
+        sourceRuns: ids, files: files.map(({ source, ...file }) => ({ ...file, runId: source.config.runId })),
+        changedPaths: paths, scopePassed, contentPassed, verification, mechanicalChecksPassed: passed,
+        humanAcceptance: null, modelTurnStarted: false });
+      const settle = async () => {
+        await options.checkBeforePublish?.(); options.signal?.throwIfAborted();
+        await options.scheduler.append({ key: `${options.id}:integration-settle`, at: new Date().toISOString(),
+          action: { type: "settle", workId: options.id, outcome: passed ? "verified" : "failed", evidenceRef, actualCostUsd: null } });
+      };
+      if (options.settle) await options.settle(settle); else await settle();
+      result = { status: passed ? "ready_for_review" : "failed", evidenceRef, paths, acceptedBy: null };
+      await options.onPublished?.(result);
     };
-    if (options.publish) await options.publish(settle); else await settle();
-    return { status: passed ? "ready_for_review" : "failed", evidenceRef, paths, acceptedBy: null };
+    if (options.publish) await options.publish(publish); else await publish();
+    if (!result) throw Error("Integration publication did not run");
+    return result;
   } catch (error) {
     const state = (await options.scheduler.read()).state?.entries.find((item) => item.work.id === options.id);
     if (state?.status === "running") await options.scheduler.append({ key: `${options.id}:integration-error`,
-      at: new Date().toISOString(), action: mutated ? { type: "unknown", workId: options.id,
+      at: new Date().toISOString(), action: error instanceof IntegrationReviewCapacityError ?
+        { type: "settle", workId: options.id, outcome: "failed", evidenceRef: "local:integration-review-capacity", actualCostUsd: null } : mutated ? { type: "unknown", workId: options.id,
         reason: "Integration may be partial; preserve the checkout and inspect it before releasing the slot" } :
         { type: "settle", workId: options.id, outcome: "failed", evidenceRef: "local:integration-before-apply", actualCostUsd: null } });
     throw error;

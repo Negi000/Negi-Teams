@@ -1,0 +1,632 @@
+import assert from "node:assert/strict";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { test } from "node:test";
+import {
+  FileScheduler,
+  type SchedulerEvent,
+  type SchedulerJournal,
+  type Task3SchedulerReadScope,
+  type Task3SchedulerVerifier,
+} from "../src/server/orchestration/scheduler.ts";
+import { task3SchedulerEvent, type Task3ScheduledWork } from "../src/server/orchestration/task3SchedulerWork.ts";
+
+const at = "2026-10-23T00:00:00.000Z";
+const sha = (char: string) => char.repeat(64);
+
+interface JournalCalls {
+  storage: number;
+  audits: number;
+  appendIntents: number;
+  repairs: number;
+  trace: string[];
+}
+
+function calls(): JournalCalls {
+  return { storage: 0, audits: 0, appendIntents: 0, repairs: 0, trace: [] };
+}
+
+function journal(counts: JournalCalls): SchedulerJournal {
+  return {
+    withStorage: async run => { counts.storage++; return run(); },
+    audit: async () => { counts.audits++; counts.trace.push("audit"); },
+    appendIntent: async () => { counts.appendIntents++; },
+    repairPrefix: async () => { counts.repairs++; },
+  };
+}
+
+async function fixture(run: (root: string) => Promise<void>) {
+  const temp = resolve(tmpdir()), root = resolve(await mkdtemp(join(temp, "negi-task3-read-scope-")));
+  const relativeRoot = relative(temp, root);
+  assert.ok(relativeRoot && !relativeRoot.startsWith("..") && !isAbsolute(relativeRoot), "fixture must stay inside os.tmpdir()");
+  try { await run(root); }
+  finally {
+    const target = resolve(root), relativeTarget = relative(temp, target);
+    assert.equal(target, root); assert.ok(relativeTarget && !relativeTarget.startsWith("..") && !isAbsolute(relativeTarget));
+    assert.notEqual(target, temp); await rm(target, { recursive: true, force: true });
+  }
+}
+
+function task3Work(checkout: string): Task3ScheduledWork {
+  const accountRef = `account-${sha("d")}`;
+  return {
+    schema: "negi-scheduled-task/3",
+    id: "task3-00000000-0000-5000-8000-000000000001",
+    parentId: null,
+    dependencies: [],
+    checkout,
+    resources: [{ name: `account:${accountRef}`, mode: "write" }],
+    reserveUsd: 0,
+    logicalRole: "reader",
+    slotClass: "worker",
+    permissionPolicy: { id: "policy-read-scope", sha256: sha("e"), checkoutMode: "read" },
+    configSha256: sha("a"),
+    bindingHash: sha("b"),
+    accountRef,
+    providerId: "provider-read-scope",
+    requestId: "11111111-1111-4111-8111-111111111111",
+    stepId: "read-step",
+  };
+}
+
+function configureEvent(key = "configure") {
+  return { key, at, action: { type: "configure" as const, maxConcurrent: 2, budgetUsd: 0,
+    roleLimits: { planners: 0, workers: 2 } } };
+}
+
+function setCapacityEvent(key = "outside-capacity") {
+  return { key, at, action: { type: "set_capacity" as const,
+    capacity: { maxConcurrent: 2, planners: 0, workers: 2 }, sourceRef: "fixture:read-scope" } };
+}
+
+async function seedTask3Log(root: string) {
+  const path = join(root, "scheduler.jsonl"), work = task3Work(join(root, "checkout"));
+  const events = [configureEvent(), task3SchedulerEvent(work, "task3-submit", at, { type: "submit", work })];
+  const bytes = events.map(event => JSON.stringify(event)).join("\n") + "\n";
+  await writeFile(path, bytes, "utf8");
+  return { path, work, bytes };
+}
+
+test("Task3 read scope surrounds one checked read and follows existing and chained journal readers", async () => fixture(async root => {
+  const { path } = await seedTask3Log(root), counts = calls();
+  const native = journal(counts), trace = counts.trace, scopes = { value: 0 }, verified: string[] = [];
+  const verifier: Task3SchedulerVerifier = async ({ event }) => {
+    verified.push(event.key); trace.push(`verify:${event.key}`); return true;
+  };
+  const readScope: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    const id = ++scopes.value;
+    trace.push(`scope-open:${id}`);
+    try { return await read(); }
+    finally { trace.push(`scope-close:${id}`); }
+  };
+
+  const scheduler = new FileScheduler(path, { journal: native });
+  const olderJournalReader = scheduler.usingJournal(native);
+  const chainedJournalReader = olderJournalReader.usingJournal(native);
+  scheduler.usingTask3(verifier, readScope);
+  const differentScope: Task3SchedulerReadScope = async read => read();
+  assert.throws(() => scheduler.usingTask3(verifier, differentScope), /Task3|scope|registered/i,
+    "re-registering a different read hook must be rejected");
+
+  await scheduler.read();
+  assert.deepEqual(trace, ["scope-open:1", "verify:task3-submit", "audit", "verify:task3-submit", "scope-close:1"],
+    "scope stays open through replay and the native journal audit");
+  await olderJournalReader.read();
+  await chainedJournalReader.read();
+  assert.equal(scopes.value, 3, "pre-existing usingJournal readers share the registered scope");
+  assert.deepEqual(verified, Array(6).fill("task3-submit"),
+    "Task3 verifier still runs for every historical event in both captures of each read");
+  assert.equal(counts.audits, 3);
+}));
+
+test("mixed history gives Task3 verification the isolated state before each event", async () => fixture(async root => {
+  const path = join(root, "scheduler.jsonl"), checkout = join(root, "checkout"), work = task3Work(checkout);
+  const events: SchedulerEvent[] = [configureEvent(),
+    { key: "legacy-submit", at, action: { type: "submit", work: { id: "legacy", parentId: null, dependencies: [],
+      role: "sol", checkout, checkoutMode: "write", resources: [], reserveUsd: 0, execution: "direct" } } },
+    { key: "legacy-claim", at, action: { type: "claim", workId: "legacy" } },
+    { key: "legacy-settle", at, action: { type: "settle", workId: "legacy", outcome: "verified", evidenceRef: "fixture", actualCostUsd: null } },
+    task3SchedulerEvent(work, "task3-submit", at, { type: "submit", work }),
+    task3SchedulerEvent(work, "task3-claim", at, { type: "claim", workId: work.id })];
+  const bytes = events.map(event => JSON.stringify(event)).join("\n") + "\n";
+  await writeFile(path, bytes);
+  const observed: string[][] = [];
+  const scheduler = new FileScheduler(path, { journal: journal(calls()), task3: async ({ state, event }) => {
+    assert.ok(state);
+    observed.push([event.key, ...state.entries.map(entry => entry.status)]);
+    state.entries.splice(0);
+    return true;
+  } });
+  const snapshot = await scheduler.read();
+  assert.deepEqual(observed, [["task3-submit", "verified"], ["task3-claim", "verified", "queued"],
+    ["task3-submit", "verified"], ["task3-claim", "verified", "queued"]]);
+  assert.deepEqual(snapshot.state?.entries.map(entry => entry.status), ["verified", "running"]);
+  assert.deepEqual(snapshot.events, events);
+  assert.equal(await readFile(path, "utf8"), bytes);
+}));
+
+test("step verification sees only the exact prior claim and cannot change replay or be replaced", async () => fixture(async root => {
+  const path = join(root, "scheduler.jsonl"), work = task3Work(join(root, "checkout"));
+  const events = [configureEvent(), task3SchedulerEvent(work, "submit", at, { type: "submit", work }),
+    task3SchedulerEvent(work, "claim", at, { type: "claim", workId: work.id }),
+    task3SchedulerEvent(work, "unknown", at, { type: "unknown", workId: work.id, reason: "fixture" }),
+    task3SchedulerEvent(work, "reconcile", at, { type: "reconcile", workId: work.id, outcome: "verified", evidenceRef: "fixture", actualCostUsd: null })];
+  await writeFile(path, events.map(event => JSON.stringify(event)).join("\n") + "\n");
+  const native = journal(calls()), scheduler = new FileScheduler(path, { journal: native });
+  const derived = scheduler.usingJournal(native), observed: unknown[] = [];
+  scheduler.usingTask3Step(async review => {
+    assert.deepEqual(Object.keys(review).sort(), ["event", "path", "previous", "work"]);
+    observed.push([review.event.key, structuredClone(review.previous)]);
+    if (review.previous) review.previous.claimKey = "different";
+    review.work.providerId = "different";
+    return true;
+  });
+  assert.throws(() => derived.usingTask3(async () => true), /verifier already registered/);
+  assert.throws(() => derived.usingTask3Step(async () => true), /verifier already registered/);
+  const snapshot = await derived.read();
+  const once = [["submit", null], ["claim", { status: "queued", claimKey: null }],
+    ["unknown", { status: "running", claimKey: "claim" }], ["reconcile", { status: "needs_reconciliation", claimKey: "claim" }]];
+  assert.deepEqual(observed, [...once, ...once]);
+  assert.deepEqual(snapshot.events, events);
+  assert.deepEqual(snapshot.state?.entries.map(entry => [entry.status, entry.claimKey, entry.work]), [["verified", "claim", work]]);
+}));
+
+test("step-only closing checks reject changed journal bytes before and during the second verification", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root);
+  const changed = bytes + JSON.stringify(setCapacityEvent()) + "\n";
+  for (const phase of ["audit", "closing"] as const) {
+    let checks = 0;
+    const native = journal(calls());
+    const scheduler = new FileScheduler(path, { journal: { ...native, audit: async () => {
+      if (phase === "audit") await writeFile(path, changed);
+    } } }).usingTask3Step(async () => {
+      if (++checks === 2) await writeFile(path, changed);
+      return true;
+    });
+    try {
+      await assert.rejects(scheduler.read(), /scheduler changed during journal audit/);
+      assert.equal(checks, phase === "audit" ? 1 : 2);
+    } finally { await writeFile(path, bytes); }
+  }
+}));
+
+function indexedJournal(counts: JournalCalls): SchedulerJournal {
+  const hooks = journal(counts);
+  return { ...hooks, stableRead: async (_opening, run) => {
+    counts.trace.push("pin");
+    try { return await run({ audit: hooks.audit }); } finally { counts.trace.push("unpin"); }
+  } };
+}
+
+test("project status and recorded turn share only the owner's scoped replay and close both journals", async () => fixture(async root => {
+  const { path, work, bytes } = await seedTask3Log(root), status = calls(), turn = calls();
+  const owner = new FileScheduler(path, { journal: journal(status) });
+  const source = owner.usingJournal(indexedJournal(turn));
+  let openings = 0;
+  owner.usingTask3Step(async () => true, async read => { openings++; return read(); });
+  const inspect = async () => source.inspectStableState(async snapshot => {
+    assert.deepEqual(snapshot?.entries.map(row => row.work), [work]);
+    snapshot!.entries.length = 0;
+    await assert.rejects(owner.read(), /recursive read/);
+    turn.trace.push("turn");
+  }, { auditAfterAuthority: true, projectTask: { id: work.requestId, read: async () => {
+    const result = await owner.readTask3Status(work.requestId);
+    assert.deepEqual(result?.entries.map(row => row.work), [work]);
+    result!.entries.length = 0;
+    await assert.rejects(owner.readTask3Status(work.requestId), /repeated or expired/);
+    turn.trace.push("status");
+    return true;
+  } } });
+  await inspect();
+  assert.equal(openings, 1);
+  assert.equal(status.audits, 1);
+  assert.deepEqual(turn.trace, ["pin", "audit", "turn", "status", "audit", "unpin"]);
+  await inspect();
+  assert.equal(openings, 2, "a later project request needs its own opening");
+  assert.equal(status.audits, 2);
+  assert.equal(turn.audits, 4);
+  assert.equal(await readFile(path, "utf8"), bytes);
+}));
+
+test("the project read is unavailable to another Task, scheduler or detached continuation", async () => fixture(async root => {
+  const { path, work } = await seedTask3Log(root), status = calls(), turn = calls();
+  const owner = new FileScheduler(path, { journal: journal(status) }).usingTask3Step(async () => true, read => read());
+  const other = owner.usingJournal(journal(status));
+  const source = owner.usingJournal(indexedJournal(turn));
+  let inspections = 0, release!: () => void, late!: Promise<unknown>;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await source.inspectStableState(async () => { inspections++; }, { auditAfterAuthority: true,
+    projectTask: { id: work.requestId, read: async () => {
+      await other.readTask3Status(work.requestId);
+      await owner.readTask3Status("different");
+      await owner.read();
+      assert.equal(inspections, 0);
+      late = gate.then(() => owner.readTask3Status(work.requestId));
+      return false;
+    } } });
+  assert.equal(inspections, 1, "a worker without a matching read must still audit its turn");
+  assert.equal(status.audits, 3);
+  assert.equal(turn.audits, 2);
+  release();
+  await assert.rejects(late, /expired/);
+}));
+
+test("a failed Task observation, changed ledger or either failed journal prevents project publication", async () => fixture(async root => {
+  const { path, bytes, work } = await seedTask3Log(root);
+  for (const failure of ["task", "registration", "ledger", "opening", "closing", "verifier"] as const) {
+    const status = calls(), turn = calls();
+    const owner = new FileScheduler(path, { journal: { ...journal(status), audit: async () => {
+      if (failure === "task") throw Error("failed Task audit");
+    } } }).usingTask3Step(async () => failure !== "verifier", read => read());
+    const native = indexedJournal(turn);
+    const source = owner.usingJournal({ ...native, stableRead: async (_opening, run) => run({ audit: async data => {
+      await native.audit(data);
+      if (failure === "opening" && turn.audits === 1 || failure === "closing" && turn.audits === 2) throw Error("failed turn audit");
+    } }) });
+    let inspected = false;
+    try {
+      await assert.rejects(source.inspectStableState(async () => { inspected = true; }, { auditAfterAuthority: true,
+        projectTask: { id: work.requestId, read: async () => {
+          // The historical detail renderer can downgrade a failed status read.
+          // The enclosing turn must still reject the failed shared audit.
+          await owner.readTask3Status(work.requestId).catch(() => null);
+          if (failure === "ledger") await writeFile(path, bytes + JSON.stringify(setCapacityEvent()) + "\n");
+          return failure !== "registration";
+        } } }), /failed|changed|did not close|rejected/);
+      if (failure === "opening" || failure === "verifier") assert.equal(inspected, false);
+    } finally { if (failure === "ledger") await writeFile(path, bytes); }
+  }
+}));
+
+test("opted-in historical reads preserve Task order and drain only the failing group", async () => fixture(async root => {
+  const path = join(root, "scheduler.jsonl");
+  const items = Array.from({ length: 6 }, (_, index) => {
+    const original = task3Work(join(root, "checkout-" + index));
+    return { ...original, id: original.id.slice(0, -1) + index, requestId: original.requestId.slice(0, -1) + index };
+  });
+  const events = [configureEvent(), ...items.flatMap((work, index) => [
+    task3SchedulerEvent(work, "submit-" + index, at, { type: "submit", work }),
+    task3SchedulerEvent(work, "claim-" + index, at, { type: "claim", workId: work.id }),
+    task3SchedulerEvent(work, "settle-" + index, at, { type: "settle", workId: work.id, outcome: "verified", evidenceRef: "fixture", actualCostUsd: null }),
+  ])];
+  await writeFile(path, events.map(event => JSON.stringify(event)).join("\n") + "\n");
+  for (const fail of [true, false]) {
+    const trace: string[] = [];
+    let open!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { open = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const scheduler = new FileScheduler(path, { journal: journal(calls()) }).usingTask3Step(async ({ event }) => {
+      trace.push(event.key);
+      if (event.key === "submit-1") { open(); await gate; }
+      return !fail || event.key !== "submit-0";
+    }, async read => { try { return await read(); } finally { trace.push("closed"); } }, { independentTasks: true });
+    const reading = scheduler.read();
+    const outcome = fail ? assert.rejects(reading, /rejected/) : reading;
+    try {
+      await Promise.race([started, reading.then(() => assert.fail("did not observe a concurrent group"))]);
+      await new Promise<void>(done => setImmediate(done));
+      assert.ok(trace.includes("submit-3"));
+      assert.ok(!trace.includes("claim-1") && !trace.includes("submit-4") && !trace.includes("closed"));
+    } finally { release(); await outcome; }
+    assert.equal(trace.at(-1), "closed");
+    assert.equal(trace.includes("submit-4"), !fail);
+    const one = ["submit-1", "claim-1", "settle-1"];
+    assert.deepEqual(trace.filter(key => key.endsWith("-1")), fail ? one : [...one, ...one]);
+  }
+}));
+
+test("a stable inspection shares one Task3 scope between two journal audits", async () => fixture(async root => {
+  const { path, bytes, work } = await seedTask3Log(root), counts = calls();
+  const scheduler = new FileScheduler(path, { journal: journal(counts) }).usingTask3Step(async () => {
+    counts.trace.push("verify"); return true;
+  }, async read => {
+    counts.trace.push("open");
+    try { return await read(); } finally { counts.trace.push("close"); }
+  });
+
+  await scheduler.inspectStableState(async state => {
+    counts.trace.push("inspect");
+    assert.deepEqual(state?.entries.map(entry => entry.work), [work]);
+    state!.entries.length = 0;
+    await assert.rejects(scheduler.read(), /recursive read/);
+  });
+  assert.deepEqual(counts.trace, ["open", "verify", "audit", "inspect", "audit", "verify", "close"]);
+  assert.equal(counts.storage, 1);
+  assert.deepEqual((await scheduler.read()).state?.entries.map(entry => entry.work), [work]);
+  assert.equal(await readFile(path, "utf8"), bytes);
+}));
+
+test("an overlapping audit gates ordinary reads and keeps the two audits for stable inspection", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root), counts = calls(), trace = counts.trace;
+  const base = journal(counts);
+  let alterDuringFinalAudit = false;
+  const native = { ...base, audit: async (snapshot: Parameters<typeof base.audit>[0]) => {
+    await base.audit(snapshot);
+    if (alterDuringFinalAudit) await writeFile(path, bytes + JSON.stringify(setCapacityEvent()) + "\n");
+  }, auditReplay: async (snapshot: { path: string; bytes: string }, replay: () => Promise<void>) => {
+    assert.deepEqual(snapshot, { path, bytes });
+    trace.push("audit-open"); await replay(); trace.push("audit-close");
+  } };
+  const scheduler = new FileScheduler(path, { journal: native }).usingTask3Step(async () => {
+    trace.push("verify"); return true;
+  }, async read => read());
+  assert.equal((await scheduler.read()).state?.entries.length, 1);
+  assert.deepEqual(trace, ["audit-open", "verify", "audit-close", "verify"]);
+  trace.length = 0;
+  await scheduler.inspectStableState(async () => { trace.push("inspect"); });
+  assert.deepEqual(trace, ["audit-open", "verify", "audit-close", "inspect", "audit", "verify"]);
+  trace.length = 0;
+  await scheduler.inspectStableState(async () => { trace.push("inspect"); }, { auditAfterAuthority: true });
+  assert.deepEqual(trace, ["audit-open", "verify", "audit-close", "inspect", "verify", "audit"]);
+  alterDuringFinalAudit = true;
+  await assert.rejects(scheduler.inspectStableState(async () => {}, { auditAfterAuthority: true }),
+    /scheduler changed during closing journal audit/);
+}));
+
+test("an early audit failure drains the in-flight replay without inspecting or releasing storage early", async () => fixture(async root => {
+  const { path } = await seedTask3Log(root), counts = calls();
+  let start!: () => void, release!: () => void, returned = false;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const native = { ...journal(counts),
+    withStorage: async <T>(run: () => Promise<T>) => { try { return await run(); } finally { returned = true; } },
+    auditReplay: async (_snapshot: { path: string; bytes: string }, replay: () => Promise<void>) => {
+      void replay();
+      await started;
+      throw Error("native audit failed");
+    },
+  };
+  const scheduler = new FileScheduler(path, { journal: native }).usingTask3Step(async () => { start(); await gate; return true; }, read => read());
+  const reading = scheduler.inspectStableState(async () => assert.fail("inspection started after a failed audit"));
+  try { await started; await Promise.resolve(); assert.equal(returned, false); }
+  finally { release(); }
+  await assert.rejects(reading, /native audit failed/);
+  assert.equal(returned, true);
+  assert.equal(counts.audits, 0);
+}));
+
+test("stable inspection holds if the ledger or original authority changes during it", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root);
+  for (const change of ["ledger", "authority"] as const) {
+    const counts = calls();
+    let changed = false;
+    const native = { ...journal(counts), auditReplay: async (_snapshot: { path: string; bytes: string }, replay: () => Promise<void>) => {
+      counts.audits++;
+      await replay();
+    } };
+    const scheduler = new FileScheduler(path, { journal: native }).usingTask3Step(async () => true, async read => {
+      const result = await read();
+      if (changed && change === "authority") throw Error("original authority changed at closing");
+      return result;
+    });
+    try {
+      await assert.rejects(scheduler.inspectStableState(async () => {
+        changed = true;
+        if (change === "ledger") await writeFile(path, bytes + JSON.stringify(setCapacityEvent()) + "\n");
+      }), change === "ledger" ? /scheduler changed/ : /original authority changed/);
+      assert.equal(counts.audits, change === "ledger" ? 1 : 2);
+      assert.equal(counts.appendIntents, 0);
+    } finally { await writeFile(path, bytes); }
+  }
+}));
+
+test("indexed startup matches capacity inside the audited observation and keeps the writer fence", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root), counts = calls();
+  const scheduler = new FileScheduler(path, { journal: journal(counts) }).usingTask3Step(async () => true, read => read());
+  const lock = path + ".lock";
+  const admit: Parameters<FileScheduler["inspectStartupSubscription"]>[1] = inspect => scheduler.inspectStableState(async state => {
+    await access(lock);
+    inspect(state);
+  });
+
+  assert.equal(await scheduler.inspectStartupSubscription(undefined, admit), true);
+  assert.equal(await scheduler.inspectStartupSubscription({ maxConcurrent: 2, planners: 0, workers: 2 }, admit), true);
+  assert.equal(await scheduler.inspectStartupSubscription({ maxConcurrent: 1, planners: 0, workers: 1 }, admit), false);
+  assert.equal(counts.audits, 6);
+  assert.equal(counts.appendIntents, 0);
+  await assert.rejects(access(lock), { code: "ENOENT" });
+
+  await assert.rejects(scheduler.inspectStartupSubscription(undefined, async () => {}), /observation missing/);
+  await assert.rejects(scheduler.inspectStartupSubscription(undefined, async inspect => { inspect(null); inspect(null); }), /observed twice/);
+  await writeFile(lock, "retained writer", { flag: "wx" });
+  await assert.rejects(scheduler.inspectStartupSubscription(undefined, async () => assert.fail("stale writer must hold")), { code: "EEXIST" });
+  assert.equal(await readFile(lock, "utf8"), "retained writer");
+  assert.equal(await readFile(path, "utf8"), bytes);
+}));
+
+test("a planner append replays Task3 history only when the journal has no unpublished intent", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root);
+  let indexedBytes = bytes;
+  const verifiedSnapshots: string[] = [];
+  const native: SchedulerJournal = {
+    withStorage: run => run(),
+    audit: async snapshot => assert.equal(snapshot.bytes, indexedBytes),
+    appendIntent: async input => {
+      assert.equal(input.previousBytes, indexedBytes);
+      indexedBytes += input.bytes;
+    },
+  };
+  const scheduler = new FileScheduler(path, { journal: native }).usingTask3(async () => {
+    const physicalBytes = await readFile(path, "utf8");
+    assert.equal(physicalBytes, indexedBytes, "Task3 registration requires a clean runtime baseline");
+    verifiedSnapshots.push(physicalBytes);
+    return true;
+  });
+  const submit = { key: "planner-submit", at, action: { type: "submit" as const, work: {
+    id: "planner-work", parentId: null, dependencies: [], role: "astra" as const,
+    checkout: join(root, "other-checkout"), checkoutMode: "read" as const, resources: [],
+    reserveUsd: 0, execution: "direct" as const,
+  } } };
+
+  const state = await scheduler.append(submit);
+  const expected = bytes + JSON.stringify(submit) + "\n";
+  assert.equal(state.entries.at(-1)?.work.id, "planner-work");
+  assert.equal(await readFile(path, "utf8"), expected);
+  assert.deepEqual(verifiedSnapshots, [bytes, bytes, expected, expected]);
+}));
+
+test("read scope requires exactly one in-scope read and rejects missing, repeated, and escaped callbacks", async () => fixture(async root => {
+  const noReadCounts = calls();
+  const missing: Task3SchedulerReadScope = async <T>(_read: () => Promise<T>) => undefined as T;
+  const missingScheduler = new FileScheduler(join(root, "missing.jsonl"), { journal: journal(noReadCounts) })
+    .usingTask3(async () => true, missing);
+  await assert.rejects(missingScheduler.read());
+  assert.equal(noReadCounts.audits, 0, "a scope that skips its callback performs no checked read");
+
+  const repeatedCounts = calls();
+  const repeated: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    const value = await read();
+    await read();
+    return value;
+  };
+  const repeatedScheduler = new FileScheduler(join(root, "repeated.jsonl"), { journal: journal(repeatedCounts) })
+    .usingTask3(async () => true, repeated);
+  await assert.rejects(repeatedScheduler.read());
+
+  const escapedCounts = calls();
+  let escapedRead: (() => Promise<unknown>) | undefined;
+  const escaped: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    escapedRead = read as () => Promise<unknown>;
+    return undefined as T;
+  };
+  const escapedScheduler = new FileScheduler(join(root, "escaped.jsonl"), { journal: journal(escapedCounts) })
+    .usingTask3(async () => true, escaped);
+  await assert.rejects(escapedScheduler.read());
+  assert.ok(escapedRead);
+  await assert.rejects(escapedRead!(), /repeated|expired/i);
+  assert.equal(escapedCounts.audits, 0);
+}));
+
+test("concurrent scheduler reads receive separate one-shot scope invocations", async () => fixture(async root => {
+  const counts = calls(), scopeInvocations: number[] = [];
+  let release!: () => void;
+  const bothScopesEntered = new Promise<void>(resolve => { release = resolve; });
+  const readScope: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    const index = scopeInvocations.length;
+    scopeInvocations.push(0);
+    if (scopeInvocations.length === 2) release();
+    await bothScopesEntered;
+    const value = await read();
+    scopeInvocations[index]++;
+    return value;
+  };
+  const scheduler = new FileScheduler(join(root, "concurrent.jsonl"), { journal: journal(counts) })
+    .usingTask3(async () => true, readScope);
+
+  await Promise.all([scheduler.read(), scheduler.read()]);
+  assert.deepEqual(scopeInvocations, [1, 1]);
+  assert.equal(counts.audits, 2);
+}));
+
+test("a detached continuation cannot read or mutate after its registered scope closes", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root), counts = calls();
+  let scheduler!: FileScheduler;
+  let detached!: Promise<void>;
+  let scheduled = false;
+  const readScope: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    const value = await read();
+    if (!scheduled) {
+      scheduled = true;
+      detached = new Promise<void>((resolve, reject) => setImmediate(() => {
+        void (async () => {
+          await assert.rejects(scheduler.read(), /fresh boundary outside Task3 read scope/i);
+          await assert.rejects(scheduler.append(setCapacityEvent("detached-append")), /fresh boundary outside Task3 read scope/i);
+        })().then(resolve, reject);
+      }));
+    }
+    return value;
+  };
+  scheduler = new FileScheduler(path, { journal: journal(counts) })
+    .usingTask3(async () => true, readScope);
+
+  await scheduler.read();
+  await detached;
+  assert.equal(counts.audits, 1);
+  assert.equal(counts.appendIntents, 0);
+  assert.equal(await readFile(path, "utf8"), bytes);
+}));
+
+test("recursive reads and scheduler mutations are blocked before journal writes, while external append stays outside scope", async () => fixture(async root => {
+  const { path, work, bytes } = await seedTask3Log(root), counts = calls();
+  const incomingVerifierScopes: boolean[] = [];
+  let scopeActive = false;
+  const verifier: Task3SchedulerVerifier = async ({ event }) => {
+    if (event.key === "task3-submit-incoming") incomingVerifierScopes.push(scopeActive);
+    return true;
+  };
+  let scheduler!: FileScheduler;
+  let scopes = 0, checkedReentry = false;
+  const readScope: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    scopes++;
+    scopeActive = true;
+    try {
+      const value = await read();
+      if (!checkedReentry) {
+        checkedReentry = true;
+        await assert.rejects(scheduler.read(), /fresh boundary outside Task3 read scope/i);
+        await assert.rejects(scheduler.append(setCapacityEvent("inside-scope")), /fresh boundary outside Task3 read scope/i);
+        await assert.rejects(scheduler.claim(work.id, "inside-claim"), /fresh boundary outside Task3 read scope/i);
+        await assert.rejects(scheduler.ensureSubscriptionConfiguration({ maxConcurrent: 2, planners: 0, workers: 2 }),
+          /fresh boundary outside Task3 read scope/i);
+        await assert.rejects(scheduler.repairJournalPrefix(), /fresh boundary outside Task3 read scope/i);
+        const changedScope: Task3SchedulerReadScope = async callback => callback();
+        assert.throws(() => scheduler.usingTask3(verifier, changedScope), /Task3|scope|registered/i,
+          "rebind with a different scope is forbidden");
+      }
+      return value;
+    } finally { scopeActive = false; }
+  };
+  scheduler = new FileScheduler(path, { journal: journal(counts) }).usingTask3(verifier, readScope);
+
+  await scheduler.read();
+  assert.equal(scopes, 1);
+  assert.equal(counts.storage, 1, "blocked nested operations do not enter the native storage writer");
+  assert.equal(counts.appendIntents, 0);
+  assert.equal(counts.repairs, 0);
+  assert.equal(await readFile(path, "utf8"), bytes, "rejected nested operations preserve the scheduler bytes");
+
+  const incomingWork: Task3ScheduledWork = { ...work,
+    id: "task3-00000000-0000-5000-8000-000000000002", stepId: "write-step" };
+  const incoming = task3SchedulerEvent(incomingWork, "task3-submit-incoming", at,
+    { type: "submit", work: incomingWork });
+  await scheduler.append(incoming);
+  assert.equal(scopes, 3, "append's checked snapshots each receive a separate scope");
+  assert.deepEqual(incomingVerifierScopes, [false, true, true],
+    "incoming Task3 admission runs outside the read scope; the saved event is checked in a later read scope");
+  assert.equal(counts.appendIntents, 1);
+  assert.notEqual(await readFile(path, "utf8"), bytes);
+}));
+
+test("a trusted read hook closing failure rejects the read without publishing or changing bytes", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root), counts = calls();
+  let scheduler!: FileScheduler;
+  const closingFailure: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    await read();
+    await assert.rejects(scheduler.append(setCapacityEvent("closing-failure-write")), /fresh boundary outside Task3 read scope/i);
+    throw new Error("fixture read-scope close failure");
+  };
+  scheduler = new FileScheduler(path, { journal: journal(counts) })
+    .usingTask3(async () => true, closingFailure);
+
+  await assert.rejects(scheduler.read(), /fixture read-scope close failure/);
+  assert.equal(counts.audits, 1, "the checked read and native audit completed before close failed");
+  assert.equal(counts.appendIntents, 0);
+  assert.equal(await readFile(path, "utf8"), bytes);
+}));
+
+test("closing authentication rejects a read when scheduler bytes change inside the trusted hook", async () => fixture(async root => {
+  const { path, bytes } = await seedTask3Log(root), counts = calls(), tampered = bytes + "fixture-close-tamper\n";
+  const mutatingClose: Task3SchedulerReadScope = async <T>(read: () => Promise<T>) => {
+    const value = await read();
+    await writeFile(path, tampered, "utf8");
+    return value;
+  };
+  const scheduler = new FileScheduler(path, { journal: journal(counts) })
+    .usingTask3(async () => true, mutatingClose);
+
+  await assert.rejects(scheduler.read());
+  assert.equal(counts.audits, 1);
+  assert.equal(counts.appendIntents, 0);
+  assert.equal(await readFile(path, "utf8"), tampered, "the read detects but does not overwrite close-hook mutation");
+}));

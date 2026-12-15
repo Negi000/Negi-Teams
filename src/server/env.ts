@@ -1,4 +1,4 @@
-// リポジトリルートの `.env` を読み込む軽量ローダー（依存なし・自前実装）。
+// 起動時の `.env` を読み込む軽量ローダー（依存なし・自前実装）。
 //
 // 重要（読み込みタイミング）:
 // - このモジュールは **副作用として** import 時に `.env` を process.env へ流し込む。
@@ -11,7 +11,7 @@
 //   （`EBI_AUTH_TOKEN=... npm start` のような明示指定が .env に勝つ）。
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { coreConfigurationPath } from "./coreStatePaths.ts";
 
 /**
  * `.env` の 1 行を KEY / VALUE に分解する。対応しない行は null。
@@ -39,11 +39,11 @@ function parseLine(line: string): [string, string] | null {
 }
 
 /**
- * 指定パス（既定: process.cwd()/.env）の `.env` を読み込み、
+ * 指定パス（既定: 起動ディレクトリ、配布版では状態ディレクトリも使用）の `.env` を読み込み、
  * **未設定キーにのみ** process.env へ適用する。ファイルが無ければ何もしない。
  * @returns 適用したキー名の配列（ログ用）。
  */
-export function loadDotenv(path: string = join(process.cwd(), ".env")): string[] {
+export function loadDotenv(path: string = coreConfigurationPath(".env")): string[] {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -63,7 +63,7 @@ export function loadDotenv(path: string = join(process.cwd(), ".env")): string[]
 }
 
 /** Include declared keys even when an explicit process environment overrides them. */
-export function dotenvKeys(path: string = join(process.cwd(), ".env")): string[] {
+export function dotenvKeys(path: string = coreConfigurationPath(".env")): string[] {
   try { return readFileSync(path, "utf8").split(/\r?\n/).flatMap(line => { const kv = parseLine(line); return kv ? [kv[0]] : []; }); }
   catch { return []; }
 }

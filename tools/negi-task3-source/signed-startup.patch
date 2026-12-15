@@ -1,0 +1,429 @@
+diff --git a/codex-rs/app-server/src/bin/negi_task3_host.rs b/codex-rs/app-server/src/bin/negi_task3_host.rs
+--- a/codex-rs/app-server/src/bin/negi_task3_host.rs
++++ b/codex-rs/app-server/src/bin/negi_task3_host.rs
+@@ -1,4 +1,4 @@
+-//! Distinct /3 startup. Policy bytes are data, never a signed issuer grant.
++//! Distinct /3 startup. Require the original host's pinned startup signature.
+ //! Core's model-turn hold stays binding until the remaining admission gates.
+ #[path = "negi_task_host.rs"]
+ mod legacy_startup;
+@@ -9,6 +9,8 @@
+ use std::io::{self, Read};
+ use std::path::{Path, PathBuf};
+ use codex_core::negi_task3::MAX_POLICY_BYTES;
++use codex_core::negi_task3::NativeTask3Policy;
++use codex_core::negi_task3_startup::{MAX_SIGNED_STARTUP_BYTES, VerifiedTask3Startup};
+ 
+ #[derive(Parser)]
+ #[command(version)]
+@@ -17,36 +19,46 @@
+     #[arg(long)] checkout: PathBuf,
+     #[arg(long)] policy_path: PathBuf,
+     #[arg(long)] policy_sha256: String,
++    #[arg(long)] launch_grant_path: PathBuf,
++    #[arg(long)] launch_grant_sha256: String,
++    #[arg(long)] issuer_public_key: String,
+ }
+ fn invalid() -> io::Error { io::Error::other("Task3 startup policy contract invalid") }
++#[cfg(test)]
+ fn read_policy_bytes(path: &Path, expected_sha256: &str) -> io::Result<Vec<u8>> {
++    read_bound_bytes(path, expected_sha256, MAX_POLICY_BYTES)
++}
++fn read_bound_bytes(path: &Path, expected_sha256: &str, limit: usize) -> io::Result<Vec<u8>> {
+     if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(invalid()); }
+     let before = std::fs::symlink_metadata(path)?;
+-    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 || before.len() > MAX_POLICY_BYTES as u64 { return Err(invalid()); }
++    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 || before.len() > limit as u64 { return Err(invalid()); }
+     #[cfg(windows)] {
+         use std::os::windows::fs::MetadataExt;
+         if before.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+     }
+     let file = File::open(path)?;
+     let mut bytes = Vec::new();
+-    file.take(MAX_POLICY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+-    if bytes.len() != before.len() as usize || bytes.len() > MAX_POLICY_BYTES || format!("{:x}",Sha256::digest(&bytes)) != expected_sha256 { return Err(invalid()); }
++    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
++    if bytes.len() != before.len() as usize || bytes.len() > limit || format!("{:x}",Sha256::digest(&bytes)) != expected_sha256 { return Err(invalid()); }
+     Ok(bytes)
+ }
+ fn load_policy(args: &Args) -> io::Result<Vec<u8>> {
+-    let parent = args.policy_path.parent().ok_or_else(invalid)?;
++    load_bound(args, &args.policy_path, &args.policy_sha256, MAX_POLICY_BYTES)
++}
++fn load_bound(args: &Args, path: &Path, sha256: &str, limit: usize) -> io::Result<Vec<u8>> {
++    let parent = path.parent().ok_or_else(invalid)?;
+     legacy_startup::canonical_directory(parent)?;
+-    let leaf = args.policy_path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
++    let leaf = path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
+     if leaf.ends_with(['.', ' ']) || leaf.chars().any(|c| c.is_control() || "<>\"|?*:/\\".contains(c)) ||
+         legacy_startup::device_component(leaf) || ["CONIN$","CONOUT$"].contains(&leaf.split('.').next().unwrap_or("").to_ascii_uppercase().as_str()) {
+         return Err(invalid());
+     }
+     let source = std::env::var_os("CODEX_HOME").map(PathBuf::from).ok_or_else(invalid)?;
+     for root in [&source, &args.runtime_home, &args.checkout] {
+-        if legacy_startup::overlap(&args.policy_path,root)? { return Err(invalid()); }
++        if legacy_startup::overlap(path,root)? { return Err(invalid()); }
+     }
+-    if legacy_startup::path_identity(&std::fs::canonicalize(&args.policy_path)?)? != legacy_startup::path_identity(&args.policy_path)? { return Err(invalid()); }
+-    read_policy_bytes(&args.policy_path,&args.policy_sha256)
++    if legacy_startup::path_identity(&std::fs::canonicalize(path)?)? != legacy_startup::path_identity(path)? { return Err(invalid()); }
++    read_bound_bytes(path,sha256,limit)
+ }
+ fn main() -> anyhow::Result<()> {
+     codex_arg0::dispatch_negi_task_helpers();
+@@ -54,7 +66,11 @@
+     // No auth/config/provider initialization occurs while reading this bounded
+     // argv-pinned policy. The original private credential home is not copied.
+     let bytes = load_policy(&args)?;
+-    legacy_startup::run_task(args.runtime_home,args.checkout,Some((&bytes,&args.policy_sha256)))
++    let grant = load_bound(&args,&args.launch_grant_path,&args.launch_grant_sha256,MAX_SIGNED_STARTUP_BYTES)?;
++    let now: u64 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().try_into()?;
++    let policy = NativeTask3Policy::parse(&bytes,&args.policy_sha256,now).map_err(|_| invalid())?;
++    let startup = VerifiedTask3Startup::verify(&grant,&args.launch_grant_sha256,&args.issuer_public_key,&policy,&args.policy_sha256,now)?;
++    legacy_startup::run_task(args.runtime_home,args.checkout,Some((&bytes,&args.policy_sha256,startup)))
+ }
+ 
+ #[cfg(test)]
+@@ -63,7 +79,10 @@
+     #[test]
+     fn negi_task3_cli_requires_the_distinct_policy_arguments() {
+         assert!(Args::try_parse_from(["task3","--runtime-home","D:\\out","--checkout","D:\\repo"]).is_err());
+-        let base=["task3","--runtime-home","D:\\out","--checkout","D:\\repo","--policy-path","D:\\launch\\policy.json","--policy-sha256","abcd"];
++        assert!(Args::try_parse_from(["task3","--runtime-home","D:\\out","--checkout","D:\\repo",
++            "--policy-path","D:\\launch\\policy.json","--policy-sha256","abcd"]).is_err());
++        let base=["task3","--runtime-home","D:\\out","--checkout","D:\\repo","--policy-path","D:\\launch\\policy.json","--policy-sha256","abcd",
++            "--launch-grant-path","D:\\launch\\grant.json","--launch-grant-sha256","abcd","--issuer-public-key","abcd"];
+         assert!(Args::try_parse_from(base).is_ok());
+         assert!(Args::try_parse_from(base.into_iter().chain(["--model","other"])).is_err());
+     }
+@@ -91,4 +110,84 @@
+         std::fs::write(&original,b"synthetic").unwrap();std::os::unix::fs::symlink(&original,&alias).unwrap();
+         assert!(read_policy_bytes(&alias,&format!("{:x}",Sha256::digest(b"synthetic"))).is_err());
+     }
++
++    fn signed_vector() -> serde_json::Value {
++        serde_json::from_slice(include_bytes!("../../../core/src/negi_task3_startup_fixture.json")).unwrap()
++    }
++    fn vector_policy(v: &serde_json::Value) -> NativeTask3Policy {
++        NativeTask3Policy::parse(v["policyJson"].as_str().unwrap().as_bytes(),v["policySha256"].as_str().unwrap(),v["nowUnixMs"].as_u64().unwrap()).unwrap()
++    }
++    fn verify_vector(v: &serde_json::Value, policy: &NativeTask3Policy, now: u64) -> io::Result<VerifiedTask3Startup> {
++        VerifiedTask3Startup::verify(v["grantJson"].as_str().unwrap().as_bytes(),v["grantSha256"].as_str().unwrap(),
++            v["issuerPublicKey"].as_str().unwrap(),policy,v["policySha256"].as_str().unwrap(),now)
++    }
++    fn replace_envelope(v: &mut serde_json::Value, grant: String) {
++        v["grantSha256"] = format!("{:x}",Sha256::digest(grant.as_bytes())).into(); v["grantJson"] = grant.into();
++    }
++    #[test]
++    fn negi_task3_signed_startup_accepts_the_original_node_host_signature_and_policy() {
++        let v=signed_vector(); let policy=vector_policy(&v);
++        let startup=verify_vector(&v,&policy,v["nowUnixMs"].as_u64().unwrap()).unwrap();
++        assert_eq!(startup.launch_id(),v["launchId"].as_str().unwrap());
++        assert_eq!(startup.grant_sha256(),v["grantSha256"].as_str().unwrap());
++        assert!(!format!("{startup:?}").contains("account-"));
++    }
++    #[test]
++    fn negi_task3_signed_startup_rejects_another_issuer_and_changed_signature_even_with_new_file_hash() {
++        let mut v=signed_vector(); let policy=vector_policy(&v); let now=v["nowUnixMs"].as_u64().unwrap();
++        v["issuerPublicKey"]="00".repeat(32).into(); assert!(verify_vector(&v,&policy,now).is_err());
++        v=signed_vector();let mut envelope:serde_json::Value=serde_json::from_str(v["grantJson"].as_str().unwrap()).unwrap();
++        envelope["signature"]="00".repeat(64).into();replace_envelope(&mut v,serde_json::to_string(&envelope).unwrap());
++        assert!(verify_vector(&v,&policy,now).is_err());
++    }
++    #[test]
++    fn negi_task3_signed_startup_authenticates_the_exact_payload_bytes() {
++        let mut v=signed_vector(); let policy=vector_policy(&v); let now=v["nowUnixMs"].as_u64().unwrap();
++        let mut envelope:serde_json::Value=serde_json::from_str(v["grantJson"].as_str().unwrap()).unwrap();
++        let payload=envelope["payload"].as_str().unwrap().to_owned()+" ";envelope["payload"]=payload.into();
++        replace_envelope(&mut v,serde_json::to_string(&envelope).unwrap());assert!(verify_vector(&v,&policy,now).is_err());
++    }
++    #[test]
++    fn negi_task3_signed_startup_cannot_be_rebound_to_changed_permissions_or_account() {
++        let v=signed_vector();let now=v["nowUnixMs"].as_u64().unwrap();
++        let original:serde_json::Value=serde_json::from_str(v["policyJson"].as_str().unwrap()).unwrap();
++        for (field,value) in [("accountRef",serde_json::Value::from(format!("account-{}","0".repeat(64)))),
++            ("network","allowed".into()),("configSha256","0".repeat(64).into()),("promptSha256","0".repeat(64).into())] {
++            let mut changed=original.clone();changed[field]=value;
++            let bytes=serde_json::to_vec(&changed).unwrap();let hash=format!("{:x}",Sha256::digest(&bytes));
++            let policy=NativeTask3Policy::parse(&bytes,&hash,now).unwrap();let mut other=v.clone();other["policySha256"]=hash.into();
++            assert!(verify_vector(&other,&policy,now).is_err());
++        }
++    }
++    #[test]
++    fn negi_task3_signed_startup_rejects_before_start_and_at_original_expiry() {
++        let v=signed_vector();let policy=vector_policy(&v);
++        let envelope:serde_json::Value=serde_json::from_str(v["grantJson"].as_str().unwrap()).unwrap();
++        let payload:serde_json::Value=serde_json::from_str(envelope["payload"].as_str().unwrap()).unwrap();
++        let start=payload["notBeforeUnixMs"].as_u64().unwrap();let end=payload["expiresAtUnixMs"].as_u64().unwrap();
++        assert!(verify_vector(&v,&policy,start-1).is_err());assert!(verify_vector(&v,&policy,end).is_err());
++        let verified=verify_vector(&v,&policy,start).unwrap();assert!(verified.assert_policy(&policy,v["policySha256"].as_str().unwrap(),end).is_err());
++    }
++    #[test]
++    fn negi_task3_signed_startup_rejects_duplicate_and_extra_envelope_fields() {
++        let mut v=signed_vector();let policy=vector_policy(&v);let now=v["nowUnixMs"].as_u64().unwrap();
++        let mut envelope:serde_json::Value=serde_json::from_str(v["grantJson"].as_str().unwrap()).unwrap();
++        envelope["extra"]=true.into();replace_envelope(&mut v,serde_json::to_string(&envelope).unwrap());
++        assert!(verify_vector(&v,&policy,now).is_err());
++        v=signed_vector();let original=v["grantJson"].as_str().unwrap();
++        let duplicate=format!("{{\"signature\":\"{}\",{}","00".repeat(64),&original[1..]);
++        replace_envelope(&mut v,duplicate);assert!(verify_vector(&v,&policy,now).is_err());
++    }
++    #[test]
++    fn negi_task3_signed_startup_has_an_independent_small_raw_byte_and_digest_bound() {
++        let v=signed_vector();let policy=vector_policy(&v);let now=v["nowUnixMs"].as_u64().unwrap();
++        let mut other=v.clone();other["grantSha256"]="0".repeat(64).into();assert!(verify_vector(&other,&policy,now).is_err());
++        for bytes in [Vec::new(),vec![b' ';MAX_SIGNED_STARTUP_BYTES+1],b"\xff".to_vec()] {
++            assert!(VerifiedTask3Startup::verify(&bytes,&format!("{:x}",Sha256::digest(&bytes)),v["issuerPublicKey"].as_str().unwrap(),
++                &policy,v["policySha256"].as_str().unwrap(),now).is_err());
++        }
++        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("grant");
++        let bytes=vec![b'x';MAX_SIGNED_STARTUP_BYTES+1];std::fs::write(&path,&bytes).unwrap();
++        assert!(read_bound_bytes(&path,&format!("{:x}",Sha256::digest(&bytes)),MAX_SIGNED_STARTUP_BYTES).is_err());
++    }
+ }
+diff --git a/codex-rs/app-server/src/bin/negi_task_host.rs b/codex-rs/app-server/src/bin/negi_task_host.rs
+--- a/codex-rs/app-server/src/bin/negi_task_host.rs
++++ b/codex-rs/app-server/src/bin/negi_task_host.rs
+@@ -158,7 +158,8 @@
+ 
+ /// Shared startup only; the distinct /3 binary must supply the captured policy
+ /// bytes and their argv-bound digest. Legacy /2 never supplies either value.
+-pub(crate) fn run_task(runtime_home: PathBuf, checkout: PathBuf, task3: Option<(&[u8], &str)>) -> anyhow::Result<()> {
++pub(crate) fn run_task(runtime_home: PathBuf, checkout: PathBuf,
++    task3: Option<(&[u8], &str, codex_core::negi_task3_startup::VerifiedTask3Startup)>) -> anyhow::Result<()> {
+     let args = Args { runtime_home, checkout };
+     let source = capture_paths(&args)?;
+     codex_sandboxing::validate_negi_task_private_roots(&source, &args.runtime_home)?;
+@@ -174,8 +175,8 @@
+     codex_sandboxing::require_windows_mxc_deny_paths()?;
+     let helper = std::env::current_exe()?;
+     match task3 {
+-        Some((bytes, sha256)) => codex_core::negi_isolation::install_task3_execution(
+-            source.clone(), args.runtime_home.clone(), args.checkout, helper, bytes, sha256)?,
++        Some((bytes, sha256, startup)) => codex_core::negi_isolation::install_task3_execution(
++            source.clone(), args.runtime_home.clone(), args.checkout, helper, bytes, sha256, startup)?,
+         None => codex_core::negi_isolation::install_task_execution(
+             source.clone(), args.runtime_home.clone(), args.checkout, helper)?,
+     }
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -3016,6 +3016,7 @@
+  "ctor 0.6.3",
+  "dirs",
+  "dunce",
++ "ed25519-dalek",
+  "eventsource-stream",
+  "futures",
+  "http 1.4.0",
+diff --git a/codex-rs/core/Cargo.toml b/codex-rs/core/Cargo.toml
+--- a/codex-rs/core/Cargo.toml
++++ b/codex-rs/core/Cargo.toml
+@@ -106,6 +106,7 @@
+     "server",
+ ] }
+ serde = { workspace = true, features = ["derive"] }
++ed25519-dalek = { workspace = true }
+ serde_json = { workspace = true }
+ sha1 = { workspace = true }
+ sha2 = { workspace = true }
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -84,6 +84,7 @@
+ pub mod config;
+ pub mod negi_isolation;
+ pub mod negi_task3;
++pub mod negi_task3_startup;
+ pub mod connectors;
+ pub mod context;
+ mod context_manager;
+diff --git a/codex-rs/core/src/negi_isolation.rs b/codex-rs/core/src/negi_isolation.rs
+--- a/codex-rs/core/src/negi_isolation.rs
++++ b/codex-rs/core/src/negi_isolation.rs
+@@ -37,6 +37,7 @@
+     raw_sha256: String,
+     // Wall-clock rollback cannot extend an already admitted process lease.
+     deadline: Instant,
++    signed_startup: Option<crate::negi_task3_startup::VerifiedTask3Startup>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -187,6 +188,7 @@
+                 policy,
+                 raw_sha256: expected_sha256.to_owned(),
+                 deadline,
++                signed_startup: None,
+             })),
+         };
+         isolation.assert_live()?;
+@@ -201,12 +203,19 @@
+         self.task3.as_ref().map(|task| task.raw_sha256.as_str())
+     }
+ 
++    pub fn task3_signed_startup(&self) -> Option<&crate::negi_task3_startup::VerifiedTask3Startup> {
++        self.task3.as_ref()?.signed_startup.as_ref()
++    }
++
+     pub fn assert_live(&self) -> io::Result<()> {
+         if let Some(task) = &self.task3 {
+             if Instant::now() >= task.deadline {
+                 return Err(io::Error::other("Task3 process policy has expired"));
+             }
+             task.policy.assert_live(unix_ms()?).map_err(io::Error::other)?;
++            if let Some(startup) = &task.signed_startup {
++                startup.assert_policy(&task.policy, &task.raw_sha256, unix_ms()?)?;
++            }
+         }
+         Ok(())
+     }
+@@ -565,10 +574,14 @@
+     helper: PathBuf,
+     bytes: &[u8],
+     expected_sha256: &str,
++    signed_startup: crate::negi_task3_startup::VerifiedTask3Startup,
+ ) -> io::Result<()> {
+-    let isolation = HostIsolation::with_task3_execution(
++    let mut isolation = HostIsolation::with_task3_execution(
+         source, runtime, checkout, helper, bytes, expected_sha256,
+     )?;
++    let task = isolation.task3.as_mut().and_then(Arc::get_mut).ok_or_else(|| io::Error::other("Task3 startup owner absent"))?;
++    signed_startup.assert_policy(&task.policy, &task.raw_sha256, unix_ms()?)?;
++    task.signed_startup = Some(signed_startup);
+     let policy = isolation.task3_policy().ok_or_else(|| io::Error::other("Task3 policy absent"))?;
+     let writable = policy.filesystem() == FilesystemAccess::WorkspaceWrite;
+     let network_allowed = policy.network().is_allowed();
+@@ -779,7 +792,7 @@
+     get().map(|policy| {
+         if policy.task3.is_some() {
+             return format!(
+-                "negi-task3-app-server/1;tools={};account=backend-single-get-v1;state=split-home-v1;policy=raw-sha256-v1;execution=held-admission-v1",
++                "negi-task3-app-server/1;tools={};account=backend-single-get-v1;state=split-home-v1;policy=raw-sha256-v1;startup=ed25519-sha256-v1;execution=held-admission-v1",
+                 policy.names.join(",")
+             );
+         }
+@@ -841,7 +854,7 @@
+             names: policy.tools().to_vec(), account_identity: true,
+             task_checkout: Some(checkout), task_read_profile: Some(profile),
+             task3: Some(Arc::new(Task3Isolation {
+-                policy, raw_sha256, deadline: Instant::now() + Duration::from_secs(60),
++                policy, raw_sha256, deadline: Instant::now() + Duration::from_secs(60), signed_startup: None,
+             })),
+         }
+     }
+diff --git a/codex-rs/core/src/negi_task3_startup.rs b/codex-rs/core/src/negi_task3_startup.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/negi_task3_startup.rs
+@@ -0,0 +1,97 @@
++//! Verify the host's original startup signature before auth/config is read.
++//! The public key must be pinned by the original owned-process launch. This
++//! does not prove same-child account identity, process uniqueness or sampling
++//! admission; those later gates and the private model-turn hold still apply.
++use crate::negi_task3::NativeTask3Policy;
++use ed25519_dalek::{Signature, VerifyingKey};
++use serde::Deserialize;
++use sha2::{Digest, Sha256};
++use std::io;
++
++pub const MAX_SIGNED_STARTUP_BYTES: usize = 16_384;
++const DOMAIN: &[u8] = b"negi-task3-signed-startup/1\n";
++const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Envelope { payload: String, signature: String }
++
++#[derive(Clone, Deserialize)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++struct Payload {
++    schema: String,
++    launch_id: String,
++    policy_sha256: String,
++    request_sha256: String,
++    config_sha256: String,
++    claim_id: String,
++    contract_sha256: String,
++    context_sha256: String,
++    account_ref: String,
++    source_ref: String,
++    authority_ref: String,
++    not_before_unix_ms: u64,
++    expires_at_unix_ms: u64,
++}
++
++/// Only verification of the exact signed bytes can construct this value.
++/// Reusing it in a second OS process is not prevented by this startup codec.
++#[derive(Clone)]
++pub struct VerifiedTask3Startup { payload: Payload, grant_sha256: String }
++impl std::fmt::Debug for VerifiedTask3Startup {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("VerifiedTask3Startup").finish_non_exhaustive()
++    }
++}
++fn invalid() -> io::Error { io::Error::other("Task3 signed startup contract invalid") }
++fn hex<const N: usize>(value: &str) -> io::Result<[u8; N]> {
++    if value.len() != N * 2 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(invalid()); }
++    let mut result = [0; N];
++    for (i, byte) in result.iter_mut().enumerate() {
++        *byte = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).map_err(|_| invalid())?;
++    }
++    Ok(result)
++}
++fn reference(value: &str, prefix: &str) -> bool {
++    value.strip_prefix(prefix).is_some_and(|suffix| hex::<32>(suffix).is_ok())
++}
++fn launch_id(value: &str) -> bool {
++    let b = value.as_bytes();
++    b.len() == 36 && b[8] == b'-' && b[13] == b'-' && b[18] == b'-' && b[23] == b'-' && b[14] == b'4' &&
++        matches!(b[19], b'8' | b'9' | b'a' | b'b') &&
++        b.iter().enumerate().all(|(i, b)| [8, 13, 18, 23].contains(&i) || b.is_ascii_digit() || (b'a'..=b'f').contains(b))
++}
++impl VerifiedTask3Startup {
++    pub fn verify(bytes: &[u8], expected_sha256: &str, issuer_public_key: &str,
++        policy: &NativeTask3Policy, policy_sha256: &str, now_unix_ms: u64) -> io::Result<Self> {
++        if bytes.is_empty() || bytes.len() > MAX_SIGNED_STARTUP_BYTES || hex::<32>(expected_sha256).is_err() ||
++            format!("{:x}", Sha256::digest(bytes)) != expected_sha256 { return Err(invalid()); }
++        let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| invalid())?;
++        if envelope.payload.is_empty() || envelope.payload.len() > 8192 { return Err(invalid()); }
++        let key = VerifyingKey::from_bytes(&hex::<32>(issuer_public_key)?).map_err(|_| invalid())?;
++        let signature = Signature::from_bytes(&hex::<64>(&envelope.signature)?);
++        let mut message = Vec::with_capacity(DOMAIN.len() + envelope.payload.len());
++        message.extend_from_slice(DOMAIN); message.extend_from_slice(envelope.payload.as_bytes());
++        key.verify_strict(&message, &signature).map_err(|_| invalid())?;
++        let payload: Payload = serde_json::from_str(&envelope.payload).map_err(|_| invalid())?;
++        let verified = Self { payload, grant_sha256: expected_sha256.to_owned() };
++        verified.assert_policy(policy, policy_sha256, now_unix_ms)?;
++        Ok(verified)
++    }
++    pub fn assert_policy(&self, policy: &NativeTask3Policy, policy_sha256: &str, now_unix_ms: u64) -> io::Result<()> {
++        let p = &self.payload;
++        if p.schema != "negi-task3-signed-startup/1" || !launch_id(&p.launch_id) ||
++            hex::<32>(&p.policy_sha256).is_err() || p.policy_sha256 != policy_sha256 ||
++            p.request_sha256 != policy.request_sha256() || p.config_sha256 != policy.config_sha256() ||
++            p.claim_id != policy.claim_id() || p.account_ref != policy.account_ref() ||
++            hex::<32>(&p.contract_sha256).is_err() || hex::<32>(&p.context_sha256).is_err() ||
++            !reference(&p.source_ref, "source-") || !reference(&p.authority_ref, "authority-") ||
++            p.not_before_unix_ms >= p.expires_at_unix_ms || p.expires_at_unix_ms > MAX_SAFE_INTEGER ||
++            p.expires_at_unix_ms != policy.expires_at_unix_ms() || now_unix_ms < p.not_before_unix_ms {
++            return Err(invalid());
++        }
++        policy.assert_live(now_unix_ms).map_err(|_| invalid())
++    }
++    pub fn launch_id(&self) -> &str { &self.payload.launch_id }
++    pub fn grant_sha256(&self) -> &str { &self.grant_sha256 }
++}
+diff --git a/codex-rs/core/src/negi_task3_startup_fixture.json b/codex-rs/core/src/negi_task3_startup_fixture.json
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/negi_task3_startup_fixture.json
+@@ -0,0 +1,9 @@
++{
++  "policyJson": "{\"accountRef\":\"account-c5195b1fafd2aa87c45cfcad9a6a79a2a0dcfde5f7e5c8a31e25b8b096db3a57\",\"adapterId\":\"codex-app-server\",\"adapterVersion\":\"negi-codex-task3.1\",\"assignmentHash\":\"309999491cfb5400c3b807cff6559902704668651ebf65d8c4228a12a3c1b045\",\"bindingHash\":\"fe5c9d1d964b679721b8a415a1135ef8263ff2d0af4e0e85bd8024397fcb4516\",\"claimId\":\"0c0ba414-b6ca-5c90-80da-f1d31fda025e\",\"configSha256\":\"59d32aa735b6c92d55920bbfe668b8da3d53b320413f8ab88578a227d4d78dcd\",\"cwd\":\"D:\\\\NegiTeamsBuild\\\\task3-signed-startup-20261105\\\\test-tmp\\\\negi-authoring-hi7lkO\\\\settings\\\\worktrees3\\\\task-74ca5405-27ef-435e-a661-1219eb9defab\",\"expiresAtUnixMs\":1793822034984,\"filesystem\":\"workspace-write\",\"instructionsSha256\":\"dbd830b36834f5573f7e2d2c6a95bf959dc6b4504d15b43c7d542c4210410201\",\"model\":\"fixture-task3-model\",\"network\":\"denied\",\"parameters\":{\"effort\":\"medium\"},\"policyHash\":\"53febced543b02432f6a8b1af74dd07e69af329ffb8896bad9349df0031187a0\",\"profileHash\":\"259b3d0ff0363f44721331e550300c0e9c70b6ea4158f16ad9b2edbed81a4513\",\"projectId\":\"docs-project\",\"promptSha256\":\"16bbfce0b8d76436cb3e724c08766759e18b2f03ce575a37ac258110f4a4c837\",\"providerId\":\"openai\",\"requestSha256\":\"8141fa11db7f62f22aaa0d4fbcea9c4b8f806bfb2b9f0b1f2f9c9c6ac2cab27f\",\"roleDefinitionHash\":\"b79136481781fdd12023d19ca1316dd50556614b4b8a2a692d625d8803b88fdd\",\"roleId\":\"document-author\",\"runId\":\"task-74ca5405-27ef-435e-a661-1219eb9defab\",\"schema\":\"negi-task3-native-policy/1\",\"stepId\":\"edit-document\",\"tools\":[\"apply_patch\",\"exec_command\",\"view_image\",\"write_stdin\"]}",
++  "policySha256": "6bf42b7b2296f4d05d122552af93479f7fe67b921aee49839718a57c97b6eeca",
++  "launchId": "8b3f2e4a-7f59-4588-900f-3e3e0fc3a86f",
++  "issuerPublicKey": "c65f7ccb35fd4473b2e66168c07998d4e7cd0a9e6c03d458c2ac061b598323ec",
++  "grantJson": "{\"payload\":\"{\\\"accountRef\\\":\\\"account-c5195b1fafd2aa87c45cfcad9a6a79a2a0dcfde5f7e5c8a31e25b8b096db3a57\\\",\\\"authorityRef\\\":\\\"authority-62a4db15b22b574583e375eb8fc357edad31953fd86e0383e1d519264aa002f9\\\",\\\"claimId\\\":\\\"0c0ba414-b6ca-5c90-80da-f1d31fda025e\\\",\\\"configSha256\\\":\\\"59d32aa735b6c92d55920bbfe668b8da3d53b320413f8ab88578a227d4d78dcd\\\",\\\"contextSha256\\\":\\\"9c6fd5e15595d0c87c503f02915de395642424ea78b1566cce95ab8047859f7a\\\",\\\"contractSha256\\\":\\\"56ad981017aad2f671c61ec4b7945076e906f4c35640853b80f60538d66c5e05\\\",\\\"expiresAtUnixMs\\\":1793822034984,\\\"launchId\\\":\\\"8b3f2e4a-7f59-4588-900f-3e3e0fc3a86f\\\",\\\"notBeforeUnixMs\\\":1793821734984,\\\"policySha256\\\":\\\"6bf42b7b2296f4d05d122552af93479f7fe67b921aee49839718a57c97b6eeca\\\",\\\"requestSha256\\\":\\\"8141fa11db7f62f22aaa0d4fbcea9c4b8f806bfb2b9f0b1f2f9c9c6ac2cab27f\\\",\\\"schema\\\":\\\"negi-task3-signed-startup/1\\\",\\\"sourceRef\\\":\\\"source-0b04de2cd441a851e286577c1aa7c6cca3bcab1e5823872e67af7b0e3a54764d\\\"}\",\"signature\":\"a64f05f87b7f6e85947d79bd14a145d4447210c745b63f706c7470221f6e37538f3c2f1d7a84c28aea80767599ac0844e120759cc04fca99e76d3be9ed6f6906\"}",
++  "grantSha256": "d0c3a7aaec5f278cd4213c028d8363c988677e282145c46ac8830361fbcf564b",
++  "nowUnixMs": 1793821734985
++}

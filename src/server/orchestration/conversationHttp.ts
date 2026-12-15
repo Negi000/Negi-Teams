@@ -48,9 +48,11 @@ export function createConversationHttp(tasks: LocalTaskService | null, authoring
       const evidence = origin ? await tasks.originEvidence(origin) : { state: recorded?.kind === "browser" ? "browser" as const : "missing" as const,
         message: recorded?.kind === "browser" ? "このTaskは利用者がTask画面から開始しました。統括からの委任記録はありません。" : "元の会話が過去の記録に残っていません。現在の会話へ置き換えて表示しません。",
         workId: null, model: null, effort: null, sentAt: null, input: null, finalText: null, outcome: null, inputSha256: null, outcomeSha256: null };
+      const correction = t.run ? await tasks.modelCorrectionEligibility(t.run).catch(() => null) : null;
       const result: ConversationSource = { title: task?.title ?? creation!.title, source: t.source, origin,
         taskHref: t.run ? "/tasks?run=" + encodeURIComponent(t.run) : null,
-        planHref: creation ? "/task-plans?draft=" + creation.draftId : null, ...evidence };
+        planHref: creation ? "/task-plans?draft=" + creation.draftId : null,
+        correctionHref: correction && correction.runId === t.run ? "/task-correction?run=" + encodeURIComponent(correction.runId) : null, ...evidence };
       json(res, 200, result);
     } catch { json(res, 409, { error: "元の会話を照合できません。記録を確認してください。再実行は行っていません。" }); }
     return true;

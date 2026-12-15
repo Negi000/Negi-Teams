@@ -195,12 +195,21 @@ def main():
         for key, value in pairs:
             require(key not in result, "duplicate field");result[key] = value
         return result
-    raw = sys.stdin.buffer.read(24001);require(len(raw) <= 24000, "input limit")
+    session = sys.argv[1:] == ["--lease-session"]
+    raw = (sys.stdin.buffer.readline if session else sys.stdin.buffer.read)(24001)
+    require(len(raw) <= 24000 and (not session or raw.endswith(b"\n")), "input limit or session framing")
     request = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     require(isinstance(request, dict), "request invalid")
     if set(request) in ({"action", "root"}, {"action", "root", "create"}) and request["action"] == "acquire":
         require(type(request.get("create", True)) is bool, "creation mode")
         result = acquire(request["root"], request.get("create", True))
+        if session:
+            emit(result)
+            # The private pipe can release only the ticket acquired above.
+            require(sys.stdin.buffer.readline(9) == b"release\n" and not sys.stdin.buffer.read(1), "release framing")
+            release(result);emit({"released": True})
+            return
+    elif session:raise ValueError("Master storage guard: unsupported session action")
     elif set(request) == {"action", "ticket"} and request["action"] == "release":
         release(request["ticket"]);result = {"released": True}
     elif request.get("action") == "publish-proof":
@@ -208,7 +217,7 @@ def main():
         require(set(request) == {"action", "root", "pending", "final", "storageTicket"}, "proof publication fields")
         root = root_path(request["root"])
         uuid = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-        require(isinstance(request["final"], str) and re.fullmatch(uuid + r"\.json", request["final"]) and
+        require(isinstance(request["final"], str) and re.fullmatch(r"(?:task-(?:execution|planner|revision)-)?" + uuid + r"\.json", request["final"]) and
                 isinstance(request["pending"], str) and re.fullmatch(re.escape(request["final"]) + r"\.pending-" + uuid, request["pending"]), "proof publication names")
         with storage_guard(root, request["storageTicket"]):
             from negi_recover_writer import regular

@@ -7,6 +7,7 @@ The private signing directory must remain outside model writable directories.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import hmac
 import json
@@ -14,6 +15,7 @@ import marshal
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 import negi_vault as vault
@@ -24,6 +26,88 @@ _LOADED_SOURCE_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 HEX = re.compile(r"[0-9a-f]{64}")
 MARKER = "negi-knowledge:"
+MAX_RECEIPT_BYTES = 24000
+MAX_LIVE_RECEIPTS = 10000
+MAX_ARCHIVED_RECEIPTS = 1000
+
+
+def _same_path(left, right):
+    # Callers pass absolute paths. Keep lexical components such as `..` in
+    # the comparison so a configured alias is rejected instead of silently
+    # normalized into the canonical path.
+    return os.path.normcase(os.fspath(left)) == os.path.normcase(os.fspath(right))
+
+
+def _inside(path, parent):
+    try:
+        normalized_parent = os.path.normcase(os.path.abspath(os.fspath(parent)))
+        normalized_path = os.path.normcase(os.path.abspath(os.fspath(path)))
+        return os.path.commonpath((normalized_path, normalized_parent)) == normalized_parent
+    except (TypeError, ValueError):
+        return False
+
+
+def _file_identity(info):
+    # st_ctime is intentionally checked only against the same stat API below:
+    # Windows exposes different creation/change-time semantics through lstat
+    # and fstat. The remaining fields identify the opened regular file.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            getattr(info, "st_birthtime_ns", None), info.st_nlink)
+
+
+def _regular_bytes(path, limit, label):
+    """Read one canonical regular file while fencing replacement or mutation."""
+    path = Path(path).absolute()
+    try:
+        before = path.lstat()
+        if (not stat.S_ISREG(before.st_mode) or path.is_symlink() or before.st_nlink != 1 or
+                before.st_size > limit or getattr(before, "st_file_attributes", 0) & 0x400 or
+                not _same_path(path.resolve(strict=True), path)):
+            raise vault.VaultError(f"{label}が不正")
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or
+                    _file_identity(opened) != _file_identity(before)):
+                raise vault.VaultError(f"{label}が読取前に置換された")
+            content = stream.read(limit + 1)
+            finished = os.fstat(stream.fileno())
+        after = path.lstat()
+    except vault.VaultError:
+        raise
+    except (OSError, ValueError) as error:
+        raise vault.VaultError(f"{label}が読めない") from error
+    if (len(content) != before.st_size or _file_identity(finished) != _file_identity(before) or
+            _file_identity(after) != _file_identity(before) or
+            finished.st_ctime_ns != opened.st_ctime_ns or after.st_ctime_ns != before.st_ctime_ns):
+        raise vault.VaultError(f"{label}が読取中に変更された")
+    return content
+
+
+def _canonical_directory(directory, root):
+    raw = Path(directory).absolute()
+    try:
+        info = raw.lstat()
+        canonical = raw.resolve(strict=True)
+    except (OSError, ValueError) as error:
+        raise vault.VaultError("Knowledge署名ディレクトリが不正") from error
+    if (not stat.S_ISDIR(info.st_mode) or raw.is_symlink() or
+            getattr(info, "st_file_attributes", 0) & 0x400 or not _same_path(canonical, raw)):
+        raise vault.VaultError("Knowledge署名ディレクトリのリンクを拒否")
+    if _inside(canonical, root):
+        raise vault.VaultError("Knowledge署名はVault外に置く")
+    return Path(canonical)
+
+
+def _json_envelope(value, label):
+    if type(value) is not dict:
+        raise vault.VaultError(f"{label}が不正")
+    try:
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as error:
+        raise vault.VaultError(f"{label}が不正") from error
+    if len(raw) > MAX_RECEIPT_BYTES:
+        raise vault.VaultError(f"{label}が大きすぎる")
+    return raw
 
 
 def managed(note):
@@ -31,60 +115,44 @@ def managed(note):
 
 
 class KnowledgeAuthority:
-    def __init__(self, directory: str, root: Path):
-        raw = Path(directory).absolute()
-        if raw.is_symlink():
-            raise vault.VaultError("Knowledge署名ディレクトリのリンクを拒否")
-        self.directory = raw.resolve(strict=True)
-        if self.directory == root or self.directory.is_relative_to(root):
-            raise vault.VaultError("Knowledge署名はVault外に置く")
+    def __init__(self, directory: str, root: Path, *, envelopes=None, proof_ref=None):
+        self.historical = envelopes is not None
+        try:
+            self.root = Path(root).absolute().resolve(strict=True)
+        except (OSError, ValueError) as error:
+            raise vault.VaultError("Vaultの保存先が不正") from error
+        self.directory = _canonical_directory(directory, self.root)
         key_file = self.directory / "server-signing-key"
-        if key_file.is_symlink() or not key_file.is_file() or key_file.stat().st_size != 32:
+        key = _regular_bytes(key_file, 32, "Knowledge署名鍵")
+        if len(key) != 32:
             raise vault.VaultError("Knowledge署名鍵が不正")
-        key = key_file.read_bytes()
-        paths = sorted(self.directory.glob("*.json"))
-        if len(paths) > 10000:
-            raise vault.VaultError("Knowledge履歴の上限超過")
+        key_sha256 = hashlib.sha256(key).hexdigest()
+        self._check_proof_ref(proof_ref, key_file, key_sha256)
         self.events = {}
-        for path in paths:
-            if not UUID.fullmatch(path.stem) or path.is_symlink() or path.stat().st_size > 24000:
-                raise vault.VaultError("Knowledge署名ファイルが不正")
-            try:
-                envelope = json.loads(path.read_text(encoding="utf-8"))
-                receipt = envelope["receipt"]
-                payload = json.dumps(receipt, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                signature = hmac.new(key, payload, hashlib.sha256).hexdigest()
-                if not hmac.compare_digest(signature, envelope["signature"]):
-                    raise ValueError("signature")
-                data = receipt["data"]
-                if (receipt["schema"] != "negi-human-review/1" or receipt["id"] != path.stem or
-                        receipt["source"] != "authenticated-browser" or receipt["action"] != "operation" or
-                        data["domain"] != "knowledge"):
-                    raise ValueError("domain")
-                # One server journal can contain explicitly registered separate Vaults.
-                if os.path.normcase(data["vaultRoot"]) != os.path.normcase(str(root)):
-                    continue
-                relative = data["notePath"]
-                if not re.fullmatch(r"40_Lessons/[A-Za-z0-9][A-Za-z0-9._-]*\.md", relative):
-                    raise ValueError("path")
-                note = vault.parse_note(data["content"].encode("utf-8"), root / relative, relative)
-                op = data["op"]
-                status = {"candidate": "candidate", "revise": "candidate", "activate": "active",
-                          "deprecate": "deprecated"}.get(op)
-                if (not status or note.properties["kind"] != "Lesson" or
-                        note.properties["scope"] != "project" or note.properties["sensitivity"] != "local" or
-                        note.properties["status"] != status or note.id != data["noteId"] or
-                        note.properties["project"] != data["project"] or note.sha256 != receipt["artifactSha256"] or
-                        receipt["caseId"] != "knowledge:" + note.id or
-                        not HEX.fullmatch(data["previousSha256"]) or
-                        MARKER + note.id not in note.properties["source_refs"] or
-                        not note.properties["task_classes"] or not note.properties["source_versions"] or
-                        (status == "active" and note.properties.get("approval_ref") !=
-                         "user:http-knowledge:" + receipt["id"])):
-                    raise ValueError("metadata")
-            except (KeyError, TypeError, ValueError) as error:
-                raise vault.VaultError(f"Knowledge署名または内容が不正: {path.name}") from error
-            self.events.setdefault(note.id.casefold(), []).append((receipt, note))
+        self._envelopes_by_id = {}
+        if envelopes is None:
+            paths = sorted(self.directory.glob("*.json"))
+            if len(paths) > MAX_LIVE_RECEIPTS:
+                raise vault.VaultError("Knowledge履歴の上限超過")
+            source = []
+            for path in paths:
+                if not UUID.fullmatch(path.stem):
+                    raise vault.VaultError("Knowledge署名ファイルが不正")
+                raw = _regular_bytes(path, MAX_RECEIPT_BYTES, "Knowledge署名ファイル")
+                try:
+                    source.append((json.loads(raw.decode("utf-8")), path.stem))
+                except (UnicodeError, ValueError, TypeError) as error:
+                    raise vault.VaultError(f"Knowledge署名または内容が不正: {path.name}") from error
+        else:
+            if type(envelopes) is not list or len(envelopes) > MAX_ARCHIVED_RECEIPTS:
+                raise vault.VaultError("Knowledge履歴の上限超過")
+            source = [(copy.deepcopy(envelope), None) for envelope in envelopes]
+        for envelope, expected_id in source:
+            self._read_envelope(envelope, key, expected_id)
+        # A key replacement during the journal pass must hold, even when the
+        # archive is empty and no receipt performed an HMAC operation.
+        if _regular_bytes(key_file, 32, "Knowledge署名鍵") != key:
+            raise vault.VaultError("Knowledge署名鍵が構築中に変更された")
         for events in self.events.values():
             events.sort(key=lambda pair: int(pair[1].properties["version"]))
             for index, (receipt, note) in enumerate(events):
@@ -110,6 +178,92 @@ class KnowledgeAuthority:
                         note.properties["task_classes"] != previous.properties["task_classes"]):
                     raise vault.VaultError("状態変更時にKnowledge本文は変更しない")
 
+    @staticmethod
+    def _check_proof_ref(proof_ref, key_file, key_sha256):
+        if proof_ref is None:
+            return
+        if type(proof_ref) is not str:
+            raise vault.VaultError("Knowledge署名鍵のproof refが不正")
+        marker = "#sha256="
+        if marker not in proof_ref:
+            raise vault.VaultError("Knowledge署名鍵のproof refが不正")
+        path, digest = proof_ref.rsplit(marker, 1)
+        if path != str(key_file) or not HEX.fullmatch(digest) or digest != key_sha256:
+            raise vault.VaultError("Knowledge署名鍵のproof refが不一致")
+
+    def _read_envelope(self, envelope, key, expected_id):
+        label = "Knowledge履歴" if self.historical else "Knowledge署名"
+        _json_envelope(envelope, label)
+        try:
+            receipt = envelope["receipt"]
+            signature = envelope["signature"]
+            if type(receipt) is not dict or type(signature) is not str or not HEX.fullmatch(signature):
+                raise ValueError("envelope")
+            receipt_id = receipt["id"]
+            if not UUID.fullmatch(receipt_id) or expected_id is not None and receipt_id != expected_id:
+                raise ValueError("id")
+            if receipt_id in self._envelopes_by_id:
+                raise ValueError("duplicate")
+            payload = json.dumps(receipt, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            expected = hmac.new(key, payload, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, signature):
+                raise ValueError("signature")
+            data = receipt["data"]
+            if (type(data) is not dict or receipt["schema"] != "negi-human-review/1" or
+                    receipt["source"] != "authenticated-browser" or receipt["action"] != "operation" or
+                    type(receipt.get("at")) is not str or type(receipt.get("caseId")) is not str or
+                    type(receipt.get("runId")) is not str or data["domain"] != "knowledge"):
+                raise ValueError("domain")
+            # Keep the live journal's separate-Vault behavior: a signed row
+            # for another registered Vault is ignored before its Knowledge
+            # metadata is interpreted. Historical input is explicit, so the
+            # same row is an archive integrity error.
+            if type(data.get("vaultRoot")) is not str:
+                raise ValueError("metadata")
+            if not _same_path(data["vaultRoot"], self.root):
+                if self.historical:
+                    raise ValueError("root")
+                return
+            for field in ("vaultRoot", "noteId", "notePath", "project", "op", "content", "fields",
+                          "origin", "previousSha256"):
+                if type(data.get(field)) is not str:
+                    raise ValueError("metadata")
+            if (type(json.loads(data["fields"])) is not dict or
+                    type(json.loads(data["origin"])) is not dict):
+                raise ValueError("metadata")
+            relative = data["notePath"]
+            if (type(relative) is not str or
+                    not re.fullmatch(r"40_Lessons/[A-Za-z0-9][A-Za-z0-9._-]*\.md", relative)):
+                raise ValueError("path")
+            content = data["content"]
+            if type(content) is not str:
+                raise ValueError("content")
+            note = vault.parse_note(content.encode("utf-8"), self.root / relative, relative)
+            op = data["op"]
+            status = {"candidate": "candidate", "revise": "candidate", "activate": "active",
+                      "deprecate": "deprecated"}.get(op)
+            if (not status or note.properties["kind"] != "Lesson" or
+                    note.properties["scope"] != "project" or note.properties["sensitivity"] != "local" or
+                    note.properties["status"] != status or note.id != data["noteId"] or
+                    note.properties["project"] != data["project"] or note.sha256 != receipt["artifactSha256"] or
+                    not HEX.fullmatch(receipt["artifactSha256"]) or
+                    receipt["caseId"] != "knowledge:" + note.id or
+                    not HEX.fullmatch(data["previousSha256"]) or
+                    MARKER + note.id not in note.properties["source_refs"] or
+                    not note.properties["task_classes"] or not note.properties["source_versions"] or
+                    (status == "active" and note.properties.get("approval_ref") !=
+                     "user:http-knowledge:" + receipt_id)):
+                raise ValueError("metadata")
+        except (AttributeError, KeyError, TypeError, UnicodeError, ValueError) as error:
+            if isinstance(error, vault.VaultError):
+                raise
+            receipt_value = envelope.get("receipt") if isinstance(envelope, dict) else None
+            suffix = expected_id or (receipt_value.get("id", "unknown")
+                                     if isinstance(receipt_value, dict) else "unknown")
+            raise vault.VaultError(f"{label}または内容が不正: {suffix}") from error
+        self._envelopes_by_id[receipt_id] = copy.deepcopy(envelope)
+        self.events.setdefault(note.id.casefold(), []).append((receipt, note))
+
     def allows(self, note):
         events = self.events.get(note.id.casefold())
         if not events:
@@ -118,7 +272,26 @@ class KnowledgeAuthority:
         return (receipt["data"]["op"] == "activate" and latest.sha256 == note.sha256 and
                 latest.relative == note.relative and latest.properties["status"] == "active")
 
+    def selected_envelopes(self, note_ids):
+        """Return copied, complete signed chains for selected managed Lessons."""
+        if not isinstance(note_ids, (list, tuple, set, frozenset)):
+            raise vault.VaultError("Knowledge選択IDが不正")
+        selected = []
+        seen = set()
+        for note_id in note_ids:
+            if type(note_id) is not str:
+                raise vault.VaultError("Knowledge選択IDが不正")
+            key = note_id.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            for receipt, _ in self.events.get(key, ()):
+                selected.append(copy.deepcopy(self._envelopes_by_id[receipt["id"]]))
+        return selected
+
     def apply(self, root: Path, request_id: str):
+        if self.historical:
+            raise vault.VaultError("履歴Knowledgeは適用できない")
         match = next(((receipt, note) for events in self.events.values() for receipt, note in events
                       if receipt["id"] == request_id), None)
         if match is None:

@@ -1,9 +1,11 @@
-// .env をリポジトリルートから最初に読み込む（他 import が module-level で process.env を読む前に適用）。
+// .env を最初に読み込む（他 import が module-level で process.env を読む前に適用）。
 import { dotenvKeys, loadedEnvKeys } from "./env.ts";
+import { coreConfigurationPath, coreDefaultWorkspace, coreOutputPath, coreStateDirectory } from "./coreStatePaths.ts";
+import { StartupTrace } from "./startupTrace.ts";
 import { createServer, type IncomingMessage } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { dirname, isAbsolute, join, extname, normalize, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, extname, normalize, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import {
   Registry,
@@ -70,15 +72,51 @@ import { LocalTaskService,preflightClosureForStartup } from "./orchestration/tas
 import { createTaskHttp } from "./orchestration/taskHttp.ts";
 import { LocalTaskAuthoringService } from "./orchestration/taskAuthoring.ts";
 import { createTaskAuthoringHttp } from "./orchestration/taskAuthoringHttp.ts";
+import { createVersionedTaskAuthoringHttp } from "./orchestration/versionedTaskAuthoringHttp.ts";
+import { openTask3AuthoringStartup } from "./orchestration/task3AuthoringStartup.ts";
+import { createTask3AuthoringHttp } from "./orchestration/task3AuthoringHttp.ts";
+import { createTask3FileBridgeHttp } from "./orchestration/task3FileBridgeHttp.ts";
+import { readTask3ReviewEvidence } from "./orchestration/task3CheckoutVerification.ts";
+import { createTask3DecisionObserver } from "./orchestration/task3DecisionShadow.ts";
+import { Task3ExecutionHost } from "./orchestration/task3ExecutionHost.ts";
+import { createTask3PlanningHttp } from "./orchestration/task3PlanningHttp.ts";
+import { readTask3FollowUp } from "./orchestration/task3CheckoutVerification.ts";
+import { readTask3MobileProgress } from "./orchestration/task3MobileProgress.ts";
+import { TransferService } from "./orchestration/fileBridge.ts";
+import { previewDriveTransfer, readDriveExchangeDestination, readDriveTransferReceipts } from "./orchestration/fileBridgeDrive.ts";
+import { FileBridgeMuseResults } from "./orchestration/fileBridgeMuse.ts";
+import { FileBridgeDotsResults } from "./orchestration/fileBridgeDotsResults.ts";
+import { createDotsReviewResultsHttp } from "./orchestration/fileBridgeDotsResultsHttp.ts";
+import { createFileBridgeHttp } from "./orchestration/fileBridgeHttp.ts";
+import { masterStorageReadyForShutdown } from "./orchestration/masterStorageGuard.ts";
+import { createCodexTask3PlannerAdapter } from "./orchestration/task3PlannerSession.ts";
+import { createTask3ResidentPlannerLaunch, verifyTask3ResidentPlannerRuntime, type VerifiedTask3ResidentPlannerRuntime } from "./master/task3ResidentPlannerRuntime.ts";
+import { task3PlannerTools } from "./orchestration/task3PlannerTools.ts";
+import { existingVersionedSchedulerParticipants, openVersionedTaskStartup, versionedTaskStartupEnabled } from "./orchestration/versionedTaskStartup.ts";
 import { createConversationHttp } from "./orchestration/conversationHttp.ts";
 import { LocalIntegrationExecutionService } from "./orchestration/integrationExecution.ts";
 import { createIntegrationHttp } from "./orchestration/integrationHttp.ts";
 import { LocalProjectSetup } from "./orchestration/projectSetup.ts";
+import { acquireStorageHostLease, storageHostLeaseRoot } from "./orchestration/storageHostLease.ts";
 import { LocalProjectConfiguration, type ConfigurationAdmission, type ProjectConfiguration } from "./orchestration/projectConfiguration.ts";
+import { savedSetupCodexCatalog, type ProviderCatalog } from "./orchestration/modelRegistry.ts";
+import { LiveCodexExecutionCatalog } from "./orchestration/codexExecutionCatalog.ts";
+import { readSetupTask3Catalogs } from "./orchestration/setupTask3Catalogs.ts";
 import { createProjectSetupHttp } from "./orchestration/projectSetupHttp.ts";
-import { startConfirmedSetupMaster } from "./orchestration/projectSetupStartup.ts";
+import { createResidentDiagnosticHttp } from "./orchestration/residentDiagnosticHttp.ts";
+import { startConfirmedSetupMaster, projectSetupMasterStartupMessage } from "./orchestration/projectSetupStartup.ts";
 import { LocalStorageConsole } from "./orchestration/storageConsole.ts";
+import { taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
 import { createStorageHttp } from "./orchestration/storageHttp.ts";
+import { createMasterTurnProviderInspector } from "./orchestration/masterTurnProviderInspection.ts";
+import { composeAccountIdentityService } from "./orchestration/accountIdentityService.ts";
+import { createAccountIdentityHttp } from "./orchestration/accountIdentityHttp.ts";
+import { CodexSubscriptionConnection, locateSubscriptionCodex } from "./orchestration/codexSubscription.ts";
+import { createCodexSubscriptionHttp } from "./orchestration/codexSubscriptionHttp.ts";
+import { accountRuntimeLocation } from "./master/accountRuntimePackage.ts";
+import { directoryChain } from "./master/accountCandidatePaths.ts";
+import { LocalArchiveOrigin } from "./orchestration/storageArchiveOrigin.ts";
+import { createStorageArchiveOriginHttp } from "./orchestration/storageArchiveOriginHttp.ts";
 import { parseStorageMode, taskStorageForStartup, type StorageMode } from "./orchestration/storageStartup.ts";
 import { ChatAttachmentStore, MAX_ATTACHMENTS_PER_TURN } from "./chatAttachments.ts";
 import { shareChatImage } from "./chatImages.ts";
@@ -114,6 +152,8 @@ import {
 } from "../shared/protocol.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const startupTrace = new StartupTrace(process.env.NEGI_STARTUP_TRACE === "1");
+startupTrace.point("module-ready");
 
 // ===== 設定（環境変数で上書き可能）=====
 const PORT = Number(process.env.EBI_PORT ?? 8787);
@@ -128,6 +168,13 @@ const legacyProjectConfiguration=Boolean(process.env.NEGI_TASK_CONFIG||process.e
 if(process.env.NEGI_SETUP_ROOT&&!authConfig.token)throw Error("NEGI_SETUP_ROOT requires EBI_AUTH_TOKEN");
 const storageMaintenance=process.env.NEGI_STORAGE_MAINTENANCE==="1";
 if(storageMaintenance&&!authConfig.token)throw Error("Storage maintenance requires EBI_AUTH_TOKEN");
+// Hold even while idle, during maintenance and before setup writers open. OS
+// exit releases this only after the entire host ends; do not release it when
+// HTTP closes while provider/owner shutdown may still be in progress.
+const savedSetupRoot = process.env.NEGI_SETUP_ROOT && coreOutputPath(process.env.NEGI_SETUP_ROOT);
+const storageHostLease = savedSetupRoot
+  ? await startupTrace.measure("host-lease", () => acquireStorageHostLease(savedSetupRoot))
+  : undefined;
 let storageMode:StorageMode="legacy",storageModeInvalid=false;
 try{storageMode=parseStorageMode(process.env.NEGI_STORAGE_MODE)}catch{storageModeInvalid=true}
 // Dispatch authority is independent of the storage format. A Task catalog or
@@ -139,14 +186,46 @@ const legacyExecutionControls=new Set(["/control/spawn","/control/inject","/cont
   "/control/send","/control/summarize","/control/setMode","/control/chat-permission"]);
 let projectSetup:LocalProjectSetup|null=null,projectConfiguration:LocalProjectConfiguration|null=null;
 let bootConfiguration:ProjectConfiguration|null=null,configurationStartupHeld=false;
+let shuttingDown = false;
+let fixedEbiStartup: Promise<void> | undefined;
+let task3Startup:Awaited<ReturnType<typeof openTask3AuthoringStartup>>|null=null;
+let task3Execution:Task3ExecutionHost|null=null;
+let task3OwnerRoot:string|null=null;
+let task3PlannerRuntime:VerifiedTask3ResidentPlannerRuntime|null=null;
+let setupModelCatalog:ProviderCatalog|null=null;
+const setupExecutionCatalog=new LiveCodexExecutionCatalog();
+// A pinned packaged launch uses its own workspace; the shell's current folder
+// may contain the separately selected state/setup/account directories.
+const launchWorkingDirectory = coreDefaultWorkspace();
+const DEFAULT_CWD = process.env.EBI_DEFAULT_CWD === undefined ? launchWorkingDirectory : coreOutputPath(process.env.EBI_DEFAULT_CWD);
+// Capture only trusted server configuration before opening setup writers. These
+// callbacks run after composition and never accept HTTP/model authority inputs.
+const accountIdentityService=await composeAccountIdentityService({env:process.env,dotenvDeclaredKeys:dotenvKeys(),authConfigured:!!authConfig.token,
+  excludedRoots:[launchWorkingDirectory,coreStateDirectory(),DEFAULT_CWD],hostHeld:()=>executionHeld(),modelWritableRoots:()=>[
+    launchWorkingDirectory,DEFAULT_CWD,...(projectSetup?[projectSetup.root]:[]),
+    ...(taskService?.knowledgeRegistrations().flatMap(row=>[row.vault,row.checkout])??[]),
+    ...(taskAuthoringService?.policyWritableRoots()??[]),...(reviewService?.knowledgeWritableRoots()??[])]});
+const sharedAccountRuntime=accountRuntimeLocation().externalPackageRoot;
+const sharedAccountRuntimeReady=sharedAccountRuntime ? await directoryChain(sharedAccountRuntime).then(()=>true,()=>false) : false;
+const accountProtectedRoots=[...accountIdentityService.protectedRoots(),
+  ...(sharedAccountRuntime&&sharedAccountRuntimeReady?[sharedAccountRuntime]:[]),
+  ...(process.env.NEGI_CODEX_CONNECTION_ROOT?[resolve(process.env.NEGI_CODEX_CONNECTION_ROOT)]:[])];
+let codexSubscription:CodexSubscriptionConnection|null=null;
+if(process.env.NEGI_CODEX_CONNECTION_ROOT)try{
+  if(sharedAccountRuntime&&!sharedAccountRuntimeReady)throw Error("Shared account runtime directory unavailable");
+  codexSubscription=new CodexSubscriptionConnection({executable:await locateSubscriptionCodex(),dataRoot:process.env.NEGI_CODEX_CONNECTION_ROOT});
+}catch{/* An unavailable optional CLI holds this feature; it must not abort the whole host. */}
+const codexSubscriptionApi=createCodexSubscriptionHttp(codexSubscription,authConfig,"ebi_auth",()=>projectSetup!==null,true);
 try{
   projectSetup=process.env.NEGI_SETUP_ROOT&&!legacyProjectConfiguration?
-    await LocalProjectSetup.open(process.env.NEGI_SETUP_ROOT,[process.cwd()]):null;
-  projectConfiguration=projectSetup?await LocalProjectConfiguration.open(projectSetup):null;
+    await startupTrace.measure("setup-open",()=>LocalProjectSetup.open(process.env.NEGI_SETUP_ROOT!,[launchWorkingDirectory,DEFAULT_CWD,...accountProtectedRoots])):null;
+  projectConfiguration=projectSetup?await startupTrace.measure("configuration-open",()=>LocalProjectConfiguration.open(projectSetup!)):null;
 }catch{configurationStartupHeld=true;}
-try{bootConfiguration=await projectConfiguration?.current()??null}catch{configurationStartupHeld=true;}
+try{bootConfiguration=projectConfiguration?await startupTrace.measure("configuration-current",()=>projectConfiguration!.current()):null}catch{configurationStartupHeld=true;}
 let setupStartup:Awaited<ReturnType<LocalProjectConfiguration["startup"]>>|null=null;
-if(bootConfiguration)try{setupStartup=await projectConfiguration!.startup(bootConfiguration)}catch{configurationStartupHeld=true;}
+if(bootConfiguration)try{setupStartup=await startupTrace.measure("configuration-startup",()=>projectConfiguration!.startup(bootConfiguration!,{allowMissingExecutable:true}))}catch{configurationStartupHeld=true;}
+const executionRuntimeHeld=setupStartup?.executionRuntimeAvailable===false;
+let openingTaskReaders=true;
 let setupModelsVerified=!setupStartup&&!configurationStartupHeld;
 let setupActivationError:string|null=configurationStartupHeld?"設定・作業場所の起動条件を確認できません。プロジェクト設定で保存状態を確認してください。":null;
 const reviewConfigPath = process.env.NEGI_REVIEW_CONFIG;
@@ -154,14 +233,18 @@ let reviewService: LocalReviewService | null = null;
 const taskConfigPath = process.env.NEGI_TASK_CONFIG;
 let taskService: LocalTaskService | null = null;
 let taskAuthoringService:LocalTaskAuthoringService|null=null;
+let versionedStartup:Awaited<ReturnType<typeof openVersionedTaskStartup>>|null=null;
 const integrationConfigPath = process.env.NEGI_INTEGRATION_CONFIG;
 let integrationReviewService: LocalIntegrationReviewService | null = null;
 const knowledgeConfigPath = process.env.NEGI_KNOWLEDGE_CONFIG;
 let integrationExecutionService:LocalIntegrationExecutionService|null=null;
 let knowledgeService:LocalKnowledgeService|null=null;
 let taskCatalog:unknown=null,storageStartupHeld=false;
-const executionHeld=()=>configurationStartupHeld||storageStartupHeld||storageMaintenance||!!setupStartup&&!setupModelsVerified;
+let storageStartupHoldReason:TaskStartupHoldReason|null=null;
+const task3StorageHeld=()=>configurationStartupHeld||storageStartupHeld||storageMaintenance||executionRuntimeHeld;
+const executionHeld=()=>task3StorageHeld()||!!setupStartup&&!setupModelsVerified;
 const storageHost=()=>({maintenance:storageMaintenance&&!storageModeInvalid,executionHeld:executionHeld(),startupError:setupActivationError,
+  startupHoldReason:storageStartupHoldReason,
   storageMode:storageModeInvalid?"invalid" as const:storageMode,indexedSetupAvailable:!!setupStartup&&!configurationStartupHeld&&!legacyProjectConfiguration});
 let storageConsole:LocalStorageConsole|null=null;
 const readServiceConfig=async(path:string,limit=256_000)=>{
@@ -174,67 +257,207 @@ try{
   // read-only maintenance registration survives a later storage failure.
   taskCatalog=taskConfigPath?await readServiceConfig(taskConfigPath):setupStartup?.tasks??null;
   if(taskCatalog){
-    storageConsole=new LocalStorageConsole({...await LocalTaskService.inspectStorageRegistration(taskCatalog),
+    const registration=await startupTrace.measure("storage-registration",()=>LocalTaskService.inspectStorageRegistration(taskCatalog));
+    task3OwnerRoot=registration.root;
+    storageConsole=new LocalStorageConsole({...registration,
       masterId:setupStartup?"negi-master":process.env.NEGI_STORAGE_MASTER_ID??"negi-master"},storageHost);
+    const versionedRequested=versionedTaskStartupEnabled(process.env.NEGI_VERSIONED_TASKS);
+    if(versionedRequested&&(!setupStartup||!projectConfiguration||!bootConfiguration||configurationStartupHeld||storageMode!=="indexed"))
+      throw Error("V2 startup requires a verified indexed saved setup");
+    if (versionedRequested && storageMaintenance) {
+      const participants = await existingVersionedSchedulerParticipants({ configuration: projectConfiguration!, bootHash: bootConfiguration!.hash,
+        registration, reviewProofDirectory: setupStartup!.reviews.storageRoot });
+      storageConsole = new LocalStorageConsole({ ...registration, masterId: "negi-master" }, storageHost, participants);
+    }
     if(storageModeInvalid)throw Error("Storage startup mode invalid");
     if(!storageMaintenance){
       taskStorageForStartup(storageMode,{saved:!!setupStartup,legacyConfigured:legacyProjectConfiguration});
-      if(storageMode==="indexed")await storageConsole.assertIndexedExecutionAllowed(setupStartup!.config.checkout);
-      else await storageConsole.assertLegacyExecutionAllowed();
+      if(storageMode==="indexed"){
+        if(!versionedRequested)await startupTrace.measure("indexed-storage-admission",()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout));
+      }else await startupTrace.measure("legacy-storage-admission",()=>storageConsole!.assertLegacyExecutionAllowed());
     }
-  }
+    if(versionedRequested&&!storageMaintenance){
+      versionedStartup=await startupTrace.measure("versioned-open",()=>openVersionedTaskStartup({configuration:projectConfiguration!,bootHash:bootConfiguration!.hash,trace:startupTrace,
+        registration,openReviews:()=>LocalReviewService.open(setupStartup!.reviews),
+        reviewProofDirectory:setupStartup!.reviews.storageRoot,
+        admitStorage:async participants=>{
+          storageConsole=new LocalStorageConsole({...registration,masterId:"negi-master"},storageHost,participants);
+          await storageConsole.assertIndexedExecutionAllowed(setupStartup!.config.checkout);
+        },
+        registerRun:(...args)=>{if(!taskService||executionHeld())throw Error("V2 Task registration is held");return taskService.registerVersionedRun(...args)}}));
+      reviewService=versionedStartup.reviews;
+      storageConsole=new LocalStorageConsole({...registration,masterId:"negi-master"},storageHost,versionedStartup.schedulerParticipants);
+    }
+  }else if(versionedTaskStartupEnabled(process.env.NEGI_VERSIONED_TASKS))throw Error("V2 startup registration missing");
   if(!storageMaintenance&&!configurationStartupHeld){
     if(storageModeInvalid||storageMode==="indexed"&&!taskCatalog)throw Error("Storage startup registration missing");
     const reviews=reviewConfigPath?await readServiceConfig(reviewConfigPath):setupStartup?.reviews;
-    if(reviews)reviewService=await LocalReviewService.open(reviews);
-    if(taskCatalog)taskService=await LocalTaskService.open(taskCatalog,undefined,
+    if(reviews&&!reviewService)reviewService=await startupTrace.measure("reviews-open",()=>LocalReviewService.open(reviews));
+    if(taskCatalog)taskService=await startupTrace.measure("tasks-open",()=>LocalTaskService.open(taskCatalog,undefined,
       {...taskStorageForStartup(storageMode,{saved:!!setupStartup,legacyConfigured:legacyProjectConfiguration}),
-        ...preflightClosureForStartup(process.env.NEGI_PREFLIGHT_CLOSURE)});
-    if(taskService&&reviewService)await taskService.connectReviews(reviewService);
+         holdExecutionScheduling:executionRuntimeHeld||setupStartup?.legacyAuthoringAvailable===false,
+         ...preflightClosureForStartup(process.env.NEGI_PREFLIGHT_CLOSURE),
+         ...(versionedStartup?{versionedTasks:versionedStartup.participant,task3History:versionedStartup.task3History,initialResultRecovery:"host" as const,
+           inspectIndexedStartup:(scheduler,inspect)=>startupTrace.measure("indexed-storage-admission",()=>
+             storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout,{scheduler,inspect}))}:{})}));
+    // V2 open already connected this exact Review participant before recovery.
+    // Keep the legacy/different-participant connection and fresh result recovery.
+    if(taskService&&reviewService&&versionedStartup?.participant.reviews!==reviewService)await startupTrace.measure("reviews-connect",()=>taskService!.connectReviews(reviewService!));
     if(process.env.NEGI_TASK_AUTHORING_CONFIG){
       if(!taskService)throw Error("Task authoring requires authenticated Tasks");
-      taskAuthoringService=await LocalTaskAuthoringService.open(await readServiceConfig(process.env.NEGI_TASK_AUTHORING_CONFIG),taskService);
-    }else if(setupStartup&&taskService)taskAuthoringService=await LocalTaskAuthoringService.open(setupStartup.authoring,taskService);
+      taskAuthoringService=await startupTrace.measure("authoring-open",async()=>LocalTaskAuthoringService.open(await readServiceConfig(process.env.NEGI_TASK_AUTHORING_CONFIG!),taskService!));
+    }else if(setupStartup&&taskService&&!executionRuntimeHeld&&setupStartup.legacyAuthoringAvailable)taskAuthoringService=await startupTrace.measure("authoring-open",()=>LocalTaskAuthoringService.open(setupStartup!.authoring,taskService!));
+    if(taskAuthoringService&&versionedStartup)taskAuthoringService.bindVersionedReadReferences(versionedStartup.readProjectReferences);
     if(integrationConfigPath){
       if(!reviewService)throw Error("Integration review requires authenticated reviews");
-      integrationReviewService=await LocalIntegrationReviewService.open(await readServiceConfig(integrationConfigPath),reviewService,taskAuthoringService,
-        taskStorageForStartup(storageMode,{saved:!!setupStartup,legacyConfigured:legacyProjectConfiguration}));
+      integrationReviewService=await startupTrace.measure("integration-review-open",async()=>LocalIntegrationReviewService.open(await readServiceConfig(integrationConfigPath),reviewService!,taskAuthoringService,
+        taskStorageForStartup(storageMode,{saved:!!setupStartup,legacyConfigured:legacyProjectConfiguration})));
     }
-    if(knowledgeConfigPath){
+    if(knowledgeConfigPath||setupStartup){
       if(!taskService||!reviewService)throw Error("Knowledge requires authenticated Tasks and reviews");
-      knowledgeService=await LocalKnowledgeService.open(await readServiceConfig(knowledgeConfigPath,16_000),taskService,reviewService);
+      knowledgeService=await startupTrace.measure("knowledge-open",async()=>knowledgeConfigPath?
+        await LocalKnowledgeService.open(await readServiceConfig(knowledgeConfigPath,16_000),taskService!,reviewService!):
+        await LocalKnowledgeService.open({storageRoot:setupStartup!.knowledge.storageRoot},taskService!,reviewService!,
+          setupStartup!.knowledge.registrations,{automaticReferenceAvailable:true}));
     }
-    if(taskAuthoringService&&taskService&&reviewService)integrationExecutionService=await LocalIntegrationExecutionService.open(taskAuthoringService,taskService,reviewService);
+    if(taskAuthoringService&&taskService&&reviewService)integrationExecutionService=await startupTrace.measure("integration-execution-open",()=>LocalIntegrationExecutionService.open(taskAuthoringService!,taskService!,reviewService!));
+    if(versionedStartup&&projectConfiguration&&codexSubscription)try {
+      task3PlannerRuntime=await verifyTask3ResidentPlannerRuntime();
+    }catch{/* The exact planner binary is optional. Keep the planning intake held. */}
+    if(versionedStartup&&projectConfiguration)task3Startup=await startupTrace.measure("task3-authoring-open",()=>openTask3AuthoringStartup({
+      configuration:projectConfiguration!,conversations:versionedStartup!.conversations,turnRoot:versionedStartup!.turnRoot,
+      masterId:"negi-master",legacyPlanner:versionedStartup!.planner,plannerReadsShareStorage:true,
+      planning:{root:task3OwnerRoot!,hostHold:()=>{
+        if(task3StorageHeld())return "storage-held";
+        if(!codexSubscription)return "subscription-held";
+        return task3PlannerRuntime?null:"runtime-held";
+      },
+        subscription:codexSubscription??undefined,conversations:id=>taskService!.masterConversationAuthority(id),createAdapter:(context,account)=>{
+        if(!account)throw Error("Task3 planner requires the original selected account");
+        if(!task3PlannerRuntime)throw Error("Task3 planner requires the verified Windows runtime");
+        const root=projectConfiguration!.setup.root;
+        const launch=createTask3ResidentPlannerLaunch(task3PlannerRuntime,account,root,context.masterId,context.pin.binding.profile.accountRef);
+        return createCodexTask3PlannerAdapter(context,{...launch,turnTimeoutMs:180_000,taskTools:task3PlannerTools(context,join(root,"knowledge"))});
+      }},
+      assertWritable:()=>{if(configurationStartupHeld||storageStartupHeld||storageMaintenance||executionRuntimeHeld&&!openingTaskReaders)throw Error("Task3 authoring storage is held")}}));
+    if(task3Startup&&versionedStartup&&taskService){
+      const authority=versionedStartup.task3Authority??task3Startup.authoring.authority,tasks=taskService;
+      // The indexed history stays readable before a subscription connection is configured.
+      // A signed Task3 uses its original isolated runtime and selected account.
+      // The resident Master still has its own provider/tool admission gate.
+      task3Execution=new Task3ExecutionHost(authority,()=>tasks.task3Admission(authority),executionRuntimeHeld?null:codexSubscription,()=>!task3StorageHeld());
+    }
   }
-}catch{
+}catch(error){
   storageStartupHeld=true;setupModelsVerified=false;
+  storageStartupHoldReason=taskStartupHoldReason(error);
   // Await started service work before discarding it; do not retry or reopen.
-  for(const service of [integrationExecutionService,integrationReviewService,taskService])try{await service?.close()}catch{}
+  for(const service of [task3Execution,task3Startup,integrationExecutionService,integrationReviewService,taskService])try{await service?.close()}catch{}
   taskService=null;taskAuthoringService=null;reviewService=null;integrationExecutionService=null;integrationReviewService=null;knowledgeService=null;
+  versionedStartup=null;
+  task3Startup=null;
+  task3Execution=null;
   setupActivationError="保存状態・実行設定を確認できないため開始を保留しています。保存状態の画面で元の記録を確認してください。";
+}
+openingTaskReaders=false;
+if(executionRuntimeHeld)setupActivationError="設定済みのCodex実行ファイルが見つかりません。履歴は閲覧できますが、実行は保留しています。";
+if(Boolean(process.env.NEGI_RESTORE_ARCHIVE)!==Boolean(process.env.NEGI_RESTORE_SHA256))
+  throw Error("NEGI_RESTORE_ARCHIVE and NEGI_RESTORE_SHA256 must be configured together");
+const archiveOrigin=process.env.NEGI_RESTORE_ARCHIVE&&projectConfiguration?
+  new LocalArchiveOrigin(projectConfiguration,{archivePath:process.env.NEGI_RESTORE_ARCHIVE,archiveSha256:process.env.NEGI_RESTORE_SHA256!}):null;
+const archiveOriginApi=createStorageArchiveOriginHttp(archiveOrigin,authConfig,
+  process.env.NEGI_MOBILE_ARCHIVE_FOLLOW_UP_ORIGIN?.trim());
+// Metadata inspection remains available in explicit maintenance even when the
+// production planner is held. It never supplies an execution or release bypass.
+if (storageConsole && storageMode === "indexed" && projectSetup && projectConfiguration && setupStartup && bootConfiguration?.schema === "negi-project-configuration/2") {
+  const savedConfiguration = bootConfiguration, setup = projectSetup, configurations = projectConfiguration;
+  storageConsole.registerMasterTurnInspection({ cwd: setupStartup.config.checkout,
+    assertCurrent: async () => { if ((await configurations.current())?.hash !== savedConfiguration.hash) throw Error("Master inspection configuration changed"); },
+    configuredAccount: async (model, effort) => {
+      const refs = [...new Set(savedConfiguration.modelRegistry.profiles.filter(profile => profile.providerId === "openai" &&
+        profile.adapterId === "codex-app-server" && profile.model === model && profile.effort === effort &&
+        /^account-[0-9a-f]{64}$/.test(profile.accountRef)).map(profile => profile.accountRef))];
+      return refs.length === 1 ? refs[0]! : null;
+    },
+    inspectProvider: createMasterTurnProviderInspector({ executable: setupStartup.config.executable,
+      treeRoot: join(process.env.NEGI_SETUP_ROOT!, "master-inspection-process-trees"),
+      accountReference: id => setup.accountReference("openai", id) }) });
 }
 const storageApi=createStorageHttp(storageConsole,authConfig,storageHost);
 const taskAuthoringApi=createTaskAuthoringHttp(taskAuthoringService,authConfig);
+const fileBridgeRoot = process.env.NEGI_FILE_BRIDGE_ROOT?.trim();
+const fileBridge = fileBridgeRoot && isAbsolute(fileBridgeRoot) ? new TransferService(fileBridgeRoot) : null;
+const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
+  task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
+  task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
+  task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
+  fileBridge ?? undefined);
+const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
+const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
+const planningOverview = task3Startup?.planningService;
+const task3AuthoringApi=createTask3AuthoringHttp(task3Startup?.authoring??null,authConfig,task3Execution,
+  dotsReviewResults!==null,fileBridge!==null,createTask3DecisionObserver(process.env.NEGI_DECISIONS_MODE),
+  planningOverview?.overview.bind(planningOverview));
+const fileBridgeApi = createFileBridgeHttp(fileBridge, authConfig,
+  fileBridgeRoot && fileBridge ? manifest => readDriveTransferReceipts(fileBridgeRoot, manifest) : undefined,
+  fileBridgeRoot && fileBridge ? new FileBridgeMuseResults(fileBridgeRoot) : undefined,
+  process.env.NEGI_FILE_BRIDGE_SOURCE_ROOT?.trim(),
+  fileBridgeRoot && fileBridge ? (task, destination, includeMuseReturn) => previewDriveTransfer(fileBridgeRoot, task, destination, includeMuseReturn) : undefined,
+  Boolean(planningOverview),
+  fileBridgeRoot && fileBridge ? () => readDriveExchangeDestination(fileBridgeRoot) : undefined);
+const task3FileBridgeApi = createTask3FileBridgeHttp(fileBridge, task3Startup ?
+  (id, config, review) => readTask3ReviewEvidence(task3Startup!.authoring.authority, id, config, review) : null, authConfig);
+const versionedTaskAuthoringApi=createVersionedTaskAuthoringHttp(versionedStartup&&taskService?{
+  status:id=>versionedStartup!.authoring.status(id),
+  models:async id=>{const view=await versionedStartup!.authoring.models(id);return {...view,mutable:view.mutable&&!executionHeld()}},
+  review:(id,override)=>{if(executionHeld())throw Error("V2 contract review is held");return versionedStartup!.authoring.review(id,override)},
+  confirm:(id,preview)=>{if(executionHeld())throw Error("V2 contract confirmation is held");return versionedStartup!.authoring.confirm(id,preview)}
+}:null,authConfig);
 const conversationApi=createConversationHttp(taskService,taskAuthoringService,authConfig);
+const accountIdentityApi=createAccountIdentityHttp(accountIdentityService,authConfig);
+const residentDiagnosticApi=createResidentDiagnosticHttp(authConfig);
 const projectSetupApi=createProjectSetupHttp(projectSetup,authConfig,()=>({legacyConfigured:legacyProjectConfiguration,
-  active:!!setupStartup&&!executionHeld()&&!!taskAuthoringService&&!!masterSession&&masterSession.state!=="stopped"&&masterSession.state!=="starting",activationError:setupActivationError,bootHash:bootConfiguration?.hash}),projectConfiguration);
+  active:!!setupStartup&&!executionHeld()&&!!taskAuthoringService&&!!masterSession&&masterSession.state!=="stopped"&&masterSession.state!=="starting",activationError:setupActivationError,bootHash:versionedStartup?.modelGenerations.activeHash??bootConfiguration?.hash,
+  versionedModels:!!versionedStartup&&setupModelsVerified,
+  task3PlanningAvailable:!!task3Startup?.planningService&&!task3StorageHeld()}),projectConfiguration,
+  async()=>{
+    if(codexSubscription){const selected=await codexSubscription.setupModelCatalog();return selected?[selected]:[]}
+    return setupModelCatalog?[structuredClone(setupModelCatalog)]:[];
+  },async()=>{
+    if(!setupStartup||configurationStartupHeld)return {state:"held"};
+    try{
+      const resident=taskService&&!storageMaintenance
+        ?await taskService.masterConversationAuthority("negi-master").resident(setupStartup.config.checkout)
+        :await storageConsole!.residentForModelSettings(setupStartup.config.checkout);
+      if(!resident.current)return {state:"none"};
+      const original=resident.current.request;
+      return {state:"registered",model:original.model,effort:original.effort,providerId:original.provider??resident.current.identity!.modelProvider};
+    }catch{return {state:"held"}}
+  },versionedStartup?.modelGenerations??null,async()=>{
+    const task3Catalogs=await readSetupTask3Catalogs(codexSubscription,verifyTask3ResidentPlannerRuntime);
+    const catalogs=setupExecutionCatalog.read(masterSession,
+      !!masterSession&&masterSession.state!=="starting"&&masterSession.state!=="stopped"&&!executionHeld());
+    for(const catalog of task3Catalogs)if(!catalogs.some(c=>c.hash===catalog.hash))catalogs.push(catalog);
+    return catalogs;
+  });
 const integrationApi=createIntegrationHttp(integrationExecutionService,authConfig);
 if(projectConfiguration&&bootConfiguration){
   const admission:ConfigurationAdmission=operation=>{
     if(executionHeld())throw Error("保存・担当モデルの起動条件を確認できないため保留しています。");
-    return projectConfiguration.admit(bootConfiguration.hash,operation);
+    return versionedStartup?versionedStartup.modelGenerations.admitCurrent(operation):projectConfiguration.admit(bootConfiguration.hash,operation);
   };
-  taskService?.bindConfigurationAdmission(admission);taskAuthoringService?.bindConfigurationAdmission(admission);
+  taskService?.bindConfigurationAdmission(admission,versionedStartup?operation=>versionedStartup!.modelGenerations.deferAfterTurn(operation):undefined);
+  taskAuthoringService?.bindConfigurationAdmission(admission);
   integrationExecutionService?.bindConfigurationAdmission(admission);
 }
-const taskApi=createTaskHttp(taskService,authConfig,taskAuthoringService!==null,integrationExecutionService!==null);
+const taskApi=createTaskHttp(taskService,authConfig,taskAuthoringService!==null,integrationExecutionService!==null,fileBridge!==null);
 const knowledgeApi = createKnowledgeHttp(knowledgeService, authConfig);
 let policyService: LocalPolicyService | null = null;
 if (process.env.NEGI_POLICY_CONFIG && authConfig.token && !executionHeld() &&
     process.env.NEGI_POLICY_SIGNING_SECRET && process.env.NEGI_POLICY_SIGNING_SECRET.length >= 32 &&
     !dotenvKeys().some(key => key.toUpperCase() === "NEGI_POLICY_SIGNING_SECRET")) {
   try {
-    const writableRoots = [process.cwd(), process.env.EBI_DEFAULT_CWD ?? process.cwd(),
+    const writableRoots = [launchWorkingDirectory, coreStateDirectory(), DEFAULT_CWD,
       ...(taskService?.knowledgeRegistrations().flatMap(row => [row.vault, row.checkout]) ?? []),
       ...(taskAuthoringService?.policyWritableRoots() ?? []),
       ...(reviewService?.knowledgeWritableRoots() ?? [])];
@@ -259,7 +482,6 @@ let backendSettings: BackendSettings = EMPTY_BACKEND_SETTINGS;
 let BACKEND_ID = resolveBackendId({ env: process.env.EBI_BACKEND });
 const COMMAND_ARGS = process.env.EBI_ARGS ? process.env.EBI_ARGS.split(" ") : [];
 // agent のデフォルト cwd。
-const DEFAULT_CWD = process.env.EBI_DEFAULT_CWD ?? process.cwd();
 // idle 判定しきい値（ms）。出力がこの時間止まったら idle とみなす。
 const IDLE_THRESHOLD_MS = Number(process.env.EBI_IDLE_MS ?? 900);
 // send_message が ready（入力受付）になるまで待つ最大時間（ms）。超えたら ready timeout。
@@ -269,21 +491,22 @@ const READY_WAIT_MS = Number(process.env.EBI_READY_WAIT_MS ?? 30000);
 // この時間内に購読が確立しなければ、待たずに従来の PTY 経路（ready 待ち+inject）へフォールバックする。
 const SUBSCRIBE_WAIT_MS = Number(process.env.EBI_SUBSCRIBE_WAIT_MS ?? 20000);
 // registry のダンプ先。
-const DUMP_PATH = process.env.EBI_DUMP_PATH ?? join(process.cwd(), ".ebi-team", "registry.json");
+const stateDirectory = coreStateDirectory();
+const DUMP_PATH = coreOutputPath(process.env.EBI_DUMP_PATH ?? join(stateDirectory, "registry.json"));
 // 配送イベントの恒久ログ（JSONL）。tty の console だけでは事後追跡できなかった反省から、
 // フォールバック・二重購読・滞留・破棄をファイルにも残す。env EBI_DELIVERY_LOG_PATH で変更、
 // "off" で無効化（console のみ）。
 const DELIVERY_LOG_PATH =
   process.env.EBI_DELIVERY_LOG_PATH === "off"
     ? null
-    : (process.env.EBI_DELIVERY_LOG_PATH ?? join(process.cwd(), ".ebi-team", "delivery.log"));
+    : coreOutputPath(process.env.EBI_DELIVERY_LOG_PATH ?? join(stateDirectory, "delivery.log"));
 configureDeliveryLog(DELIVERY_LOG_PATH);
 // 固定エビ（master/supervisor）のライフサイクル恒久ログ（JSONL）。spawn 失敗・短命死・
 // crashloop 停止をここに残す（配送ログとは別系統。env EBI_FIXED_EBI_LOG_PATH で変更、"off" で無効）。
 const FIXED_EBI_LOG_PATH =
   process.env.EBI_FIXED_EBI_LOG_PATH === "off"
     ? null
-    : (process.env.EBI_FIXED_EBI_LOG_PATH ?? join(process.cwd(), ".ebi-team", "fixed-ebi.log"));
+    : coreOutputPath(process.env.EBI_FIXED_EBI_LOG_PATH ?? join(stateDirectory, "fixed-ebi.log"));
 configureFixedEbiLog(FIXED_EBI_LOG_PATH);
 // レート制限使用率（rate_limits）の恒久ログ（JSONL）。statusLine が運んでくる five_hour /
 // seven_day の used_percentage を、値が変わったときだけ追記する（in-memory の latest しか
@@ -292,27 +515,26 @@ configureFixedEbiLog(FIXED_EBI_LOG_PATH);
 const USAGE_HISTORY_PATH =
   process.env.EBI_USAGE_HISTORY_PATH === "off"
     ? null
-    : (process.env.EBI_USAGE_HISTORY_PATH ?? join(process.cwd(), ".ebi-team", "usage-history.jsonl"));
+    : coreOutputPath(process.env.EBI_USAGE_HISTORY_PATH ?? join(stateDirectory, "usage-history.jsonl"));
 configureUsageHistory(USAGE_HISTORY_PATH);
 // master チャット（ui:"chat"）の会話 JSONL。再接続・サーバ再起動後の snapshot 復元に使う。
 // env EBI_MASTER_CHAT_LOG_PATH で変更、"off" で無効化（メモリのみ）。
 const MASTER_CHAT_LOG_PATH =
   process.env.EBI_MASTER_CHAT_LOG_PATH === "off"
     ? null
-    : (process.env.EBI_MASTER_CHAT_LOG_PATH ??
-      join(process.cwd(), ".ebi-team", "master-chat.jsonl"));
+    : coreOutputPath(process.env.EBI_MASTER_CHAT_LOG_PATH ?? join(stateDirectory, "master-chat.jsonl"));
 // チャット添付（ペースト/ドロップ画像・大きな貼り付け）の保存先。
-// 既定は `<cwd>/.ebi-team/chat-attachments/`。env EBI_CHAT_ATTACH_DIR で変更できる
+// 既定は状態ディレクトリの `chat-attachments/`。env EBI_CHAT_ATTACH_DIR で変更できる
 //（e2e / スクショ取得では mkdtemp 配下を指してリポジトリを汚さない）。
 const CHAT_ATTACH_DIR =
-  process.env.EBI_CHAT_ATTACH_DIR ?? join(process.cwd(), ".ebi-team", "chat-attachments");
+  coreOutputPath(process.env.EBI_CHAT_ATTACH_DIR ?? join(stateDirectory, "chat-attachments"));
 const chatAttachments = new ChatAttachmentStore(CHAT_ATTACH_DIR);
 // 再アタッチ用スクロールバックのリングバッファ上限（バイト相当・既定 1MB）。
 // インライン TUI 化（agent.ts の INLINE_TUI_ENV）以降、ここには代替スクリーンの再描画ノイズでは
 // なく「実ログ」が積まれるため、リロード後に十分遡れるよう既定を広げている。
 const SCROLLBACK_BYTES = Number(process.env.EBI_SCROLLBACK_BYTES ?? 1024 * 1024);
 // 固定エビ config のパス（無ければ固定エビ機能 OFF）。
-const CONFIG_PATH = process.env.EBI_CONFIG_PATH ?? join(process.cwd(), "ebi-team.config.json");
+const CONFIG_PATH = process.env.EBI_CONFIG_PATH ?? coreConfigurationPath("ebi-team.config.json");
 // 役割別 MCP config（reply_to_master 等の最小権限）のパス。
 // dev（tsx 実行・src 起点）か本番（dist 起点）かを __dirname で判定して既定を選ぶ。
 // env EBI_ENGINEER_MCP_CONFIG で明示上書き可（テスト/特殊配置用）。
@@ -320,7 +542,7 @@ const CONFIG_PATH = process.env.EBI_CONFIG_PATH ?? join(process.cwd(), "ebi-team
 // 生成側スクリプトと共有するため mcpConfigPath.ts に切り出してある。
 const RUNNING_FROM_SRC = isRunningFromSrc(__dirname);
 function defaultMcpConfigPath(mcpRole: McpConfigRole): string {
-  return mcpConfigPathFor(mcpRole, { fromSrc: RUNNING_FROM_SRC, baseDir: process.cwd() });
+  return mcpConfigPathFor(mcpRole, { fromSrc: RUNNING_FROM_SRC, baseDir: process.cwd(), stateDirectory });
 }
 // master 分も同じ仕組みで持つ（2026-08-12: master だけ config 手書きだったため npm start で
 // 存在しない .dev パスを指し、claude が起動即死 → crashloop 停止していた。fixedEbi.ts の
@@ -373,6 +595,7 @@ function controlMcpSpecFor(mcpRole: McpConfigRole, agentId: string): ControlMcpS
       EBI_CONTROL_URL: `http://${HOST}:${PORT}`,
       EBI_MCP_ROLE: mcpRole,
       EBI_ID: agentId,
+      EBI_CONFIG_PATH: resolve(CONFIG_PATH),
       // channel 注入非対応の backend は PTY 注入で受けるため、購読ループは回さない。
       EBI_NOTIFY_SUBSCRIBE: "off",
     },
@@ -424,7 +647,7 @@ const usageStore = new UsageStore();
 // viewer（読み取り専用の md/txt プレビュー）コレクション。master の open_viewer で開き、
 // クライアントは registry サイドバーに合成行として出す。プロセスは持たない。
 // viewers.json（open 中の viewer の永続化先）。再起動後に同じタブを復元するために使う。
-const VIEWERS_PATH = process.env.EBI_VIEWERS_PATH ?? join(process.cwd(), ".ebi-team", "viewers.json");
+const VIEWERS_PATH = coreOutputPath(process.env.EBI_VIEWERS_PATH ?? join(stateDirectory, "viewers.json"));
 const viewerRegistry = new ViewerRegistry({ storePath: VIEWERS_PATH });
 
 // ===== 接続中の WebSocket クライアント集合 =====
@@ -545,16 +768,20 @@ taskService?.subscribeResults(results => {
   broadcast({ type: "taskResults", results: results.slice(-20).reverse() });
   for (const result of results) masterSession?.notifyTaskResult(result);
 });
+let startupResultsRecovered = false;
 if (taskService) {
-  try { await taskService.recoverResultNotifications(); }
+  try { await startupTrace.measure("result-recovery",()=>taskService!.recoverResultNotifications()); startupResultsRecovered = true; }
   catch { broadcast({ type: "notice", id: "task-results", text: "Taskの結果通知を復元できません。Task画面で現在の状態を確認してください。" }); }
 }
 
 /** MasterSession を作って起動し、registry へ chat 配送先として登録する。 */
 async function startMasterChatSession(spec: FixedEbiSpec, setupOptions?:ReturnType<typeof codexMasterLaunchOptions>): Promise<void> {
+  // Configuration admission can finish after shutdown captured the current
+  // session. Do not create a late session outside that stop operation.
+  if(shuttingDown)throw Error("サーバーの終了中は統括を起動できません。");
   if(configurationStartupHeld||storageStartupHeld||storageMaintenance)throw Error("Storage or configuration requires reconciliation before starting a Master");
   const codexReadOnly = setupOptions ?? (spec.brain === "codex"
-    ? codexMasterLaunchOptions({ model: spec.launch.model, extraArgs: spec.extraArgs })
+    ? codexMasterLaunchOptions({ masterId: spec.id, model: spec.launch.model, extraArgs: spec.extraArgs })
     : null);
   if(managedTasksOnly&&(spec.kind!=="master"||spec.ui!=="chat"||spec.brain!=="codex"||!codexReadOnly))
     throw Error("Task環境の統括には、共有実行枠を使うCodexチャットを設定してください。");
@@ -574,16 +801,34 @@ async function startMasterChatSession(spec: FixedEbiSpec, setupOptions?:ReturnTy
     extraArgs: codexReadOnly ? [] : spec.extraArgs,
     logPath: MASTER_CHAT_LOG_PATH,
     registeredConversations: Boolean(codexReadOnly && storageMode === "indexed"),
-    ...(codexReadOnly ? { createBrain: () => new CodexAppServerBrain({ ...codexReadOnly,
+    ...(codexReadOnly ? { createBrain: () => {
+      const executionObservation=setupOptions?setupExecutionCatalog.begin(session):null;
+      return new CodexAppServerBrain({ ...codexReadOnly, startupTrace,
+      ...(setupOptions ? {accountReference:(opaqueAccountId:string)=>projectSetup!.accountReference("openai",opaqueAccountId),onCatalogObservation:(models,accountRef,execution)=>{
+        try{setupModelCatalog=savedSetupCodexCatalog(models,new Date().toISOString(),accountRef)}catch{setupModelCatalog=null}
+        executionObservation!.observe(execution,accountRef,new Date().toISOString());
+      }} : {}),
+      ...(versionedStartup?{plannerProvenance:task3Startup?.router??versionedStartup.planner,admitModelCatalog:versionedStartup.admitModelCatalog,
+        withModelGeneration:operation=>versionedStartup!.modelGenerations.withCurrentTurn(operation)}:{}),
       admission: taskService!.masterTurnAdmission(spec.id, storageMode === "indexed" ? { resident: true } : undefined),
       ...(storageMode === "indexed" ? { conversations: taskService!.masterConversationAuthority(spec.id), masterId: spec.id } : {}),
-      ...(taskService ? { taskTools: registeredTaskTools(taskService, spec.id,taskAuthoringService?{
-        service:taskAuthoringService,planner:{model:spec.launch.model??"",effort:codexReadOnly.effort}}:undefined) } : {}) }) } : {}),
+      ...(taskService ? { taskTools: (()=>{
+        const tools=registeredTaskTools(taskService,spec.id,taskAuthoringService?{
+          service:taskAuthoringService,planner:{model:spec.launch.model??"",effort:codexReadOnly.effort}}:undefined);
+        if(versionedStartup){
+          tools.definitions=tools.definitions.filter(tool=>
+            !["negi_propose_task_decomposition","negi_propose_resolution_task"].includes(tool.name));
+          const allowedNames=new Set(tools.definitions.map(tool=>tool.name));
+          tools.limits=Object.fromEntries(Object.entries(tools.limits??{}).filter(([name])=>allowedNames.has(name)));
+        }
+        return tools;
+      })() } : {}) }); } } : {}),
     handlers: {
       onEvent: (id, envelope) => {
         broadcast({ type: "chatEvent", id, seq: envelope.seq, ts: envelope.ts, event: envelope.event });
       },
       onState: (id, state, pending) => {
+        if(setupOptions&&state==="stopped")setupExecutionCatalog.invalidate(session);
         broadcast({ type: "chatState", id, state, pending, threadId: masterSession?.currentThreadId ?? null });
         // registry の status（idle/busy）にも写るので一覧を更新する。
         broadcastRegistry();
@@ -620,10 +865,16 @@ async function startMasterChatSession(spec: FixedEbiSpec, setupOptions?:ReturnTy
     cwd: spec.launch.cwd,
     args: spec.extraArgs,
   });
-  if(setupOptions)await startConfirmedSetupMaster(session);else await session.start();
+  if(setupOptions)await startupTrace.measure("master-provider-ready",()=>startConfirmedSetupMaster(session));else await session.start();
+  if(shuttingDown)return;
   if (taskService) {
     try {
-      for (const result of await taskService.resultNotifications()) session.notifyTaskResult(result);
+      // Consume the startup hydration allowance once. Later Master restarts
+      // retain fresh recovery, and any intervening failed result publication
+      // also forces recovery before this historical display.
+      const useStartupRecovery = startupResultsRecovered; startupResultsRecovered = false;
+      const results = await startupTrace.measure("master-results-display",()=>useStartupRecovery ? taskService!.resultNotificationsAfterRecovery() : taskService!.resultNotifications());
+      for (const result of results) session.notifyTaskResult(result);
     } catch {
       broadcast({ type: "notice", id: session.id, text: "Taskの結果通知を復元できません。Task画面で現在の状態を確認してください。" });
     }
@@ -961,14 +1212,26 @@ const httpServer = createServer(async (req, res) => {
   }
 
   // Reviews require an authenticated browser cookie, even on loopback.
+  if (await archiveOriginApi(req, res, url)) return;
   if (await storageApi(req, res, url)) return;
+  if (await residentDiagnosticApi(req, res, url)) return;
   if (await projectSetupApi(req, res, url)) return;
-  if(executionHeld()&&req.method==="POST"&&!url.pathname.endsWith("/stop")&&(/^\/api\/tasks(?:\/|$)/.test(url.pathname)||/^\/api\/task-plans(?:\/|$)/.test(url.pathname)||/^\/api\/integrations(?:\/|$)/.test(url.pathname))){
+  if (await accountIdentityApi(req, res, url)) return;
+  if (await codexSubscriptionApi(req, res, url)) return;
+  if (await fileBridgeApi(req, res, url)) return;
+  if (await task3FileBridgeApi(req, res, url)) return;
+  if (await dotsReviewResultsApi(req, res, url)) return;
+  if (await task3PlanningApi(req, res, url)) return;
+  // Task3 validates its own provider and signed assignment; legacy model readiness is separate.
+  const taskMutationHeld = /^\/api\/task-plans\/v3(?:\/|$)/.test(url.pathname) ? task3StorageHeld() : executionHeld();
+  if(taskMutationHeld&&req.method==="POST"&&!url.pathname.endsWith("/stop")&&(/^\/api\/tasks(?:\/|$)/.test(url.pathname)||/^\/api\/task-plans(?:\/|$)/.test(url.pathname)||/^\/api\/integrations(?:\/|$)/.test(url.pathname))){
     res.writeHead(503,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify({error:"担当モデルの接続・利用条件を確認できないため、新しい作業を保留しています。プロジェクト設定を確認してください。"}));return;
   }
   if (await reviewApi(req, res, url)) return;
   if (await knowledgeApi(req, res, url)) return;
   if (await policyApi(req, res, url)) return;
+  if (await task3AuthoringApi(req, res, url)) return;
+  if (await versionedTaskAuthoringApi(req, res, url)) return;
   if (await taskAuthoringApi(req, res, url)) return;
   if (await conversationApi(req, res, url)) return;
   if (await integrationApi(req, res, url)) return;
@@ -1049,7 +1312,7 @@ wss.on("connection", (ws) => {
   // クライアントは「chatState を受けた id＝chat モードの master」と判定して xterm ペインを
   // 作らない分岐に入るので、registry を先に送ると一瞬だけ PTY ペインが生えてしまう。
   sendChatSnapshot(ws);
-  if (taskService) void taskService.resultNotifications().then(results => send(ws, { type: "taskResults", results: results.slice(0, 20) })).catch(() => {});
+  if (taskService) void taskService.resultNotificationSnapshot().then(results => send(ws, { type: "taskResults", results: results.slice(0, 20) })).catch(() => {});
   // 接続直後に現在の registry を送る。
   send(ws, { type: "registry", agents: registry.list() });
   // 接続直後に現在の使用状況スナップショットも送る（ダッシュボードの初期表示用）。
@@ -1223,8 +1486,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage): void {
       const session = chatSessionFor(ws, msg.id);
       if (!session) { report(false, "統括が起動していません。今回の入力は未送信です。"); break; }
       void (async () => {
-        if(projectConfiguration&&bootConfiguration&&(await projectConfiguration.current())?.hash!==bootConfiguration.hash){
-          report(false,"設定を保存済みです。再起動を確認してください。今回の入力は未送信です。");return;
+        if(projectConfiguration&&bootConfiguration&&(await projectConfiguration.current())?.hash!==(versionedStartup?.modelGenerations.activeHash??bootConfiguration.hash)){
+          report(false,"設定を保存済みです。担当モデル画面で新しいTaskへの適用、または再起動を確認してください。今回の入力は未送信です。");return;
         }
         // 添付は「保存済み basename」でしか参照できない（クライアントは任意パスを送れない）。
         // ここで実体を読み直して base64 化し、stream-json の image ブロックに載せる。
@@ -1285,7 +1548,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage): void {
         }
         if(executionHeld())throw Error("保存・担当モデルの起動条件を確認できないため保留しています。");
         const request = msg.requestId && msg.oldThreadId ? { requestId: msg.requestId, oldThreadId: msg.oldThreadId } : undefined;
-        if(projectConfiguration&&bootConfiguration)await projectConfiguration.admit(bootConfiguration.hash,()=>session.newConversation(request));
+        if(versionedStartup)await versionedStartup.modelGenerations.admitCurrent(()=>session.newConversation(request));
+        else if(projectConfiguration&&bootConfiguration)await projectConfiguration.admit(bootConfiguration.hash,()=>session.newConversation(request));
         else await session.newConversation(request);
         if (storageMode === "indexed" && msg.requestId) await sendConversationStatus(ws, msg.id, msg.requestId);
       })().catch(async (err) => {
@@ -1933,14 +2197,20 @@ async function handleSummarize(ws: WebSocket, id: string): Promise<void> {
 async function startFixedEbi(): Promise<void> {
   try {
     const raw = await loadFixedEbi(CONFIG_PATH, { command: COMMAND, backend: BACKEND_ID });
-    if(configurationStartupHeld||storageStartupHeld||storageMaintenance)throw Error("Storage/configuration requires reconciliation before starting any fixed agent");
+    if(shuttingDown)return;
+    // Historical CLI paths are retained for audit, never substituted or resumed.
+    // The explicitly started Task3 planner/worker uses its own selected account.
+    if(setupStartup?.legacyAuthoringAvailable===false)return;
+    if(configurationStartupHeld||storageStartupHeld||storageMaintenance||executionRuntimeHeld)throw Error("Storage/configuration requires reconciliation before starting any fixed agent");
     if(setupStartup){
       if(raw.length)throw Error("Saved project setup conflicts with fixed agents; choose the startup configuration explicitly");
-      const config=setupStartup.config,spec:FixedEbiSpec={id:"negi-master",kind:"master",ui:"chat",brain:"codex",permissionMode:"plan",extraArgs:[],notifySubscribe:false,
-        launch:{command:config.executable,args:[],cwd:config.checkout,model:config.astra.model,backend:"codex",systemPrompt:"Astraとして必須仕様を読み、利用者の目的を契約案へまとめる。Taskの開始は登録済みTaskの操作だけを使う。追加のCLI、別チャット、隠れた子agentを起動しない。"}};
-      await projectConfiguration!.admit(bootConfiguration!.hash,()=>startMasterChatSession(spec,{...codexMasterLaunchOptions({model:spec.launch.model,extraArgs:[]},
-        {...process.env,EBI_CODEX_READ_ONLY_MASTER:"1",EBI_CODEX_APP_SERVER_EXE:config.executable,EBI_CODEX_MASTER_EFFORT:config.astra.effort}),requiredModels:setupStartup!.requiredModels}));
+      const config=setupStartup.config,coordinator=versionedStartup?.coordinator,spec:FixedEbiSpec={id:"negi-master",kind:"master",ui:"chat",brain:"codex",permissionMode:"plan",extraArgs:[],notifySubscribe:false,
+        launch:{command:config.executable,args:[],cwd:config.checkout,model:coordinator?.model??config.astra.model,backend:"codex",systemPrompt:"統括として必須仕様を読み、利用者の目的を契約案へまとめる。Taskの開始は登録済みTaskの操作だけを使う。追加のCLI、別チャット、隠れた子agentを起動しない。"}};
+      await startupTrace.measure("master-admission",()=>projectConfiguration!.admit(bootConfiguration!.hash,()=>startMasterChatSession(spec,{...codexMasterLaunchOptions({masterId:spec.id,model:spec.launch.model,extraArgs:[]},
+        {...process.env,EBI_CODEX_READ_ONLY_MASTER:"1",EBI_CODEX_APP_SERVER_EXE:config.executable,EBI_CODEX_MASTER_EFFORT:coordinator?.effort??config.astra.effort}),requiredModels:versionedStartup?.requiredModels??setupStartup!.requiredModels})));
+      if(shuttingDown)return;
       setupModelsVerified=true;
+      startupTrace.point("execution-ready");
       broadcast({type:"capabilities",supervisor:!managedTasksOnly&&supervisor.enabled,reviews:reviewService!==null,tasks:taskService!==null,taskAuthoring:taskAuthoringService!==null,projectSetup:!!authConfig.token,managedTasksOnly,codexConversations:storageMode==="indexed",conversationAuthority:storageConsole?.registrationSha256});
       return;
     }
@@ -1961,7 +2231,7 @@ async function startFixedEbi(): Promise<void> {
     if(managedTasksOnly)for(const spec of specs){
       if(spec.kind!=="master"||spec.ui!=="chat"||spec.brain!=="codex")
         throw Error("Task環境では旧CLIの固定担当を起動できません。共有実行枠を使うCodexチャットを設定してください。");
-      codexMasterLaunchOptions({model:spec.launch.model,extraArgs:spec.extraArgs});
+      codexMasterLaunchOptions({masterId:spec.id,model:spec.launch.model,extraArgs:spec.extraArgs});
     }
     if (specs.length === 0) {
       console.log(`[ebi-team] 固定エビ: なし（${CONFIG_PATH} 未配置または fixedEbi 空）`);
@@ -1978,6 +2248,7 @@ async function startFixedEbi(): Promise<void> {
     );
     if (ptySpecs.length > 0) fixedEbi.start(ptySpecs, handlers);
     for (const spec of chatSpecs) {
+      if(shuttingDown)return;
       await startMasterChatSession(spec).catch((err) => {
         console.warn(`[ebi-team] master（chat）の起動に失敗:`, err);
         broadcast({
@@ -1988,7 +2259,8 @@ async function startFixedEbi(): Promise<void> {
       });
     }
   } catch (err) {
-    if(setupStartup&&!storageMaintenance&&!storageStartupHeld&&!configurationStartupHeld)setupActivationError="担当モデル・ログイン・起動設定を確認できないため保留しています。現在の設定とサーバーの起動状態を確認してください。";
+    if(shuttingDown)return;
+    if(setupStartup&&!storageMaintenance&&!storageStartupHeld&&!configurationStartupHeld)setupActivationError=projectSetupMasterStartupMessage(err)??"担当モデル・ログイン・起動設定を確認できないため保留しています。現在の設定とサーバーの起動状態を確認してください。";
     if(managedTasksOnly)broadcast({type:"notice",id:"fixed-startup",text:"統括の起動設定を確認できません。Task環境では旧CLIの担当を起動せず、作業一覧の登録済みTaskを使用します。"});
     console.warn(`[ebi-team] 固定エビ config の読み込みに失敗:`, err);
   }
@@ -2083,16 +2355,23 @@ async function loadAndApplySupervisorEngine(): Promise<void> {
 
 // spawn 要求（WS / 制御API いずれも）を受け付ける前にカスタム役割・許可リスト・
 // バックエンド既定を確定させる。
-await loadAndApplyBackendSettings();
-await loadAndRegisterCustomRoles();
-await loadAndApplyDevChannelsAllowlist();
-await loadAndApplySupervisorEngine();
+await startupTrace.measure("backend-settings",loadAndApplyBackendSettings);
+await startupTrace.measure("custom-roles",loadAndRegisterCustomRoles);
+await startupTrace.measure("dev-channel-settings",loadAndApplyDevChannelsAllowlist);
+await startupTrace.measure("supervisor-settings",loadAndApplySupervisorEngine);
 
 // 前回終了時に開いていた viewer を復元する（fail-soft: 個別エントリの失敗は warn して掃除）。
-const viewerRestore = await viewerRegistry.restore();
+const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegistry.restore());
 
 // ===== 起動 / 終了処理 =====
 httpServer.listen(PORT, HOST, () => {
+  if(shuttingDown)return;
+  startupTrace.point("http-listening");
+  // Restore only the already-selected subscription, once, after HTTP is up.
+  // The connection owner drains this work on shutdown; no Task is dispatched.
+  if (codexSubscription) void codexSubscription.restoreSavedAccount().catch(() => {
+    console.warn("[ebi-team] 保存済みサブスク接続の復帰を保留しました。接続画面で状態を確認してください。自動再送はしていません。");
+  });
   console.log(`[ebi-team] サーバ起動: http://${HOST}:${PORT}  (WS: ws://${HOST}:${PORT}/ws)`);
   if (loadedEnvKeys.length > 0) {
     // キー名のみ表示（値・トークンは出さない）。
@@ -2138,22 +2417,28 @@ httpServer.listen(PORT, HOST, () => {
     },
   });
   // 固定エビの自動起動（非同期・失敗してもサーバは継続）。
-  void startFixedEbi();
+  fixedEbiStartup = startFixedEbi();
 });
 
-let shuttingDown = false;
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
-  const operationsClosed = Promise.allSettled([taskService?.close(),
-    integrationExecutionService?.close(), integrationReviewService?.close(),masterSession?.stop()]);
+  // Stop existing owners immediately, then drain the whole fixed startup too:
+  // it may still own configuration admission or result-display storage reads.
+  const operationsClosed = Promise.allSettled([fixedEbiStartup,task3Execution?.close(),task3Startup?.close(),taskService?.close(),
+    integrationExecutionService?.close(), integrationReviewService?.close(),masterSession?.stop(),accountIdentityService.stop(),codexSubscription?.stop()]);
   console.log("\n[ebi-team] 終了処理: 全 agent を kill します");
   // 固定エビの監視を先に止め、kill による exit で再起動が走らないようにする。
   fixedEbi.stop();
   // chat master（PTY を持たない）は registry.killAll() の対象外なので個別に止める。
   registry.killAll();
   for (const ws of clients) ws.close();
-  httpServer.close(() => { clearTimeout(closeConnections);void operationsClosed.then(() => process.exit(0)); });
+  httpServer.close(() => { clearTimeout(closeConnections);void operationsClosed.then(results => {
+    const failed = results.some(result => result.status === "rejected") ||
+      !masterStorageReadyForShutdown(storageHostLease && storageHostLeaseRoot(storageHostLease.root));
+    if(failed)console.error("[ebi-team] 終了処理の完了を確認できません。元の保存記録を保持し、次回起動時に状態を確認してください。");
+    process.exit(failed?1:0);
+  }); });
   // Close only this server's connections after the grace period. A storage
   // helper may still be committing: elapsed time cannot authorize process exit.
   const closeConnections=setTimeout(()=>{for(const ws of clients)ws.terminate();httpServer.closeAllConnections();},5000);

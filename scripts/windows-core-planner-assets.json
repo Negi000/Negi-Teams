@@ -1,0 +1,9 @@
+{
+  "file": "negi-resident-master-app-server-v67.exe",
+  "bytes": 275412992,
+  "sha256": "b30a51cbcd6b62bf2089140b0fce6e25af723675005eb9212e9a4dae4ad873bc",
+  "notices": [
+    { "file": "LICENSE", "bytes": 10926, "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc" },
+    { "file": "NOTICE", "bytes": 242, "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915" }
+  ]
+}

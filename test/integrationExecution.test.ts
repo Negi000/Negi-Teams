@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { lstat, readFile, readdir } from "node:fs/promises";
@@ -25,6 +26,43 @@ async function predecessors(f: Awaited<ReturnType<typeof setup>>) {
   for(const id of ids)assert.equal((await until(()=>f.tasks.snapshot(id),v=>!v.live&&v.status!=="queued")).status,"ready_for_review");
   return ids;
 }
+
+test("source revocation waits until signed integration result and review publication finish", async () => {
+ const f = await setup(); let service: LocalIntegrationExecutionService | undefined, release = () => {};
+ try {
+  const reviews = await LocalReviewService.open({ storageRoot: join(f.root, "reviews"), writableRoots: [], cases: [] });
+  await f.tasks.connectReviews(reviews);
+  const ids = await predecessors(f), source = await f.tasks.snapshot(ids[0]), sourceReview = await reviews.snapshot(source.reviewId!);
+  await reviews.accept(sourceReview.id, sourceReview.artifactSha256, randomUUID());
+  service = await LocalIntegrationExecutionService.open(f.authoring, f.tasks, reviews);
+  let arrived = () => {};
+  const barrier = new Promise<void>(r => arrived = r), gate = new Promise<void>(r => release = r);
+  const register = reviews.registerPinnedResult.bind(reviews);
+  reviews.registerPinnedResult = async (...args: Parameters<typeof register>) => {
+    if (args[0].id.startsWith("integration-")) { arrived(); await gate; }
+    return register(...args);
+  };
+  const preview = await service.preview("docs-project", ids), started = await service.start("docs-project", ids, preview.hash, randomUUID());
+  await barrier;
+  let revoked = false;
+  // This branch starts in the test's context, outside the publication lease.
+  const revoke = reviews.revoke(sourceReview.id, sourceReview.artifactSha256, randomUUID(), "Concurrent fixture withdrawal").then(async () => {
+    revoked = true;
+    const directory = join(f.root, "authoring", "integrations", started.id), output = join(directory, "output");
+    for (const name of ["integration-review-result.md", "integration-review-manifest.json", "integration-review.jsonl"])
+      assert.ok((await readFile(join(output, name))).length);
+    assert.equal(JSON.parse(await readFile(join(directory, "result.json"), "utf8")).status, "ready_for_review");
+    assert.ok(reviews.list().some(item => item.id.startsWith("integration-")));
+  });
+  await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(revoked, false);
+  release(); await revoke;
+  const result = await until(() => service!.snapshot(started.id), value => !value.live);
+  assert.equal(result.status, "ready_for_review"); assert.ok(result.reviewId);
+  assert.equal((await reviews.snapshot(result.reviewId!)).canAccept, false);
+  assert.equal((await f.tasks.registeredScheduler(f.config.schedulerPath).read()).state?.entries.find(item => item.work.id === started.id)?.status, "verified");
+  reviews.registerPinnedResult = register;
+ } finally { release(); await service?.close(); await f.close(); }
+});
 
 test("normal integration HTTP creates only its own worktree, preserves sources, stops queued work, restores without replay and resumes into signed review/baseline",async()=>{
  const f=await setup();let service:LocalIntegrationExecutionService|null=null,restoredTasks:LocalTaskService|null=null;
@@ -75,7 +113,19 @@ test("normal integration HTTP creates only its own worktree, preserves sources, 
    assert.match(String(await lateStop),/already settled/);
    assert.equal(await lstat(join(f.root,"authoring","integrations",second.id,"stop-request.json")).then(()=>true).catch(()=>false),false);
    await registrationBarrier;const publishing=await service.snapshot(second.id);
-   assert.equal(publishing.status,"verifying");assert.equal(publishing.reviewId,null);assert.equal(publishing.live,true);releaseRegistration();
+   assert.equal(publishing.status,"verifying");assert.equal(publishing.reviewId,null);assert.equal(publishing.live,true);
+   // Delay only this snapshot's scheduler read while real review publication
+   // completes. Background registration/other readers must remain unblocked.
+   const snapshotScope=new AsyncLocalStorage<boolean>(),read=FileScheduler.prototype.read;
+   let readEntered=()=>{},releaseRead=()=>{},blocked=false;
+   const readBarrier=new Promise<void>(r=>readEntered=r),readGate=new Promise<void>(r=>releaseRead=r);
+   FileScheduler.prototype.read=async function(){const value=await read.call(this);if(snapshotScope.getStore()){
+    if(!blocked){blocked=true;readEntered();await readGate}}return value};
+   try{
+    const waiting=snapshotScope.run(true,()=>service!.snapshot(second.id));await readBarrier;releaseRegistration();
+    await until(()=>service!.snapshot(second.id),v=>!v.live&&v.status==="ready_for_review");releaseRead();
+    const current=await waiting;assert.equal(current.status,"ready_for_review");assert.equal(current.live,false);assert.ok(current.reviewId);
+   }finally{releaseRead();FileScheduler.prototype.read=read}
   }finally{release();releaseRegistration();reviews.registerPinnedResult=register;FileScheduler.prototype.append=append;await other.close();await new Promise<void>((r,j)=>http.close(e=>e?j(e):r()))}
   const settled=await until(()=>service!.snapshot(second.id),v=>!v.live&&v.status!=="queued");assert.equal(settled.status,"ready_for_review",await readFile(join(f.root,"authoring","integrations",second.id,"error.json"),"utf8").catch(()=>JSON.stringify(settled)));assert.ok(settled.reviewId);assert.equal(settled.error,null);
   const review=await reviews.snapshot(settled.reviewId!);assert.equal(review.status,"awaiting_review");assert.equal(review.canAccept,true);assert.equal(review.integration?.sources.length,2);

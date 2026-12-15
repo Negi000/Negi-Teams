@@ -29,12 +29,20 @@ export type VaultRunConfig = VaultRunBase & (
     /** The configured Luna profile is the fixed baseline; absent means explicit. */
     lunaPolicy?: "approved-policy/1" }
 );
+/** Versioned executions must enter their own participant gates. Even a mixed
+ * document containing legacy aliases cannot be interpreted as a V1 run. */
+export function assertLegacyVaultRunConfig(value: unknown): void {
+  const row = object(value);
+  if (!row || "schema" in row) throw Error("Versioned Task execution requires its registered participants; legacy execution is held");
+}
 export function vaultWorker(config: VaultRunConfig) {
+  assertLegacyVaultRunConfig(config);
   return config.taskMode === "read_only_research"
     ? { role: "luna" as const, profile: config.luna, checkoutMode: "read" as const }
     : { role: "sol" as const, profile: config.sol, checkoutMode: "write" as const };
 }
 export function assertVaultWorkerContract(config: VaultRunConfig, contract: { taskClass?: string }): void {
+  assertLegacyVaultRunConfig(config);
   if ((config.taskMode === "read_only_research") !== (contract.taskClass === "read_only_research"))
     throw Error("Read-only research requires its explicit Luna configuration and Vault task class");
   if ((config.taskMode === "integration_resolution") !== (contract.taskClass === "integration_resolution") ||
@@ -44,6 +52,7 @@ export function assertVaultWorkerContract(config: VaultRunConfig, contract: { ta
 /** Replays keep the original selection; current activation/rollback is irrelevant. */
 export function assertTaskWorkerProfileRegistration(config: VaultRunConfig,
   contract: { workerProfileSelection?: TaskWorkerProfileSelection }): void {
+  assertLegacyVaultRunConfig(config);
   const selected = contract.workerProfileSelection;
   if(config.lunaPolicy ? !selected || !validTaskWorkerProfileSelection(selected) ||
       selected.defaultProfile.model !== config.luna!.model || selected.defaultProfile.effort !== config.luna!.effort :
@@ -75,6 +84,7 @@ function role(value: unknown, name: string): { model: string; effort: string } {
 export function parseVaultRunConfig(value: unknown): VaultRunConfig {
   const row = object(value);
   if (!row) throw new Error("Vault run config must be an object");
+  assertLegacyVaultRunConfig(row);
   // No Sol alias is serialized for a read-only run. Historical parsers require
   // sol and therefore reject this registration rather than grant write access.
   const readOnly = row.taskMode === "read_only_research";
@@ -84,6 +94,23 @@ export function parseVaultRunConfig(value: unknown): VaultRunConfig {
   const worker = readOnly ? { taskMode: "read_only_research" as const, luna: role(row.luna, "luna"),
     ...(row.lunaPolicy === "approved-policy/1" ? { lunaPolicy: "approved-policy/1" as const } : {}) } : { sol: role(row.sol, "sol"),
       ...(row.taskMode === "integration_resolution" ? { taskMode:"integration_resolution" as const } : {}) };
+  const common = parseVaultRunSupport(row);
+  if(row.taskMode==="integration_resolution"&&!common.approvedPlan)throw Error("Resolution configuration requires a signed approved plan");
+  // Preserve the exact V1 serialization order and omission rules: old signed
+  // approvals and config hashes must remain valid after adding V2 readers.
+  return { executable: common.executable, checkout: common.checkout, vault: common.vault,
+    snapshot: common.snapshot, outputDir: common.outputDir, schedulerPath: common.schedulerPath,
+    runId: common.runId, astra: role(row.astra, "astra"), ...worker,
+    verification: common.verification, resources: common.resources,
+    ...(common.approvedPlan ? { approvedPlan: common.approvedPlan } : {}) };
+}
+
+export type VaultRunSupport = Omit<VaultRunBase, "astra">;
+/** Shared path/verification validation only; role schemas remain separate.
+ * Calling this parser does not authenticate a contract or authorize dispatch. */
+export function parseVaultRunSupport(value: unknown): VaultRunSupport {
+  const row = object(value);
+  if (!row) throw Error("Vault run support must be an object");
   if (!Array.isArray(row.verification) || row.verification.length > 10 ||
       !Array.isArray(row.resources) || row.resources.length > 20) {
     throw new Error("Vault run verification/resources invalid");
@@ -120,13 +147,11 @@ export function parseVaultRunConfig(value: unknown): VaultRunConfig {
       throw new Error("Approved Task plan identity invalid");
     approvedPlan = { proofDirectory: path(plan.proofDirectory, "approvedPlan.proofDirectory"), requestId: plan.requestId };
   }
-  if(row.taskMode==="integration_resolution"&&!approvedPlan)throw Error("Resolution configuration requires a signed approved plan");
   return { executable: path(row.executable, "executable"),
     checkout: path(row.checkout, "checkout"), vault: path(row.vault, "vault"),
     snapshot: path(row.snapshot, "snapshot"), outputDir: path(row.outputDir, "outputDir"),
     schedulerPath: path(row.schedulerPath, "schedulerPath"),
-    runId: label(row.runId, "runId"), astra: role(row.astra, "astra"),
-    ...worker, verification, resources, ...(approvedPlan ? { approvedPlan } : {}) };
+    runId: label(row.runId, "runId"), verification, resources, ...(approvedPlan ? { approvedPlan } : {}) };
 }
 
 /** A CLI run can only claim mechanical coverage for explicitly mapped contract checks. */
@@ -169,12 +194,13 @@ async function canonicalDestination(raw: string, kind: "file" | "directory"): Pr
 /** Stable catalog identity, shared by CLI and GUI. Preserve the configured
  * executable spelling for historical request hashes; dereference it only at launch. */
 export async function canonicalVaultRunRegistration(raw:VaultRunConfig):Promise<VaultRunConfig>{
+  assertLegacyVaultRunConfig(raw);
   return {...structuredClone(raw),checkout:await realpath(raw.checkout),vault:await realpath(raw.vault),
     outputDir:await canonicalDestination(raw.outputDir,"directory"),schedulerPath:await canonicalDestination(raw.schedulerPath,"file")};
 }
 
 /** Reject local logs and generated artifacts inside the model's writable tree. */
-export async function assertVaultRunOutputPaths(config: VaultRunConfig): Promise<void> {
+export async function assertVaultRunOutputPaths(config: Pick<VaultRunConfig, "checkout" | "vault" | "outputDir" | "schedulerPath">): Promise<void> {
   const checkout = await realpath(config.checkout);
   const vault = await realpath(config.vault);
   const output = await canonicalDestination(config.outputDir, "directory");

@@ -1,0 +1,49 @@
+{
+  "schema": "negi-account-runtime-package/1",
+  "packageId": "negi-account-v14-win-x64",
+  "platform": "win32",
+  "architecture": "x64",
+  "executable": "bin/negi-account-host.exe",
+  "imageSha256": "429b406de351ed4b0fbc0ab681f9ab4b1ece51343f64aadbe899ee6f1fec6b7a",
+  "imageSizeBytes": 274948608,
+  "upstreamCommit": "740e5af33c71225640e0c1c1555c514c2c93ab74",
+  "cargoLockSha256": "5b11bc0ebc63fbb19d3337c6df4958d9efa5484fbce037aaafea29056a7f5e9f",
+  "protocolAbi": "negi-isolated-app-server/3",
+  "descriptor": "negi-isolated-app-server/3;tools=;metadata=current-selection-v1;account=backend-single-get-v1",
+  "args": [
+    "--tools",
+    "[]",
+    "--verify-account"
+  ],
+  "capabilities": [
+    "account-identity-single-get"
+  ],
+  "modelTurnsEnabled": false,
+  "provenance": [
+    {
+      "path": "provenance/source-manifest.json",
+      "sha256": "782a8393d3c8d5ca0ad9a61b423ffbdcc784bd6b2e03da055d316533d9e27e10",
+      "sizeBytes": 1804222
+    },
+    {
+      "path": "provenance/source-delta-manifest.json",
+      "sha256": "1aad9e1f1dd560caaffe74f9c1de44a0b78dbcf56334db237d40fcac2fa0b1a9",
+      "sizeBytes": 5530
+    },
+    {
+      "path": "provenance/fork-verification.json",
+      "sha256": "aeeb644ebbe7171b7ca180216f143e3c0a759ab965a4b3400d127c04d49e7259",
+      "sizeBytes": 1823
+    },
+    {
+      "path": "provenance/build-record.json",
+      "sha256": "c5abae7cc17ef3ca5f0e832055093cacd1d991df90abdbd592c30045486f2ae4",
+      "sizeBytes": 9279
+    },
+    {
+      "path": "provenance/UPSTREAM-LICENSE",
+      "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+      "sizeBytes": 10926
+    }
+  ]
+}

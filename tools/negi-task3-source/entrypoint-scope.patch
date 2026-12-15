@@ -1,0 +1,621 @@
+--- a/codex-rs/app-server/Cargo.toml
++++ b/codex-rs/app-server/Cargo.toml
+@@ -15,6 +15,10 @@
+ [[bin]]
+ name = "negi-task-app-server"
+ path = "src/bin/negi_task_host.rs"
++
++[[bin]]
++name = "negi-task3-app-server"
++path = "src/bin/negi_task3_host.rs"
+ 
+ [[bin]]
+ name = "codex-app-server-test-notify-capture"
+--- a/codex-rs/app-server/src/lib.rs
++++ b/codex-rs/app-server/src/lib.rs
+@@ -129,6 +129,7 @@
+ mod models;
+ mod models_refresh_worker;
+ mod negi_task_policy;
++mod negi_task3_scope;
+ mod notification_media;
+ mod otel_reloader;
+ mod outgoing_message;
+--- a/codex-rs/app-server/src/negi_task_policy.rs
++++ b/codex-rs/app-server/src/negi_task_policy.rs
+@@ -6,7 +6,10 @@
+ use serde_json::{Value, json};
+ use std::path::Path;
+ 
+-pub(crate) fn request_allowed(request: &ClientRequest) -> bool {
++pub(crate) fn request_allowed(request: &ClientRequest, connection: u64) -> bool {
++    if codex_core::negi_isolation::get().is_some_and(|policy| policy.task3_policy().is_some()) {
++        return crate::negi_task3_scope::request_allowed(request, connection);
++    }
+     let Some(checkout) = codex_core::negi_isolation::get().and_then(|p| p.task_checkout()) else {
+         return true;
+     };
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -902,6 +902,7 @@
+         connection_id: ConnectionId,
+         session_state: &ConnectionSessionState,
+     ) {
++        crate::negi_task3_scope::connection_closed(connection_id.0);
+         session_state.rpc_gate.close().await;
+         self.account_processor
+             .gateway_connection_closed(connection_id);
+@@ -978,7 +979,7 @@
+                 data: None,
+             });
+         }
+-        if !crate::negi_task_policy::request_allowed(&codex_request) {
++        if !crate::negi_task_policy::request_allowed(&codex_request, connection_request_id.connection_id.0) {
+             return Err(JSONRPCErrorError {
+                 code: -32602,
+                 message: "Request outside fixed Task execution contract".into(),
+--- a/codex-rs/app-server/src/request_processors/thread_processor.rs
++++ b/codex-rs/app-server/src/request_processors/thread_processor.rs
+@@ -532,6 +532,7 @@
+         client_mcp_extensions: ClientMcpExtensions,
+         request_context: RequestContext,
+     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        let task3_claim = crate::negi_task3_scope::begin_thread(request_id.connection_id.0, &params)?;
+         self.thread_start_inner(
+             request_id,
+             params,
+@@ -539,6 +540,7 @@
+             app_server_client_version,
+             client_mcp_extensions,
+             request_context,
++            task3_claim,
+         )
+         .await
+         .map(|()| None)
+@@ -1132,6 +1134,7 @@
+         app_server_client_version: Option<String>,
+         client_mcp_extensions: ClientMcpExtensions,
+         request_context: RequestContext,
++        task3_claim: Option<crate::negi_task3_scope::Claim<'static>>,
+     ) -> Result<(), JSONRPCErrorError> {
+         let ThreadStartParams {
+             model,
+@@ -1253,6 +1256,7 @@
+                 experimental_raw_events,
+                 request_trace,
+                 initial_config_warnings,
++                task3_claim,
+             )
+             .await
+             {
+@@ -1335,6 +1339,7 @@
+         experimental_raw_events: bool,
+         request_trace: Option<W3cTraceContext>,
+         initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
++        task3_claim: Option<crate::negi_task3_scope::Claim<'static>>,
+     ) -> Result<(), JSONRPCErrorError> {
+         let thread_start_started_at = std::time::Instant::now();
+         let requested_cwd = typesafe_overrides.cwd.clone();
+@@ -1467,6 +1472,7 @@
+         if !selected_capability_roots.is_empty() {
+             thread_extension_init.insert(selected_capability_roots);
+         }
++        if let Some(claim) = task3_claim.as_ref() { claim.ensure_live()?; }
+         let mut start_options = StartThreadOptions::new(config);
+         let reserved_thread_id = if start_options.config.ephemeral {
+             None
+@@ -1485,6 +1491,7 @@
+         };
+         let thread_id = reserved_thread_id
+             .unwrap_or_else(|| listener_task_context.thread_manager.reserve_thread_id());
++        if let Some(claim) = task3_claim.as_ref() { claim.reserve_thread(&thread_id.to_string())?; }
+         start_options.reserved_thread_id = Some(thread_id);
+         // Startup can prewarm the Responses socket before start_thread returns.
+         // Register the creating client first so that handshake can request attestation.
+@@ -1635,6 +1642,9 @@
+             reasoning_effort: config_snapshot.reasoning_effort,
+             multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
+         };
++        // Bind the actual native-created ID before either the reply or started
++        // notification is visible. A lost reply cannot create another thread.
++        if let Some(claim) = task3_claim { claim.bind_native(&thread.id)?; }
+         let notif = thread_started_notification(thread);
+         listener_task_context
+             .outgoing
+--- a/codex-rs/app-server/src/request_processors/turn_processor.rs
++++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
+@@ -179,12 +179,14 @@
+         app_server_client_name: Option<String>,
+         app_server_client_version: Option<String>,
+     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        let task3_claim = crate::negi_task3_scope::begin_turn(request_id.connection_id.0, &params)?;
+         validate_user_input_image_urls(&params.input)?;
+         self.turn_start_inner(
+             request_id,
+             params,
+             app_server_client_name,
+             app_server_client_version,
++            task3_claim,
+         )
+         .await
+         .map(|response| Some(response.into()))
+@@ -269,6 +271,7 @@
+         request_id: &ConnectionRequestId,
+         params: TurnInterruptParams,
+     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        crate::negi_task3_scope::begin_interrupt(request_id.connection_id.0, &params.thread_id, &params.turn_id)?;
+         let result = self.turn_interrupt_inner(request_id, params).await;
+         if let Err(error) = &result {
+             self.track_error_response(request_id, error, /*error_type*/ None);
+@@ -526,6 +529,7 @@
+         params: TurnStartParams,
+         app_server_client_name: Option<String>,
+         app_server_client_version: Option<String>,
++        task3_claim: Option<crate::negi_task3_scope::Claim<'static>>,
+     ) -> Result<TurnStartResponse, JSONRPCErrorError> {
+         let (thread_id, thread) =
+             self.load_thread(&params.thread_id)
+@@ -649,6 +653,8 @@
+             )
+             .await?;
+ 
++        let request_trace = self.request_trace_context(&request_id).await;
++        if let Some(claim) = task3_claim.as_ref() { claim.ensure_live()?; }
+         let submission = thread
+             .start_or_steer_turn(
+                 TurnInputRequest::new(input)
+@@ -664,7 +670,7 @@
+                     })
+                     .with_additional_context(additional_context)
+                     .with_responses_metadata(params.responsesapi_client_metadata)
+-                    .with_trace(self.request_trace_context(&request_id).await),
++                    .with_trace(request_trace),
+             )
+             .await
+             .map_err(|err| {
+@@ -691,6 +697,11 @@
+                 return Err(error);
+             }
+         };
++
++        if let Some(claim) = task3_claim {
++            if !started { return Err(invalid_request("Task3 cannot steer an existing native turn")); }
++            claim.bind_native(&turn_id)?;
++        }
+ 
+         if turn_has_input && started {
+             let config_snapshot = thread.config_snapshot().await;
+--- a/codex-rs/app-server/src/bin/negi_task_host.rs
++++ b/codex-rs/app-server/src/bin/negi_task_host.rs
+@@ -25,7 +25,7 @@
+ fn invalid() -> io::Error {
+     io::Error::other("Task runtime path/environment contract invalid")
+ }
+-fn device_component(part: &str) -> bool {
++pub(crate) fn device_component(part: &str) -> bool {
+     let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+         || ["COM", "LPT"].into_iter().any(|prefix| {
+@@ -33,11 +33,11 @@
+                 .is_some_and(|s| matches!(s.as_bytes(), [b'1'..=b'9']))
+         })
+ }
+-fn path_identity(path: &Path) -> io::Result<String> {
++pub(crate) fn path_identity(path: &Path) -> io::Result<String> {
+     let text = path.to_str().ok_or_else(invalid)?;
+     Ok(text.strip_prefix(r"\\?\").unwrap_or(text).to_lowercase())
+ }
+-fn canonical_directory(path: &Path) -> io::Result<()> {
++pub(crate) fn canonical_directory(path: &Path) -> io::Result<()> {
+     let text = path.to_str().ok_or_else(invalid)?;
+     if !path.is_absolute()
+         || text.encode_utf16().count() > 4096
+@@ -72,7 +72,7 @@
+     }
+     Ok(())
+ }
+-fn overlap(a: &Path, b: &Path) -> io::Result<bool> {
++pub(crate) fn overlap(a: &Path, b: &Path) -> io::Result<bool> {
+     let a = path_identity(a)?;
+     let b = path_identity(b)?;
+     Ok(a == b || a.starts_with(&(b.clone() + "\\")) || b.starts_with(&(a + "\\")))
+@@ -153,6 +153,13 @@
+     // and never falls through to credential or provider initialization.
+     codex_arg0::dispatch_negi_task_helpers();
+     let args = Args::parse();
++    run_task(args.runtime_home, args.checkout, None)
++}
++
++/// Shared startup only; the distinct /3 binary must supply the captured policy
++/// bytes and their argv-bound digest. Legacy /2 never supplies either value.
++pub(crate) fn run_task(runtime_home: PathBuf, checkout: PathBuf, task3: Option<(&[u8], &str)>) -> anyhow::Result<()> {
++    let args = Args { runtime_home, checkout };
+     let source = capture_paths(&args)?;
+     codex_sandboxing::validate_negi_task_private_roots(&source, &args.runtime_home)?;
+     let shell = Path::new(codex_sandboxing::NEGI_TASK_WINDOWS_SHELL);
+@@ -166,12 +173,12 @@
+     // Prove the required native backend capability before any auth/config read.
+     codex_sandboxing::require_windows_mxc_deny_paths()?;
+     let helper = std::env::current_exe()?;
+-    codex_core::negi_isolation::install_task_execution(
+-        source.clone(),
+-        args.runtime_home.clone(),
+-        args.checkout,
+-        helper,
+-    )?;
++    match task3 {
++        Some((bytes, sha256)) => codex_core::negi_isolation::install_task3_execution(
++            source.clone(), args.runtime_home.clone(), args.checkout, helper, bytes, sha256)?,
++        None => codex_core::negi_isolation::install_task_execution(
++            source.clone(), args.runtime_home.clone(), args.checkout, helper)?,
++    }
+     codex_login::negi_subscription::install_task_source(source)?;
+     codex_core::negi_isolation::verify_tool_registration()?;
+     // Native /4 attests the initial source CODEX_HOME. The frozen Task contract
+--- /dev/null
++++ b/codex-rs/app-server/src/negi_task3_scope.rs
+@@ -0,0 +1,267 @@
++//! One process, one native-created thread and one submitted turn. No RPC,
++//! disconnect, error or dropped future can rearm a consumed execution claim.
++//! Signed issuer admission and OS/process termination remain separate gates.
++use codex_app_server_protocol::{ClientRequest, JSONRPCErrorError, ThreadStartParams, TurnStartParams};
++use codex_core::negi_task3::NativeTask3Policy;
++use std::sync::{Mutex, OnceLock};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Phase { Fresh, ThreadPending, ThreadReady, TurnPending, TurnStarted, Poisoned }
++#[derive(Debug)]
++struct State {
++    phase: Phase,
++    connection: Option<u64>,
++    thread: Option<String>,
++    turn: Option<String>,
++    interrupt_attempted: bool,
++}
++struct Scope(Mutex<State>);
++impl Scope {
++    fn new() -> Self { Self(Mutex::new(State { phase: Phase::Fresh, connection: None, thread: None, turn: None, interrupt_attempted: false })) }
++    fn claim(&self, connection: u64, thread: Option<&str>) -> Result<Claim<'_>, JSONRPCErrorError> {
++        let mut state = self.0.lock().map_err(|_| rejected())?;
++        let expected = if thread.is_some() { Phase::ThreadReady } else { Phase::Fresh };
++        if state.phase != expected || thread.is_some() &&
++            (state.connection != Some(connection) || state.thread.as_deref() != thread) { return Err(rejected()); }
++        let pending = if thread.is_some() { Phase::TurnPending } else { Phase::ThreadPending };
++        state.connection = Some(connection); state.phase = pending;
++        Ok(Claim { scope: self, connection, pending, bound: false })
++    }
++    fn thread(&self, connection: u64) -> Option<String> {
++        let state = self.0.lock().ok()?;
++        (state.connection == Some(connection)).then(|| state.thread.clone()).flatten()
++    }
++    fn turn(&self, connection: u64, thread: &str) -> Option<String> {
++        let state = self.0.lock().ok()?;
++        (state.connection == Some(connection) && state.thread.as_deref() == Some(thread)).then(|| state.turn.clone()).flatten()
++    }
++    fn can_claim(&self, connection: u64, thread: Option<&str>) -> bool {
++        self.0.lock().is_ok_and(|state| match thread {
++            None => state.phase == Phase::Fresh,
++            Some(id) => state.phase == Phase::ThreadReady && state.connection == Some(connection) && state.thread.as_deref() == Some(id),
++        })
++    }
++    fn can_interrupt(&self, connection: u64, thread: &str, turn: &str) -> bool {
++        self.0.lock().is_ok_and(|state| state.phase == Phase::TurnStarted && !state.interrupt_attempted &&
++            state.connection == Some(connection) && state.thread.as_deref() == Some(thread) && state.turn.as_deref() == Some(turn))
++    }
++    fn interrupt(&self, connection: u64, thread: &str, turn: &str) -> Result<(), JSONRPCErrorError> {
++        let mut state = self.0.lock().map_err(|_| rejected())?;
++        if state.phase != Phase::TurnStarted || state.interrupt_attempted || state.connection != Some(connection) ||
++            state.thread.as_deref() != Some(thread) || state.turn.as_deref() != Some(turn) { return Err(rejected()); }
++        // An ACK is not required to consume this attempt. Cleanup must use the
++        // original owned process if the interrupt outcome cannot be observed.
++        state.interrupt_attempted = true; Ok(())
++    }
++    fn disconnect(&self, connection: u64) {
++        if let Ok(mut state) = self.0.lock() {
++            if state.connection.is_none() || state.connection == Some(connection) {
++                state.connection = Some(connection); state.phase = Phase::Poisoned;
++            }
++        }
++    }
++}
++pub(crate) struct Claim<'a> { scope: &'a Scope, connection: u64, pending: Phase, bound: bool }
++impl Claim<'_> {
++    pub(crate) fn reserve_thread(&self, native_id: &str) -> Result<(), JSONRPCErrorError> {
++        self.ensure_live()?; self.reserve(native_id)
++    }
++    fn reserve(&self, native_id: &str) -> Result<(), JSONRPCErrorError> {
++        let mut state = self.scope.0.lock().map_err(|_| rejected())?;
++        if self.pending != Phase::ThreadPending || state.phase != self.pending ||
++            state.connection != Some(self.connection) || state.thread.is_some() ||
++            native_id.is_empty() || native_id.len() > 1024 || native_id.chars().any(char::is_control) { return Err(rejected()); }
++        state.thread = Some(native_id.to_owned()); Ok(())
++    }
++    pub(crate) fn ensure_live(&self) -> Result<(), JSONRPCErrorError> {
++        live()?;
++        let state = self.scope.0.lock().map_err(|_| rejected())?;
++        if state.phase != self.pending || state.connection != Some(self.connection) { return Err(rejected()); }
++        Ok(())
++    }
++    pub(crate) fn bind_native(self, native_id: &str) -> Result<(), JSONRPCErrorError> {
++        self.ensure_live()?; self.bind(native_id)
++    }
++    fn bind(mut self, native_id: &str) -> Result<(), JSONRPCErrorError> {
++        let mut state = self.scope.0.lock().map_err(|_| rejected())?;
++        if native_id.is_empty() || native_id.len() > 1024 || native_id.chars().any(char::is_control) ||
++            state.phase != self.pending || state.connection != Some(self.connection) { return Err(rejected()); }
++        match self.pending {
++            Phase::ThreadPending => {
++                if state.thread.as_deref() != Some(native_id) { return Err(rejected()); }
++                state.phase = Phase::ThreadReady;
++            },
++            Phase::TurnPending => { state.turn = Some(native_id.to_owned()); state.phase = Phase::TurnStarted; },
++            _ => return Err(rejected()),
++        }
++        self.bound = true; Ok(())
++    }
++}
++impl Drop for Claim<'_> {
++    fn drop(&mut self) {
++        if !self.bound { self.scope.disconnect(self.connection); }
++    }
++}
++static SCOPE: OnceLock<Scope> = OnceLock::new();
++fn scope() -> Option<&'static Scope> {
++    codex_core::negi_isolation::get()?.task3_policy()?;
++    Some(SCOPE.get_or_init(Scope::new))
++}
++fn policy() -> Option<&'static NativeTask3Policy> { codex_core::negi_isolation::get()?.task3_policy() }
++fn rejected() -> JSONRPCErrorError { JSONRPCErrorError { code: -32602, message: "Request outside original native Task3 scope".to_owned(), data: None } }
++fn now() -> Result<u64, JSONRPCErrorError> { SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| rejected())?.as_millis().try_into().map_err(|_| rejected()) }
++fn live() -> Result<(), JSONRPCErrorError> { codex_core::negi_isolation::get().ok_or_else(rejected)?.assert_live().map_err(|_| rejected()) }
++
++/// Called both before initialization dispatch and after RPC queue waiting by
++/// the actual processor claim. This observation itself never consumes a claim.
++pub(crate) fn request_allowed(request: &ClientRequest, connection: u64) -> bool {
++    let (Some(policy), Some(scope)) = (policy(), scope()) else { return false; };
++    let Ok(now) = now() else { return false; };
++    allowed(policy, scope, request, connection, now)
++}
++fn allowed(policy: &NativeTask3Policy, scope: &Scope, request: &ClientRequest, connection: u64, now: u64) -> bool {
++    match request {
++        ClientRequest::ThreadStart { params, .. } => scope.can_claim(connection, None) &&
++            serde_json::to_value(params).is_ok_and(|value| policy.allows_thread(&value, now)),
++        ClientRequest::TurnStart { params, .. } => scope.can_claim(connection, Some(&params.thread_id)) &&
++            serde_json::to_value(params).is_ok_and(|value| policy.allows_turn(&value, &params.thread_id, now)),
++        // Inspection and stop remain available after expiry for the exact
++        // original IDs. Neither operation can issue a new turn or tool call.
++        ClientRequest::TurnInterrupt { params, .. } => scope.can_interrupt(connection, &params.thread_id, &params.turn_id),
++        ClientRequest::ThreadRead { params, .. } => scope.thread(connection).as_deref() == Some(&params.thread_id),
++        ClientRequest::ThreadTurnsList { params, .. } => scope.thread(connection).as_deref() == Some(&params.thread_id),
++        ClientRequest::ThreadItemsList { params, .. } => scope.thread(connection).as_deref() == Some(&params.thread_id) &&
++            params.turn_id.as_deref().is_none_or(|id| scope.turn(connection, &params.thread_id).as_deref() == Some(id)),
++        ClientRequest::GetAccount { params, .. } => !params.refresh_token,
++        ClientRequest::Initialize { .. } | ClientRequest::ModelList { .. } | ClientRequest::ConfigRead { .. } => true,
++        // account/identity/read is a custom native RPC, authenticated by its
++        // separate one-shot account gate before typed dispatch.
++        _ => false,
++    }
++}
++pub(crate) fn begin_thread(connection: u64, params: &ThreadStartParams) -> Result<Option<Claim<'static>>, JSONRPCErrorError> {
++    let Some(scope) = scope() else { return Ok(None); }; live()?;
++    let value = serde_json::to_value(params).map_err(|_| rejected())?;
++    if !policy().ok_or_else(rejected)?.allows_thread(&value, now()?) { return Err(rejected()); }
++    scope.claim(connection, None).map(Some)
++}
++pub(crate) fn begin_turn(connection: u64, params: &TurnStartParams) -> Result<Option<Claim<'static>>, JSONRPCErrorError> {
++    let Some(scope) = scope() else { return Ok(None); }; live()?;
++    let value = serde_json::to_value(params).map_err(|_| rejected())?;
++    let thread = scope.thread(connection).ok_or_else(rejected)?;
++    if !policy().ok_or_else(rejected)?.allows_turn(&value, &thread, now()?) { return Err(rejected()); }
++    scope.claim(connection, Some(&params.thread_id)).map(Some)
++}
++pub(crate) fn begin_interrupt(connection: u64, thread: &str, turn: &str) -> Result<(), JSONRPCErrorError> {
++    match scope() { Some(scope) => scope.interrupt(connection, thread, turn), None => Ok(()) }
++}
++pub(crate) fn connection_closed(connection: u64) { if let Some(scope) = scope() { scope.disconnect(connection); } }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::{Value, json};
++    use sha2::{Digest, Sha256};
++    fn digest(value: &[u8]) -> String { format!("{:x}", Sha256::digest(value)) }
++    fn fixture() -> (NativeTask3Policy, Value, Value) {
++        let sha = "a".repeat(64);
++        let value = json!({"schema":"negi-task3-native-policy/1","runId":"run-1","projectId":"project-1",
++            "claimId":"11111111-1111-5111-8111-111111111111","stepId":"review","roleId":"custom-reviewer",
++            "configSha256":sha,"assignmentHash":sha,"roleDefinitionHash":sha,"bindingHash":sha,"profileHash":sha,
++            "policyHash":sha,"accountRef":format!("account-{sha}"),"providerId":"openai","adapterId":"codex-app-server",
++            "adapterVersion":"negi-codex-task3.1","model":"fixture-model","parameters":{"effort":"high"},
++            "cwd":"D:\\Task3\\checkout","filesystem":"read-only","network":"denied","tools":["view_image"],
++            "instructionsSha256":digest(b"instructions"),"promptSha256":digest(b"fixed prompt"),"requestSha256":sha,"expiresAtUnixMs":2000});
++        let bytes = serde_json::to_vec(&value).unwrap();
++        let policy = NativeTask3Policy::parse(&bytes, &digest(&bytes), 1000).unwrap();
++        let thread = json!({"model":"fixture-model","modelProvider":"openai","cwd":"D:\\Task3\\checkout",
++            "sandbox":"read-only","approvalPolicy":"on-request","approvalsReviewer":"user","ephemeral":false,
++            "baseInstructions":"instructions","config":{"model_reasoning_effort":"high","sandbox_workspace_write":{
++                "network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}}});
++        let turn = json!({"threadId":"native-thread","input":[{"type":"text","text":"fixed prompt","text_elements":[]}],"effort":"high"});
++        (policy, thread, turn)
++    }
++    fn request(method: &str, params: Value) -> ClientRequest { serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap() }
++    fn ready(scope: &Scope) {
++        let claim=scope.claim(1,None).unwrap(); claim.reserve("native-thread").unwrap(); claim.bind("native-thread").unwrap();
++    }
++    #[test]
++    fn native_owned_thread_and_turn_bind_once_to_the_original_connection() {
++        let scope = Scope::new(); let (policy, thread, turn) = fixture();
++        let thread_request = request("thread/start", thread);
++        assert!(allowed(&policy, &scope, &thread_request, 1, 1000));
++        let claim = scope.claim(1, None).unwrap();
++        claim.reserve("native-thread").unwrap();
++        assert!(!allowed(&policy, &scope, &thread_request, 1, 1000));
++        assert!(scope.claim(2, None).is_err()); claim.bind("native-thread").unwrap();
++        let turn_request = request("turn/start", turn);
++        assert!(!allowed(&policy, &scope, &turn_request, 2, 1000));
++        assert!(allowed(&policy, &scope, &turn_request, 1, 1000));
++        scope.claim(1, Some("native-thread")).unwrap().bind("native-turn").unwrap();
++        assert!(!allowed(&policy, &scope, &turn_request, 1, 1000));
++        assert_eq!(scope.turn(1,"native-thread").as_deref(),Some("native-turn"));
++    }
++    #[test]
++    fn dropped_or_failed_claims_poison_without_rearming() {
++        let scope = Scope::new(); drop(scope.claim(1,None).unwrap()); assert!(scope.claim(1,None).is_err());
++        let scope = Scope::new(); ready(&scope);
++        drop(scope.claim(1,Some("native-thread")).unwrap());
++        assert!(scope.claim(1,Some("native-thread")).is_err()); assert!(scope.claim(2,None).is_err());
++        assert_eq!(scope.thread(1).as_deref(),Some("native-thread"));
++    }
++    #[test]
++    fn disconnected_claim_cannot_commit_or_transfer_to_another_connection() {
++        let scope = Scope::new(); let claim=scope.claim(1,None).unwrap();
++        scope.disconnect(2); claim.reserve("native-thread").unwrap(); claim.bind("native-thread").unwrap();
++        let claim=scope.claim(1,Some("native-thread")).unwrap(); scope.disconnect(1);
++        assert!(claim.bind("native-turn").is_err()); assert!(scope.claim(2,None).is_err());
++        assert_eq!(scope.thread(1).as_deref(),Some("native-thread"));
++    }
++    #[test]
++    fn malformed_native_ids_poison_the_claim() {
++        for id in ["", "bad\nthread", "bad\u{85}thread"] {
++            let scope=Scope::new(); let claim=scope.claim(1,None).unwrap(); assert!(claim.reserve(id).is_err()); drop(claim); assert!(scope.claim(1,None).is_err());
++        }
++    }
++    #[test]
++    fn concurrent_claims_have_one_native_owner() {
++        let scope=Scope::new(); let successes=std::sync::atomic::AtomicUsize::new(0);
++        std::thread::scope(|threads| { for _ in 0..16 { threads.spawn(|| { if let Ok(claim)=scope.claim(1,None) { successes.fetch_add(1,std::sync::atomic::Ordering::SeqCst); claim.reserve("native-thread").unwrap(); claim.bind("native-thread").unwrap(); } }); } });
++        assert_eq!(successes.load(std::sync::atomic::Ordering::SeqCst),1);
++    }
++    #[test]
++    fn fixed_policy_prompt_effort_and_deadline_are_rechecked_before_a_claim() {
++        let scope=Scope::new(); let (policy,mut thread,mut turn)=fixture();
++        assert!(!allowed(&policy,&scope,&request("thread/start",thread.clone()),1,2000));
++        thread["model"]=json!("other-model"); assert!(!allowed(&policy,&scope,&request("thread/start",thread),1,1000));
++        ready(&scope);
++        turn["effort"]=json!("low"); assert!(!allowed(&policy,&scope,&request("turn/start",turn.clone()),1,1000));
++        turn["effort"]=json!("high");turn["input"][0]["text"]=json!("changed prompt");
++        assert!(!allowed(&policy,&scope,&request("turn/start",turn),1,1000));
++        assert!(scope.can_claim(1,Some("native-thread")));
++    }
++    #[test]
++    fn inspection_and_one_exact_interrupt_remain_available_after_expiry() {
++        let scope=Scope::new(); let (policy,_,_)=fixture();
++        ready(&scope);
++        scope.claim(1,Some("native-thread")).unwrap().bind("native-turn").unwrap();
++        let interrupt=request("turn/interrupt",json!({"threadId":"native-thread","turnId":"native-turn"}));
++        assert!(allowed(&policy,&scope,&interrupt,1,3000));assert!(!allowed(&policy,&scope,&interrupt,2,3000));
++        assert!(scope.interrupt(1,"native-thread","").is_err());assert!(scope.interrupt(1,"native-thread","foreign").is_err());
++        scope.interrupt(1,"native-thread","native-turn").unwrap();assert!(!allowed(&policy,&scope,&interrupt,1,3000));
++        assert!(allowed(&policy,&scope,&request("thread/read",json!({"threadId":"native-thread"})),1,3000));
++        assert!(!allowed(&policy,&scope,&request("thread/read",json!({"threadId":"foreign"})),1,3000));
++        assert!(!allowed(&policy,&scope,&request("thread/items/list",json!({"threadId":"native-thread","turnId":"foreign"})),1,3000));
++    }
++    #[test]
++    fn reserved_native_thread_cannot_be_replaced_or_made_ready_early() {
++        let scope=Scope::new(); let claim=scope.claim(1,None).unwrap();
++        claim.reserve("native-thread").unwrap();
++        assert!(!scope.can_claim(1,Some("native-thread")));
++        assert!(claim.reserve("foreign-thread").is_err());
++        assert!(claim.bind("foreign-thread").is_err());
++        assert_eq!(scope.thread(1).as_deref(),Some("native-thread"));
++        assert!(scope.claim(1,None).is_err()); assert!(scope.claim(1,Some("native-thread")).is_err());
++    }
++}
+--- /dev/null
++++ b/codex-rs/app-server/src/bin/negi_task3_host.rs
+@@ -0,0 +1,94 @@
++//! Distinct /3 startup. Policy bytes are data, never a signed issuer grant.
++//! Core's model-turn hold stays binding until the remaining admission gates.
++#[path = "negi_task_host.rs"]
++mod legacy_startup;
++
++use clap::Parser;
++use sha2::{Digest, Sha256};
++use std::fs::File;
++use std::io::{self, Read};
++use std::path::{Path, PathBuf};
++use codex_core::negi_task3::MAX_POLICY_BYTES;
++
++#[derive(Parser)]
++#[command(version)]
++struct Args {
++    #[arg(long)] runtime_home: PathBuf,
++    #[arg(long)] checkout: PathBuf,
++    #[arg(long)] policy_path: PathBuf,
++    #[arg(long)] policy_sha256: String,
++}
++fn invalid() -> io::Error { io::Error::other("Task3 startup policy contract invalid") }
++fn read_policy_bytes(path: &Path, expected_sha256: &str) -> io::Result<Vec<u8>> {
++    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(invalid()); }
++    let before = std::fs::symlink_metadata(path)?;
++    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 || before.len() > MAX_POLICY_BYTES as u64 { return Err(invalid()); }
++    #[cfg(windows)] {
++        use std::os::windows::fs::MetadataExt;
++        if before.file_attributes() & 0x400 != 0 { return Err(invalid()); }
++    }
++    let file = File::open(path)?;
++    let mut bytes = Vec::new();
++    file.take(MAX_POLICY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
++    if bytes.len() != before.len() as usize || bytes.len() > MAX_POLICY_BYTES || format!("{:x}",Sha256::digest(&bytes)) != expected_sha256 { return Err(invalid()); }
++    Ok(bytes)
++}
++fn load_policy(args: &Args) -> io::Result<Vec<u8>> {
++    let parent = args.policy_path.parent().ok_or_else(invalid)?;
++    legacy_startup::canonical_directory(parent)?;
++    let leaf = args.policy_path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
++    if leaf.ends_with(['.', ' ']) || leaf.chars().any(|c| c.is_control() || "<>\"|?*:/\\".contains(c)) ||
++        legacy_startup::device_component(leaf) || ["CONIN$","CONOUT$"].contains(&leaf.split('.').next().unwrap_or("").to_ascii_uppercase().as_str()) {
++        return Err(invalid());
++    }
++    let source = std::env::var_os("CODEX_HOME").map(PathBuf::from).ok_or_else(invalid)?;
++    for root in [&source, &args.runtime_home, &args.checkout] {
++        if legacy_startup::overlap(&args.policy_path,root)? { return Err(invalid()); }
++    }
++    if legacy_startup::path_identity(&std::fs::canonicalize(&args.policy_path)?)? != legacy_startup::path_identity(&args.policy_path)? { return Err(invalid()); }
++    read_policy_bytes(&args.policy_path,&args.policy_sha256)
++}
++fn main() -> anyhow::Result<()> {
++    codex_arg0::dispatch_negi_task_helpers();
++    let args = Args::parse();
++    // No auth/config/provider initialization occurs while reading this bounded
++    // argv-pinned policy. The original private credential home is not copied.
++    let bytes = load_policy(&args)?;
++    legacy_startup::run_task(args.runtime_home,args.checkout,Some((&bytes,&args.policy_sha256)))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn negi_task3_cli_requires_the_distinct_policy_arguments() {
++        assert!(Args::try_parse_from(["task3","--runtime-home","D:\\out","--checkout","D:\\repo"]).is_err());
++        let base=["task3","--runtime-home","D:\\out","--checkout","D:\\repo","--policy-path","D:\\launch\\policy.json","--policy-sha256","abcd"];
++        assert!(Args::try_parse_from(base).is_ok());
++        assert!(Args::try_parse_from(base.into_iter().chain(["--model","other"])).is_err());
++    }
++    #[test]
++    fn negi_task3_capture_is_bounded_and_matches_exact_raw_bytes() {
++        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("policy.json");
++        let bytes=b"synthetic raw policy bytes";std::fs::write(&path,bytes).unwrap();
++        let hash=format!("{:x}",Sha256::digest(bytes));
++        assert_eq!(read_policy_bytes(&path,&hash).unwrap(),bytes);
++        assert!(read_policy_bytes(&path,&"0".repeat(64)).is_err());
++        std::fs::write(&path,vec![b'x';MAX_POLICY_BYTES+1]).unwrap();assert!(read_policy_bytes(&path,&hash).is_err());
++        std::fs::write(&path,[]).unwrap();assert!(read_policy_bytes(&path,&hash).is_err());
++    }
++    #[test]
++    fn negi_task3_invalid_digest_is_rejected_before_opening_a_path() {
++        let path=Path::new("absent-file");
++        for hash in ["", "abcd", &"A".repeat(64), &"g".repeat(64)] {
++            assert_eq!(read_policy_bytes(path,hash).unwrap_err().kind(),io::ErrorKind::Other);
++        }
++    }
++    #[cfg(unix)]
++    #[test]
++    fn negi_task3_policy_file_symlink_cannot_be_opened() {
++        let dir=tempfile::tempdir().unwrap();let original=dir.path().join("original");let alias=dir.path().join("alias");
++        std::fs::write(&original,b"synthetic").unwrap();std::os::unix::fs::symlink(&original,&alias).unwrap();
++        assert!(read_policy_bytes(&alias,&format!("{:x}",Sha256::digest(b"synthetic"))).is_err());
++    }
++}

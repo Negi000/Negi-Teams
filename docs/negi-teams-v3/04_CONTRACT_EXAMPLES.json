@@ -1,0 +1,51 @@
+{
+  "note": "Example schemas and demonstration payload only. No actual task was dispatched.",
+  "schema_version": "3.0-proposal",
+  "task": {
+    "task_id": "R1999-ANALYSIS-0042",
+    "project_id": "reverse1999-simulator",
+    "title": "Damage path independent investigation",
+    "origin": "dots",
+    "objective": "Compare unresolved damage-generation routes against available recorded battle evidence",
+    "status": "PROPOSED",
+    "assigned_to": ["codex", "muse"],
+    "required_outputs": ["findings", "evidence_refs", "unresolved_questions"],
+    "requires_owner_approval_for": ["external_secret_transfer", "production_change", "public_release"],
+    "deadline": null,
+    "idempotency_key": "demo-task-0042-v1"
+  },
+  "artifact": {
+    "artifact_id": "ART-0042-01",
+    "task_id": "R1999-ANALYSIS-0042",
+    "source_type": "local_file",
+    "provider": "google_drive",
+    "provider_file_id": null,
+    "name": "battle_events_sample.json",
+    "sha256": null,
+    "bytes": null,
+    "sharing_policy": "private-allowlisted",
+    "classification": "approved_for_external_analysis",
+    "sync_status": "NOT_UPLOADED"
+  },
+  "muse_result": {
+    "task_id": "R1999-ANALYSIS-0042",
+    "producer": "muse",
+    "state": "NOT_RECEIVED",
+    "input_artifact_ids": ["ART-0042-01"],
+    "input_sha256": [],
+    "findings": [],
+    "evidence_refs": [],
+    "unresolved_questions": [],
+    "report_ref": null
+  },
+  "dots_review": {
+    "task_id": "R1999-ANALYSIS-0042",
+    "reviewer": "dots",
+    "state": "REVIEW_PENDING",
+    "base_commit": null,
+    "head_commit": null,
+    "verifications": [],
+    "issues": [],
+    "decision": null
+  }
+}

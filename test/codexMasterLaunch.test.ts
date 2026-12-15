@@ -16,10 +16,12 @@ test("Codex chat master requires explicit read-only opt-in and a pinned executab
       EBI_CODEX_MASTER_EFFORT: "low" } as NodeJS.ProcessEnv;
     assert.throws(() => codexMasterLaunchOptions(spec, env), /READ_ONLY_MASTER=1/);
     const active = { ...env, EBI_CODEX_READ_ONLY_MASTER: "1" };
-    assert.deepEqual(codexMasterLaunchOptions(spec, active), {
+    const { launch, ...options } = codexMasterLaunchOptions(spec, active);
+    assert.equal(typeof launch, "function");
+    assert.deepEqual(options, {
       executable: exe, args: ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "multi_agent_v2",
         "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"'], effort: "low",
-      turnTimeoutMs: 120_000, subscriptionOnly: true,
+      turnTimeoutMs: 120_000, subscriptionOnly: true, toolPolicy: "registered-tools-only",
     });
     assert.throws(() => codexMasterLaunchOptions({ ...spec,
       extraArgs: ["--dangerously-bypass-approvals-and-sandbox"] }, active),

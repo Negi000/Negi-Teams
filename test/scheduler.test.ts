@@ -73,6 +73,10 @@ test("unresolved provider outcomes keep slot and write lock across reload", asyn
     const reopened = new FileScheduler(path);
     assert.equal(await reopened.startNext("blocked-by-unknown"), null);
     assert.equal((await reopened.read()).state?.entries[0]?.status, "needs_reconciliation");
+    const retained = await readFile(path, "utf8");
+    await writeFile(path, retained + JSON.stringify(event("forged-second", { type: "claim", workId: "b" })) + "\n", "utf8");
+    await assert.rejects(reopened.read(), /not eligible for a slot/);
+    await writeFile(path, retained, "utf8");
     await assert.rejects(reopened.append(event("premature", { type: "settle", workId: "a",
       outcome: "verified", evidenceRef: "test:wrong-route", actualCostUsd: null })),
       /matching state/);
@@ -95,9 +99,13 @@ test("failed dependencies block descendants and cannot be presented as verified"
     const state = await scheduler.append(event("a-failed", { type: "settle", workId: "a",
       outcome: "failed", evidenceRef: "test:failure", actualCostUsd: null }));
     assert.deepEqual(state.entries.map((entry) => entry.status), ["failed", "blocked", "blocked"]);
+    await scheduler.append(event("late", { type: "submit", work: work("late", join(dir, "late"), { dependencies: ["c", "a"] }) }));
+    const late = (await scheduler.read()).state?.entries.at(-1);
+    assert.equal(late?.status, "blocked");
+    assert.equal(late?.reason, "dependency c did not verify");
     assert.equal(await scheduler.startNext("nothing"), null);
     await scheduler.append(event("revalidated-a", { type: "revalidate", workId: "a", evidenceRef: "test:corrected-a" }));
-    assert.deepEqual((await scheduler.read()).state?.entries.map((entry) => entry.status), ["verified", "blocked", "blocked"]);
+    assert.deepEqual((await scheduler.read()).state?.entries.map((entry) => entry.status), ["verified", "blocked", "blocked", "blocked"]);
   });
 });
 
@@ -149,6 +157,20 @@ test("planning budget reserves capacity without inventing actual billing", async
   });
 });
 
+test("replay accounts for positive settlement costs after zero-reservation claims", async () => {
+  await withScheduler(async (scheduler, path, dir) => {
+    await scheduler.append(event("config", { type: "configure", maxConcurrent: 1, budgetUsd: 0 }));
+    await scheduler.append(event("a", { type: "submit", work: work("a", join(dir, "a")) }));
+    await scheduler.claim("a", "claim-a");
+    await scheduler.append(event("a-done", { type: "settle", workId: "a", outcome: "verified",
+      evidenceRef: "test:charge", actualCostUsd: 0.01 }));
+    await scheduler.append(event("b", { type: "submit", work: work("b", join(dir, "b")) }));
+    const intact = await readFile(path, "utf8");
+    await writeFile(path, intact + JSON.stringify(event("claim-b", { type: "claim", workId: "b" })) + "\n", "utf8");
+    await assert.rejects(scheduler.read(), /not eligible for a slot/);
+  });
+});
+
 test("concurrent claim attempts cannot exceed one slot", async () => {
   await withScheduler(async (scheduler, _path, dir) => {
     await scheduler.append(event("config", { type: "configure", maxConcurrent: 1, budgetUsd: 0 }));
@@ -183,6 +205,9 @@ test("invalid identity, resource and truncated logs fail closed", async () => {
     await assert.rejects(scheduler.append(event("a", { type: "submit", work: work("different", join(dir, "b")) })),
       /idempotency key/);
     const intact = await readFile(path, "utf8");
+    const duplicate = event("fresh-event-key", { type: "submit", work: work("a", join(dir, "b")) });
+    await writeFile(path, intact + JSON.stringify(duplicate) + "\n", "utf8");
+    await assert.rejects(scheduler.read(), /invalid or duplicate work/);
     await writeFile(path, intact + '{"key":"partial"', "utf8");
     await assert.rejects(scheduler.read(), /incomplete event log tail/);
     assert.equal(await readFile(path, "utf8"), intact + '{"key":"partial"');

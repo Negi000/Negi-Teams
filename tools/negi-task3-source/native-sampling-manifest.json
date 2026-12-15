@@ -1,0 +1,185 @@
+{
+  "schema": "negi-task3-native-sampling-source/1",
+  "applyAfter": "admission-challenge.patch",
+  "applyRoot": "native-source (parent of codex-rs)",
+  "baseSourceFiles": 9016,
+  "resultSourceFiles": 9017,
+  "baseSourceManifestSha256": "c4d1fbdb923651ab86252079798d0335550c6ae18439b5ca0bb25a7eef880eb3",
+  "resultSourceManifestSha256": "1cd930ad0c493f2425022d8c31e1f97f322d92037102d23011ed2c686d753d58",
+  "patch": "native-sampling.patch",
+  "patchSha256": "05b31e08ec9848c97b23fca3c9ade3f83227eeb689ff2a8441751968e222c5de",
+  "files": [
+    {
+      "path": "codex-rs/app-server/src/negi_task3_scope.rs",
+      "beforeSha256": "d74fc647fb9f8c322db56334bb070eb74638b2195111ca3f37d76892dd8bd088",
+      "afterSha256": "48e58168881d3c5980cdeb686cb0312ba46dff0745ebb5eb000b8e3193efe822",
+      "bytes": 18901
+    },
+    {
+      "path": "codex-rs/codex-api/Cargo.toml",
+      "beforeSha256": "41fa3554b49fcfa0bfe7473e20fc41bff9a672bb3fc3da9aa4c1f3835c7e1266",
+      "afterSha256": "afd0f610604995e7a27a9c5519cf0b466ac6603bbc3fce02baac0aa65096810b",
+      "bytes": 1477
+    },
+    {
+      "path": "codex-rs/codex-api/src/endpoint/responses_websocket.rs",
+      "beforeSha256": "0216aa4dc1d9f6760ce121e226183c3ab5589ccaad361d53f49ab5a33793bb3f",
+      "afterSha256": "f1eb8efe095369eb02e39e973da491a5be50eba7798f1883a85739465834ee96",
+      "bytes": 56567
+    },
+    {
+      "path": "codex-rs/core/src/client.rs",
+      "beforeSha256": "0dc38e81d9678d87befe228ba92237d960527671733d9e86e854ba18289b573e",
+      "afterSha256": "35da12b9d8bffbdb31ab3f570c7c2ffc7e45667561e053194fc2ee65b7f1b873",
+      "bytes": 139948
+    },
+    {
+      "path": "codex-rs/core/src/client_common.rs",
+      "beforeSha256": "90707db241ea162fc464bbccbf87b08e143239b338b518a924275e6645bcaa63",
+      "afterSha256": "569c86e18d508f58b58050dfc78fe7ff2ce1289088ca64983af77d0f73b36c6e",
+      "bytes": 6341
+    },
+    {
+      "path": "codex-rs/core/src/client_common_tests.rs",
+      "beforeSha256": "9bde0307f516861209ab3bb27642c24d44d972b75b9944a93eb68a760d2c00d3",
+      "afterSha256": "c5cae641b3284d889bdc97b31a0cdfaf9e3bc5e5640a4868881cc0e612ffdf43",
+      "bytes": 11227
+    },
+    {
+      "path": "codex-rs/core/src/client_tests.rs",
+      "beforeSha256": "72f95ab77ef577d11c59234ee8fbef77e944fe3aaf21e13912193cc054cd65dc",
+      "afterSha256": "be2c3eea259090a3e61b84f2f20c7295b82f1cffa3bfae69387f103d702d6dad",
+      "bytes": 87889
+    },
+    {
+      "path": "codex-rs/core/src/codex_delegate.rs",
+      "beforeSha256": "57523644350d6e0bd5075a9156ae09c7763ecd9a06a62374747a2bf332b8babd",
+      "afterSha256": "e83157cfe8e8cd0550cd8e592ac7e68c5fcbb0aa2cbd5548070c06767746b794",
+      "bytes": 15895
+    },
+    {
+      "path": "codex-rs/core/src/codex_delegate_tests.rs",
+      "beforeSha256": "b8cebab78050d37c7ee621bc68054cb7848f3596667d9ac50d8bafaa8d06b104",
+      "afterSha256": "6a10d610e5882cc3c0198fa0069e8b2fb419ccca3e402ce90852dd778b62b77f",
+      "bytes": 16677
+    },
+    {
+      "path": "codex-rs/core/src/codex_thread.rs",
+      "beforeSha256": "33a87f94277d0c2ba8f3c54955e606cd549a793ef616450a9a320e765d44ae83",
+      "afterSha256": "2fe02f5fa7937043434fb5fa8d46b3fa2335835a52ed18e538c310877b351ed6",
+      "bytes": 48019
+    },
+    {
+      "path": "codex-rs/core/src/compact_remote_v2.rs",
+      "beforeSha256": "c6603055b77d23ebcdc801df12c9c0eafdab77d5447ecd2c2dbf85e9e297ac8f",
+      "afterSha256": "30628c416d3868ebefc3d1abd5ba3a8ae00d1c174a86ce6e6332b98214b613bd",
+      "bytes": 47651
+    },
+    {
+      "path": "codex-rs/core/src/guardian/review_session_setup.rs",
+      "beforeSha256": "d39c23e5a272201454087e6541f132028bc14904dac352a964e6d8b61c4146da",
+      "afterSha256": "e235683bbad834583c7e9ded3148490261f4db617d3a768ddb313128cb14bca4",
+      "bytes": 14793
+    },
+    {
+      "path": "codex-rs/core/src/guardian/review_session_tests.rs",
+      "beforeSha256": "6604fcc0aff4a2fbd92049cba984bef2e2fdddeae228b14499b4e33e63e331c6",
+      "afterSha256": "225751ca23148ffdabc676d2555ffcea11b79793e9f7f7c45046cc901a1171a3",
+      "bytes": 40830
+    },
+    {
+      "path": "codex-rs/core/src/lib.rs",
+      "beforeSha256": "165dc4cccf9f85a7106c4726d21bc822bea08d34ce1110c37b2318957a0469ac",
+      "afterSha256": "997f8d709c5d664113580e521267b35423e681019668cee9c7c6cf80b48eddfd",
+      "bytes": 9006
+    },
+    {
+      "path": "codex-rs/core/src/model_request_tests.rs",
+      "beforeSha256": "5fba113cc9952d6006b28b02df4685b90b0511269b91847f03b629ac884d2c67",
+      "afterSha256": "3f5bbc4cffa5205b04e0f6620466f18d8a182bd5918562f8c71a1ea8fe9cea11",
+      "bytes": 3542
+    },
+    {
+      "path": "codex-rs/core/src/negi_isolation.rs",
+      "beforeSha256": "4b839ef1661645a7306d0553d0e877df81717c38110627154f77b14cf3dd2fd6",
+      "afterSha256": "5d407a7a59bf63b712d5b687d9028de2ad59e7a6cfb9a723408958388949e1fc",
+      "bytes": 56110
+    },
+    {
+      "path": "codex-rs/core/src/negi_task3_sampling.rs",
+      "beforeSha256": null,
+      "afterSha256": "ee43e508d211b7c3605f135ae997f570d28b1ab1c5e4d96390dd569327a885d4",
+      "bytes": 14962
+    },
+    {
+      "path": "codex-rs/core/src/session/extension_interruption_tests.rs",
+      "beforeSha256": "dad62efe2063ad4f042b6d70aa514973d58cec38a7338a66e91e67d6573ac8c2",
+      "afterSha256": "a1e66f6ce9ecc67f08629a765f5635b79d1b1787ba0e57fd4d655bd6f8139f24",
+      "bytes": 3395
+    },
+    {
+      "path": "codex-rs/core/src/session/handlers.rs",
+      "beforeSha256": "fec84df058acac76a723f34435aa53d58d4f96226b094b2d7c5e4e395c65636c",
+      "afterSha256": "14b98497dedd9dec1585b3b22cbadd5d1b2cd88b92970eb513084c5f7ed4cb5f",
+      "bytes": 29074
+    },
+    {
+      "path": "codex-rs/core/src/session/mod.rs",
+      "beforeSha256": "6799eb9126f6cf0ff1266e5e3b8e3207e1b9eba5e1c8b2953c2c4b83081e99b0",
+      "afterSha256": "e94e831177aa29646ca044ec1300ab24c0f17cebbbf7372bff5875d10e81004b",
+      "bytes": 210829
+    },
+    {
+      "path": "codex-rs/core/src/session/session.rs",
+      "beforeSha256": "1adcca5cae584cfec6fa86ae5884e7a22e9776aee88ad6ea82846114f99983e4",
+      "afterSha256": "86ede1d499df558d78e73707addaa67707973d62a5085c6ade3abe99603ea8aa",
+      "bytes": 97273
+    },
+    {
+      "path": "codex-rs/core/src/session/step_activation_tests.rs",
+      "beforeSha256": "13ad2e2e0c93b016b8a9b37e8878bdd380432489b5544d4ad93c88ba74bf61c0",
+      "afterSha256": "f847a5a16ce532d149f251dfaf6a22bb1c8a81af702c3573fa1944e14c8bb003",
+      "bytes": 53803
+    },
+    {
+      "path": "codex-rs/core/src/session/submission.rs",
+      "beforeSha256": "bca8b8402f92b629981aae366b8079d5f5847a57d331eaf642fd5ba76d097d19",
+      "afterSha256": "f56786950f7065b2b26c3e15420a8589746440a7da005104c67de422fe0e3f96",
+      "bytes": 988
+    },
+    {
+      "path": "codex-rs/core/src/session/tests.rs",
+      "beforeSha256": "8fb94478bf74c7ecfc02d9f9594a4a9b3cf8bc471a051585f62ae526d97808d8",
+      "afterSha256": "2c58bbcf9889023e6610ffa5b3e2c637f1549d267a408f287399cef5b1d7bbbf",
+      "bytes": 493069
+    },
+    {
+      "path": "codex-rs/core/src/session/turn.rs",
+      "beforeSha256": "7f1b8324a3d30cc9ec20cf01346395acc97c15c1235ba6c99e254b750e4fd849",
+      "afterSha256": "decb54580c9ba10a92d13fbbaecff37b5b4d65f5c97ad5475167ef3162087f2b",
+      "bytes": 128558
+    },
+    {
+      "path": "codex-rs/core/src/session/turn_input.rs",
+      "beforeSha256": "3ed7a83fd8035ca5117d1d34ac801f621d5cb43a68eddc64565b2813e0eb7ee7",
+      "afterSha256": "bce133810341a5466f559e540dc7a22a2e541669575b84947c861fe0beb1f6fc",
+      "bytes": 35048
+    },
+    {
+      "path": "codex-rs/core/src/tools/registry.rs",
+      "beforeSha256": "862eb333848e283f48929de5b5137a81e1d535fea97ec370e74068116584194c",
+      "afterSha256": "dd467cf39e257c2fb482a504f08809f64bb6e503d25594a57a6af38b3c90a6ce",
+      "bytes": 32812
+    },
+    {
+      "path": "codex-rs/core/src/turn_metadata.rs",
+      "beforeSha256": "1f21ff3087374c114939b23095560183bea352882c84b97ee2e3178fc334fe53",
+      "afterSha256": "936318dfaae6652c2261eeba6fe3102e794df8ffe665edff97a324e88f4b09ca",
+      "bytes": 22824
+    }
+  ],
+  "taskModelTurnsEnabled": false,
+  "installedRuntimeUpdated": false,
+  "windowsNativeExecution": false,
+  "realModelExecution": false
+}

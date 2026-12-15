@@ -1,6 +1,32 @@
 # Negi-Teams UI: Material 3 Expressive
 
+## 2026-10-12最新: 五設定を仕事に合わせて選ぶ画面
+
+通常setupへ、役割・工程・モデル・割当・実行条件の五tabを追加した。tonal heroと適用待ちcard、rounded surfaceとpill action、変更前後の比較と完全preview、明示確認を使う。モデル名で仕事内容や権限を決めず、型付きparameterをserver catalogから生成する。元ebi-teamの設定入力を、この操作単位へ再構成した。画面の要素と主要操作の強弱は[GoogleのExpressive設計研究](https://design.google/library/expressive-material-design-google-research)を参照する。
+
+版付き保存と旧版選択、global/project draft保持、role変更時のworkflow ref更新、保存結果不明の照合を扱う。新設定の実適用は未接続のため、保存版を適用待ちとして明示し、既存Taskの担当モデルへの導線を説明する。
+
+隔離native fixtureの実browserで編集/比較/保存/再読込、仕事内容を保った旧model版復帰、project別設定を確認した。CSS実幅1280/320で横超過なし。狭いtabは横scroll、Home/Arrow/Endで選択・focus移動。実themeのdark、reduced motionのtransition0s、console error取得は空。viewport指定値とCSS実測の倍率差を補正した。図と不具合修正は[実装状況](../negi-teams-implementation-status.md#2026-10-12-五設定のm3編集と認証preview保存を接続)へ記録した。
+
+browserのsave ACK喪失/競合、実読上げ、PC/実スマホと利用者の理解、実model自由変更、M3全画面の受入は残る。各操作のbackend接続に合わせて刷新し、導入更新・復旧・全画面の統一はR6で仕上げる。
+
+## 2026-10-11最新: 通信接続と実行準備の表示
+
+主画面のM3 tonal surfaceに、起動状態のcopyと設定・保存状態への操作を追加した。会話には準備/保留の理由を表示する。通信の「接続済み」だけで実行可能と表示せず、ready以外で新Task・送信・新会話・承認回答を抑止し、draftとbusy中のstopを保持する。5秒ごとの背景観測で入力focusを失わせず、手動/画面復帰は確認中に戻す。
+
+1440×960/320×812・light/darkの最終buildでoverflowなし、保留/復帰/再接続とdraft/停止導線を確認した。新APIはschema/phaseだけのhost観測であり、Task/model/file authorityや設定の実適用証拠ではない。実機・人の理解・実モデル一巡・M3全画面の受入は未完了。QA driverの二つの失敗と続行の範囲を保持する。[ログと図](../negi-teams-implementation-status.md#2026-10-11-m3起動状態と軽いホスト観測)。
+
 ユーザーの2026-10-01の追加要件。Phase 0–8の目的を維持し、元のebi-team UIから画面構造と操作の流れを作り変える。
+
+## 2026-10-11: 主画面の共有primitiveとworkspace配置を整理
+
+旧色/controlをshared Material token aliasへ移し、主画面の重複shell/registry/chat primitiveを整理した。作業一覧の判断カード・activity・チーム、会話のsurface/composer、PC railと狭幅の下部navigationを共通の色/形/余白へ揃える。機能DOM・capability・hidden・drawer focus/inertと再接続/下書き保持は維持する。[実装証拠](../negi-teams-implementation-status.md#2026-10-11-元承認の比較処理とm3主画面の整理)。
+
+最終外部Vite buildをpacket-ownedな合成HTTP/WSで確認した。実CSS幅1440×960のoverviewは段組み・幅1294.42px、320×812の明暗は横超過なし。狭いchatのtextarea bottom698.67px < 下部navigation top738px。drawerのinert/初期focus/Escape復帰、下書き/WS再接続/検索/取得失敗からの復帰、managed構成で旧追加非表示を確認した。console warn/errorの取得結果は空、chatSend0。PCの段組み/flex欠落を実browserで見つけ、単一blockへ戻した。先行候補画像と最終assetsの証拠は区別する。
+
+legacy foreground aliasもworkspace内の現在themeへ揃えた。最終assetsの1440px lightと320px darkを再確認し、foregroundはon-surfaceと一致、文書幅・入力位置を保持し、warn/error一覧は空だった。所有fixture/tab/viewportは終了した。
+
+実provider、通常serverの保存データ、実terminal/viewerの操作、実使用量表、実スマホのsafe-area/キーボード、人の受入は今回確認していない。Task/Review/設定/復旧など全画面の刷新と実モデル一巡は引き続き常用前の条件である。共有tokenと画面固有の状態/layoutを分離し、UIに特定のmodel名や世代名を固定しない。
 
 ## 2026-10-04: Task環境の操作表示と案内の折返し
 

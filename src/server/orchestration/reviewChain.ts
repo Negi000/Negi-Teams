@@ -126,14 +126,18 @@ export class FileReviewChain {
     this.path = resolve(path);
   }
   async read(): Promise<{ state: ReviewState | null; events: ReviewEvent[] }> {
-    let data: string;
-    try { data = await readFile(this.path, "utf8"); }
+    let data: Buffer;
+    try { data = await readFile(this.path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
         return { state: null, events: [] };
       throw error;
     }
-    requireReview(!data || data.endsWith("\n"), "incomplete log tail");
+    return this.readCompleteBytes(data);
+  }
+  async readCompleteBytes(raw: Buffer): Promise<{ state: ReviewState | null; events: ReviewEvent[] }> {
+    const data = raw.toString("utf8");
+    requireReview(Buffer.from(data, "utf8").equals(raw) && (!data || data.endsWith("\n")), "incomplete log tail or invalid UTF-8");
     let state: ReviewState | null = null;
     const events: ReviewEvent[] = [];
     const keys = new Set<string>();

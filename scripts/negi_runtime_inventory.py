@@ -5,6 +5,7 @@ Independent root-wide index: shared Task scheduler events are not attributed to
 one Master's stage history. Registered raw bytes are evidence, not human approval.
 """
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 import hmac
 import json
 import os
@@ -113,16 +114,19 @@ class RuntimeInventory:
         return signature(self.authority.key, "negi-runtime-head/1", encoded({"metaSha256": sha(raw), "seq": seq, "lastSha256": last}))
 
     @contextmanager
-    def connection(self, writable=False):
+    def connection(self, writable=False, pinned_read=False):
+        require(not pinned_read or not writable and os.name == "nt", "runtime pinned audit requires a Windows read")
         no_sidecars(self.db);pinned = normal(self.db)
         require(pinned.st_size <= MAX_DATABASE_BYTES, "runtime database size limit")
         with ExitStack() as stack:
             if os.name == "nt":
                 import ctypes
                 from negi_recover_writer import windows_kernel, windows_extended, win_info
-                kernel = windows_kernel();handle = kernel.CreateFileW(windows_extended(self.db), 0x80000000, 3, None, 3, 0x00200000, None)
+                kernel = windows_kernel();share = 1 if pinned_read else 3
+                handle = kernel.CreateFileW(windows_extended(self.db), 0x80000000, share, None, 3, 0x00200000, None)
                 require(handle != ctypes.c_void_p(-1).value, "runtime DB handle unavailable")
                 stack.callback(kernel.CloseHandle, handle);win_info(kernel, handle, limit=MAX_DATABASE_BYTES)
+                if pinned_read:require(fingerprint(pinned) == fingerprint(normal(self.db)), "runtime DB changed before pinned audit")
             conn = sqlite3.connect(self.db.as_uri() + ("?mode=rw" if writable else "?mode=ro"), uri=True, timeout=0.1, isolation_level=None)
             try:
                 conn.execute("PRAGMA trusted_schema=OFF")
@@ -141,8 +145,10 @@ class RuntimeInventory:
                 if conn.in_transaction:conn.execute("ROLLBACK")
                 raise
             finally:conn.close()
-            require(identity(pinned) == identity(normal(self.db)), "runtime DB replaced")
-            require(normal(self.db).st_size <= MAX_DATABASE_BYTES, "runtime database capacity after commit; preserve outcome")
+            after = normal(self.db)
+            require(identity(pinned) == identity(after), "runtime DB replaced")
+            if pinned_read:require(fingerprint(pinned) == fingerprint(after), "runtime DB changed during pinned audit")
+            require(after.st_size <= MAX_DATABASE_BYTES, "runtime database capacity after commit; preserve outcome")
             no_sidecars(self.db)
 
     def validated(self, conn):
@@ -163,35 +169,49 @@ class RuntimeInventory:
                 meta["schema"] == "negi-runtime-registration/1" and meta["binding"] == self.binding and valid_uuid(meta["decisionId"]) and valid_sha(meta["proofSha256"]) and
                 valid_sha(meta["schedulerSha256"]) and type(meta["schedulerPresent"]) is bool and type(meta["schedulerBytes"]) is int and 0 <= meta["schedulerBytes"] <= MAX_LOG and
                 type(meta["artifactCount"]) is int and 0 <= meta["artifactCount"] <= 50000, "runtime fixed registration mismatch")
+        self.verify_marker(meta, sig)
+        return raw, meta, seq, last
+
+    def verify_marker(self, meta, sig):
         marker = canonical(read_file(self.registration, MAX_REGISTRATION + 256), MAX_REGISTRATION + 256)
         require(marker == {"payload": meta, "signature": sig}, "runtime registration marker changed")
-        return raw, meta, seq, last
 
     def indexed(self, conn):
         raw, meta, seq, last = self.validated(conn)
-        scheduler, artifacts, chain = b"", {}, ZERO
+        scheduler, artifacts, chain = bytearray(), {}, ZERO
+        prefix = sha256()
+        empty_sha, meta_sha = prefix.hexdigest(), sha(raw)
+        event_mac = hmac.new(self.authority.key, b"negi-runtime-event/1\0", sha256)
         keys = set();count = 0;baseline_artifacts = 0
         for n, body, data, digest, sig in conn.execute("SELECT seq,body,data,entry_sha,signature FROM events ORDER BY seq"):
             count += 1
             require(count == n and count <= MAX_EVENTS and type(body) is bytes and len(body) <= 2000 and type(data) is bytes and
                     len(data) <= (MAX_LOG if n == 1 else 2000000) and valid_sha(digest) and valid_sha(sig), "runtime event shape/sequence")
-            event = json.loads(body, object_pairs_hook=unique)
-            require(encoded(event) == body and set(event) == {"schema", "seq", "previousSha256", "metaSha256", "kind", "path", "dataSha256", "previousBytes", "previousSha"} and
+            # Exact canonical bytes reject duplicate object fields too: the
+            # decoded object can only re-encode one member for each key.
+            event = json.loads(body.decode("utf-8"))
+            data_sha = sha(data)
+            mac = event_mac.copy();mac.update(body)
+            require(type(event) is dict and encoded(event) == body and set(event) == {"schema", "seq", "previousSha256", "metaSha256", "kind", "path", "dataSha256", "previousBytes", "previousSha"} and
                     event["schema"] == "negi-runtime-event/1" and event["seq"] == n and event["previousSha256"] == chain and
-                    event["metaSha256"] == sha(raw) and event["dataSha256"] == sha(data) and
-                    hmac.compare_digest(sig, signature(self.authority.key, "negi-runtime-event/1", body)) and digest == sha(body + b"\0" + sig.encode("ascii")), "runtime event authentication")
+                    event["metaSha256"] == meta_sha and event["dataSha256"] == data_sha and
+                    hmac.compare_digest(sig, mac.hexdigest()) and digest == sha(body + b"\0" + sig.encode("ascii")), "runtime event authentication")
             kind, path = event["kind"], event["path"]
             if n == 1:
-                require(kind == "scheduler-baseline" and path == "scheduler" and event["previousBytes"] == 0 and event["previousSha"] == sha(b"") and
-                        sha(data) == meta["schedulerSha256"] and len(data) == meta["schedulerBytes"], "runtime scheduler baseline")
-                scheduler = data
+                require(kind == "scheduler-baseline" and path == "scheduler" and event["previousBytes"] == 0 and event["previousSha"] == empty_sha and
+                        data_sha == meta["schedulerSha256"] and len(data) == meta["schedulerBytes"], "runtime scheduler baseline")
+                for line in data.splitlines():
+                    if not line:continue
+                    item = json.loads(line, object_pairs_hook=unique)
+                    require(type(item) is dict and type(item.get("key")) is str and item["key"] not in keys, "runtime scheduler key reused")
+                    keys.add(item["key"])
             elif kind == "scheduler":
-                require(path == "scheduler" and event["previousBytes"] == len(scheduler) and event["previousSha"] == sha(scheduler), "runtime scheduler predecessor")
+                require(path == "scheduler" and event["previousBytes"] == len(scheduler) and event["previousSha"] == prefix.hexdigest(), "runtime scheduler predecessor")
                 item = canonical(data, 1000000)
                 require(type(item.get("key")) is str and item["key"] not in keys, "runtime scheduler idempotency key")
-                scheduler += data
+                keys.add(item["key"])
             else:
-                require(kind in ("turn-baseline", "turn") and event["previousBytes"] == 0 and event["previousSha"] == sha(b"") and path not in artifacts, "runtime turn event")
+                require(kind in ("turn-baseline", "turn") and event["previousBytes"] == 0 and event["previousSha"] == empty_sha and path not in artifacts, "runtime turn event")
                 self.turn_path(path, data)
                 if kind == "turn-baseline":
                     require(n <= 1 + meta["artifactCount"], "runtime baseline after live publication")
@@ -199,14 +219,13 @@ class RuntimeInventory:
                 else:require(n > 1 + meta["artifactCount"], "runtime live intent within baseline")
                 artifacts[path] = data
             if kind in ("scheduler-baseline", "scheduler"):
-                for line in data.splitlines():
-                    if not line:continue
-                    item = json.loads(line, object_pairs_hook=unique)
-                    require(type(item) is dict and type(item.get("key")) is str and item["key"] not in keys, "runtime scheduler key reused")
-                    keys.add(item["key"])
+                require(len(scheduler) + len(data) <= MAX_LOG, "runtime scheduler byte capacity")
+                # Update only after this row's signed predecessor has matched.
+                scheduler.extend(data)
+                prefix.update(data)
             chain = digest
-        require(count == seq and chain == last and baseline_artifacts == meta["artifactCount"] and len(scheduler) <= MAX_LOG, "runtime signed tail/baseline differs")
-        return raw, meta, seq, last, scheduler, artifacts
+        require(count == seq and chain == last and baseline_artifacts == meta["artifactCount"], "runtime signed tail/baseline differs")
+        return raw, meta, seq, last, bytes(scheduler), artifacts
 
     def turn_path(self, path, data):
         require(type(path) is str and path.count("/") == 1, "runtime turn path")
@@ -217,7 +236,11 @@ class RuntimeInventory:
         return work, name
 
     def audited(self, conn):
-        state = self.indexed(conn);_, _, seq, last, scheduler, artifacts = state
+        return self.audit_indexed(self.indexed(conn))
+
+    def audit_indexed(self, state):
+        _, _, seq, last, scheduler, artifacts = state
+        indexed_turns = {path.split("/", 1)[0] for path in artifacts}
         # Missing intent targets are pending; any replacement/extra/partial target holds.
         def scan():
             found, stamps, missing = {}, {}, []
@@ -225,7 +248,7 @@ class RuntimeInventory:
                 require(WORK.fullmatch(work), "runtime unexpected turn directory")
                 directory = self.turns / work;stamps[work + "/"] = identity(normal(directory, True))
                 files = catalog(directory, 5)
-                require(any(path.startswith(work + "/") for path in artifacts), "runtime unindexed turn directory")
+                require(work in indexed_turns, "runtime unindexed turn directory")
                 for name in files:
                     path = work + "/" + name
                     require(path in artifacts, "runtime unindexed turn artifact")
@@ -331,9 +354,18 @@ class RuntimeInventory:
             _, result = self.audited(conn)
         return {**result, "decisionId": meta["decisionId"], "proofSha256": meta["proofSha256"]}
 
-    def audit(self, request):
-        with self.connection() as conn:
-            _, result = self.audited(conn)
+    def audit(self, request, overlap=False):
+        with self.connection(pinned_read=overlap) as conn:
+            if overlap:
+                state = self.indexed(conn)
+                require(sys.stdin.buffer.readline(9) == b"confirm\n" and not sys.stdin.buffer.read(1), "runtime replay confirmation missing or invalid")
+                # Keep the same protected index transaction until the ordinary
+                # two physical scans and final registration check are complete.
+                _, result = self.audit_indexed(state)
+                raw, meta = state[:2]
+                self.verify_marker(meta, signature(self.authority.key, "negi-runtime-registration/1", raw))
+            else:
+                _, result = self.audited(conn)
             if "schedulerSha256" in request:
                 require(request["schedulerSha256"] == result["schedulerSha256"] and request["schedulerBytes"] == result["schedulerBytes"], "runtime scheduler snapshot differs from index")
             return result
@@ -361,7 +393,9 @@ class RuntimeInventory:
 
 
 def main():
-    raw = sys.stdin.buffer.read(8000001);require(0 < len(raw) <= 8000000, "runtime request size")
+    overlap = sys.argv[1:] == ["--observe-scheduler-audit"]
+    raw = (sys.stdin.buffer.readline if overlap else sys.stdin.buffer.read)(8000001)
+    require(0 < len(raw) <= 8000000 and (not overlap or raw.endswith(b"\n")), "runtime request size or framing")
     request = json.loads(raw, object_pairs_hook=unique);require(type(request) is dict, "runtime input object")
     ticket = request.pop("storageTicket", None);action = request.get("action")
     fields = {"root", "context", "action"}
@@ -370,6 +404,7 @@ def main():
               "appendScheduler": {"expectedHead", "bytes", "previousSha256", "previousBytes"},
               "appendTurn": {"expectedHead", "bytes", "relativePath"}}
     require(action in extras and set(request) == fields | extras[action], "runtime request fields/action")
+    require(not overlap or action == "auditScheduler", "runtime overlap is limited to scheduler reads")
     inventory = RuntimeInventory(request)
     with storage_guard(inventory.root, ticket, create=False), inventory.scope():
         if action == "preview":result = inventory.preview()
@@ -378,7 +413,7 @@ def main():
             # the persistent fence. Never steal an existing leaf lock.
             from negi_master_inventory_owner_recovery import scheduler_guard
             with scheduler_guard(inventory.scheduler):result = inventory.adopt(request)
-        elif action in ("audit", "auditScheduler"):result = inventory.audit(request)
+        elif action in ("audit", "auditScheduler"):result = inventory.audit(request, overlap)
         else:result = inventory.append(request, action == "appendScheduler")
     sys.stdout.buffer.write(encoded({"schema": "negi-runtime-result/1", "action": action, **result}) + b"\n")
 

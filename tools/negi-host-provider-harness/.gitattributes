@@ -1,0 +1,11 @@
+source-isolation.patch -text
+Cargo.lock -text
+*.json text eol=lf
+*.py text eol=lf
+*.ps1 text eol=lf
+*.sh text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

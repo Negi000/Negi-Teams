@@ -1,0 +1,123 @@
+{
+  "schema": "negi-v53-compiled-output-inventory/1",
+  "root": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1",
+  "rootFileId": 281474982634077,
+  "rootDevice": 8264199898658099177,
+  "files": [
+    {
+      "path": "budget-compile-native-v53.json",
+      "sha256": "038d553e634a1e38b0061375db3aa98882482be5065d05e53ea374d1fb1f4ba3",
+      "size": 864
+    },
+    {
+      "path": "compile-native-v53.sh",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "path": "format-check-v53.log",
+      "sha256": "46e6296365b301e2eb16bb5b40f88b1aab521b90ae30c5631fe41d6319ca14c8",
+      "size": 106
+    },
+    {
+      "path": "guarded-build-entrypoint-a1.json",
+      "sha256": "2bbc7e3bc5c00f1860ece47aa11f4ca8122cf633db7a1403ef19cd33b541f63d",
+      "size": 3257
+    },
+    {
+      "path": "guarded-build-entrypoint-client-a1.json",
+      "sha256": "713c104c7369098f4c180a97def092dc9ba667c65e264589f41b08678e98e0f9",
+      "size": 2596
+    },
+    {
+      "path": "guarded-build-entrypoint-started-a1.json",
+      "sha256": "ba922722ce4421d8bd8db10a22bf678a4f3ab84befb064aa5d878242ff8aa9ab",
+      "size": 3792
+    },
+    {
+      "path": "guarded-build-entrypoint-stderr-a1.log",
+      "sha256": "98f197f26fba726f498b99c874683628e9e830176ecb928922c1a6fc51dfae28",
+      "size": 168
+    },
+    {
+      "path": "guarded-build-entrypoint-stderr-a1.log.1",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "path": "guarded-build-entrypoint-stdout-a1.log",
+      "sha256": "46d576c022f7cce147851a9210f54b32dd8aff1eb124cf6928553799de590867",
+      "size": 3012
+    },
+    {
+      "path": "guarded-build-entrypoint-stdout-a1.log.1",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "path": "integration-test-binary-v53.json",
+      "sha256": "2eec363472d5e55ad2e7fa74d645ae6dce8900ce361d407778168731e76e5f16",
+      "size": 1058
+    },
+    {
+      "path": "integration-test-build-v53.jsonl",
+      "sha256": "5a9a149189246edd4dbe325055fa69be91b5ab3ce79805e96305eb686b9da0d5",
+      "size": 974151
+    },
+    {
+      "path": "integration-test-build-v53.log",
+      "sha256": "bc12af433d9656e3618d0cece782022e5454fc40fb5cad5e0019b55da7ad4f4f",
+      "size": 144
+    },
+    {
+      "path": "native-artifact-export-v53.json",
+      "sha256": "326e2f7a0eff65ccf3275ea484b9048d464e5eee63a1b43ae63842821bd10702",
+      "size": 4063
+    },
+    {
+      "path": "native-binary-v53.json",
+      "sha256": "00b3a196078a15ae7ef75549e9a9460c294428294bbdd996d3e61e4d21d08bb5",
+      "size": 1161
+    },
+    {
+      "path": "native-build-v53.jsonl",
+      "sha256": "5cc16d27fd4f89884ae9b8d7e02b44634ad4f6cee35791b43537a736479581ea",
+      "size": 944717
+    },
+    {
+      "path": "native-build-v53.log",
+      "sha256": "cbc072f4d8205838bf037a1abcaa32f0059a09b502ea286178c8d4c893726157",
+      "size": 144
+    },
+    {
+      "path": "negi-resident-master-app-server-v53.exe",
+      "sha256": "1f92a60c82d0d350dca8c4ea07f259f55550bfd9f99d58d58ea6496d4d1ff464",
+      "size": 275288576
+    },
+    {
+      "path": "resident-rpc-tests-v53.exe",
+      "sha256": "d4c92f8d30a5657ef39b5991e6c436d0a4678eca6c939772d78f3ad8f3130e1e",
+      "size": 347187712
+    },
+    {
+      "path": "service-test-binary-v53.json",
+      "sha256": "54bccd18e65d2edcf34ec85fdfe5239011d06a83e74bbf3c96c3d43c71dc4dec",
+      "size": 1100
+    },
+    {
+      "path": "service-test-build-v53.jsonl",
+      "sha256": "a970fe7acfc375b09e4b14515b31640f4555bcf8a22a5449885edd018ea7250a",
+      "size": 968220
+    },
+    {
+      "path": "service-test-build-v53.log",
+      "sha256": "67c70ed1a854c55f0ae4ffb3c12eeb01092cfefc0cca1d18de656d309ce4d36a",
+      "size": 234
+    },
+    {
+      "path": "service-tests-v53.exe",
+      "sha256": "0e897fe5b1e619ffedc16dfd7f2c6e9f0193cd7b7ffe840d54641b9acf42fa5c",
+      "size": 283833344
+    }
+  ]
+}

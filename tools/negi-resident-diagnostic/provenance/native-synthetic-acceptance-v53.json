@@ -1,0 +1,99 @@
+{
+  "schema": "negi-v53-native-synthetic-acceptance/1",
+  "at": "2026-10-16T21:27:32.087463+00:00",
+  "accepted": true,
+  "scope": "fresh Windows native local configuration and stdio fixture checks only",
+  "actualTerminalSession": 83200,
+  "actualTerminalExitCode": 0,
+  "counts": {
+    "configReadFreshCasesPassed": 6,
+    "cloudPolicyFreshCasesPassed": 4,
+    "cliCasesPassed": 9,
+    "stdioIntegrationFreshCasesPassed": 4,
+    "stdioLifecycleCasesPassed": 1,
+    "stdioMutualExclusionCasesPassed": 1
+  },
+  "processRecords": 20,
+  "evidence": {
+    "observedTerminal": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\observed-native-checks-terminal-v53.json",
+      "sha256": "a8228f9990e8b4dd077617fff7d80ef2152528a181b91f38b24e7945305a8f62"
+    },
+    "executionContract": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\execution-contract-v53.json",
+      "sha256": "65d4bd23a96e963bc65031a0ba10c45685b50a00ab35490bfe16e26e7cda51f9"
+    },
+    "sourceManifest": {
+      "path": "D:\\NegiTeamsBuild\\docker-build-budget-v45-20261016\\v49-native-inputs\\source-review-v53\\manifest.json",
+      "sha256": "7dbda22e2d89e785bbfed79fa3c253c29964f3e4421ae1cb3154f6fdfce55d3c"
+    },
+    "independentReview": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\independent-execution-review-v53.json",
+      "sha256": "88a7dd98b36cc7446e192cb0413a20c9540e511b83f8412588ef863f34a95db9"
+    },
+    "compileAcceptance": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-native-v53-20261017\\compile-acceptance-v53.json",
+      "sha256": "5d01dd00f577c3e6967939ba71dd0db605d2732b731a20487c2f497b2ec01dcb"
+    },
+    "compileHelper": {
+      "path": "D:\\NegiTeamsBuild\\docker-build-budget-v45-20261016\\v49-native-inputs\\compile-native-v53.sh",
+      "sha256": "1448bed7bf7f891f6817d1458b1ac9cb15424f4c49052f9dfed628046f00a66b"
+    },
+    "serviceBinary": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1\\service-test-binary-v53.json",
+      "sha256": "54bccd18e65d2edcf34ec85fdfe5239011d06a83e74bbf3c96c3d43c71dc4dec"
+    },
+    "nativeBinary": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1\\native-binary-v53.json",
+      "sha256": "00b3a196078a15ae7ef75549e9a9460c294428294bbdd996d3e61e4d21d08bb5"
+    },
+    "integrationBinary": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-native-output-v53-20261017-a1\\integration-test-binary-v53.json",
+      "sha256": "2eec363472d5e55ad2e7fa74d645ae6dce8900ce361d407778168731e76e5f16"
+    },
+    "testCases": {
+      "path": "D:\\NegiTeamsBuild\\resident-config-read-v43-recovery-20261016\\resident-master-config-read-v43\\test-cases-a3.json",
+      "sha256": "ca678d444421aa66d0b8a0422d8809bde4726f94cad3dd6c39ecb4e1f200172a"
+    },
+    "fixedPolicy": {
+      "path": "E:\\Negi-Teams\\.qa-temp\\isolated-provider-harness-20261014\\resident-master-policy-v41\\implementation-contract-a1.json",
+      "sha256": "7cb0fb51addf1e459797af164c611964edd36550f3ce9058446f913ce26b91c2"
+    },
+    "compiledInventory": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-native-v53-20261017\\compiled-output-inventory-v53.json",
+      "sha256": "183700b599b28d5d382f05ffeda8857abd4766cca1496cea2056c87cc2cec871"
+    },
+    "stdioTestCases": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\stdio-test-cases-v53.json",
+      "sha256": "8c2746bc95399aa84c0a5f084b9b0fb1539a7b644eb22205c519037dc2b23035"
+    },
+    "stdioHarness": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\stdio_lifecycle_v53.py",
+      "sha256": "0602ed42577c24459011aaa7d0f504e225ac34ce79842d60637e9a2c9b0f4cac"
+    },
+    "nativeResult": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\local-checks-v53\\record.json",
+      "sha256": "33dc0cfbb43e0e0a7bac164f09e48f5f3cd0d92f35605e82292c9d7d17e9f961"
+    },
+    "stdioLifecycle": {
+      "path": "D:\\NegiTeamsBuild\\resident-stdio-checks-v53-20261017\\local-checks-v53\\stdio-lifecycle-eof\\stdio-transport-result.json",
+      "sha256": "49d899dfe254d24b49db6dad51bd50da143d9ce7fd7c561383cb46b41423ab60"
+    }
+  },
+  "sourceAndBinariesUnchangedAfterChecks": true,
+  "runtimeInstalled": false,
+  "realAccountChecksHeld": true,
+  "ordinaryMasterReady": false,
+  "registered": false,
+  "executionEnabled": false,
+  "modelTurnsEnabled": false,
+  "accountProvenanceVerified": false,
+  "brokerSchemaProvenanceVerified": false,
+  "callbackProvenanceVerified": false,
+  "processJobAttested": false,
+  "osNetworkIsolationAttested": false,
+  "humanAcceptance": false,
+  "goalComplete": false,
+  "backendRequestCount": null,
+  "backendEgressMeasured": false
+}
