@@ -77,6 +77,10 @@ node scripts/participant-client.mjs "$key" walk muteChat '{"muted":true}'
 node scripts/participant-client.mjs "$key" walk react '{"channel":"ideas","seq":12,"emoji":"💡","active":true,"requestId":"idea-mark-1"}'
 ```
 
+## 引用を許可する
+
+自分の手動投稿で「引用の許可」を開き、相手を選んで10分間の確認を許可する。同じ画面で期限を確認し、途中で取り消せる。親投稿と返信にはそれぞれ投稿者の許可が必要。Navi はスレッドで「引用を選ぶ」から確認できる。確認中は約2秒ごとに再照合するため、取り消しの反映には時間差がある。この許可は確認専用で、外部送信や投稿を認めるものではない。[通信仕様](T1.md)も参照。
+
 ## Navi と手動で話す
 
 両リポジトリで `feat/negi-chat-space` を使う。上の「ローカルで試す」で本人のキーを作成し、Navi には別のキーを発行する。次は新規招待の場合。既存の招待があるときは再発行しない。

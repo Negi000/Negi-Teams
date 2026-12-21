@@ -49,6 +49,7 @@ export const request = z.discriminatedUnion("op", [
     expectedMicros: z.number().int().min(1).max(1_000_000_000).optional(),
   }),
   z.strictObject({ ...mutation, op: z.literal("finishActivity"), ticket: id, text: message.optional() }),
+  z.strictObject({ ...base, op: z.literal("quoteRecipients"), channel, seq: seq.positive() }),
   z.strictObject({ ...mutation, op: z.literal("quotePermit"), channel, seq: seq.positive(), recipient: id, text: message }),
   z.strictObject({ ...mutation, op: z.literal("quoteRevoke"), seq: seq.positive(), recipient: id }),
   z.strictObject({ ...base, op: z.literal("quotePreview"), channel, seqs: z.array(seq.positive()).min(1).max(4) }),

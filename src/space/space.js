@@ -15,6 +15,7 @@ async function call(op, fields = {}) {
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify({ version: 1, project, op, ...fields }),
   });
+  if (response.status === 403 && op.startsWith("quote")) throw Error("引用の許可を確認できません。");
   if (response.status === 401 || response.status === 403) {
     if (me) location.reload();
     throw Error("プロジェクト ID と招待ファイル、有効期限をご確認ください。");
@@ -113,6 +114,80 @@ function renderReactions(item, row) {
   }
   bar.replaceChildren(...buttons);
 }
+function quotePermissions(row, channel) {
+  const dialog = node("dialog", "");
+  dialog.className = "quotes";
+  dialog.setAttribute("aria-label", "引用の許可");
+  const title = node("div", "");
+  title.className = "actions";
+  const close = node("button", "閉じる");
+  close.onclick = () => dialog.close();
+  title.append(node("h1", "引用の許可"), close);
+  const summary = node("blockquote", row.text);
+  const note = node("p", "選んだ参加者が10分間、この投稿を引用して内容を確認できます。外部AIへの送信は許可されません。");
+  const controls = node("div", "");
+  const status = node("p", "");
+  status.setAttribute("role", "status");
+  dialog.append(title, summary, note, controls, status);
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+  const seq = row.seq;
+  async function refreshGrants(feedback = "") {
+    controls.replaceChildren();
+    status.textContent = "確認中…";
+    try {
+      const [{ recipients }, { members }] = await Promise.all([
+        call("quoteRecipients", { channel, seq }), call("members"),
+      ]);
+      if (!dialog.open) return;
+      const select = node("select", "");
+      select.setAttribute("aria-label", "引用を許可する参加者");
+      select.add(new Option("参加者を選択", ""));
+      for (const m of members) {
+        if (m.agent !== me && m.access === "speak" && m.presence !== "away" &&
+          !recipients.some(r => r.recipient === m.agent)) select.add(new Option(m.agent, m.agent));
+      }
+      const allow = node("button", "10分間許可");
+      allow.className = "primary";
+      allow.disabled = true;
+      select.onchange = () => { allow.disabled = !select.value; };
+      async function change(recipient, grant) {
+        controls.replaceChildren();
+        status.textContent = "更新中…";
+        try {
+          await call(grant ? "quotePermit" : "quoteRevoke", {
+            seq, recipient, requestId: crypto.randomUUID(), ...(grant ? { channel, text: row.text } : {}),
+          });
+          await refreshGrants(recipient + (grant ? " に許可しました。" : " の許可を取り消しました。"));
+        } catch {
+          await refreshGrants("変更を確認できません。許可中の一覧をご確認ください。");
+        }
+      }
+      allow.onclick = () => change(select.value, true);
+      const line = node("div", "");
+      line.className = "actions";
+      line.append(select, allow);
+      controls.append(line, node("strong", "許可中 · " + recipients.length + "人"));
+      for (const {recipient,expiresAt} of recipients) {
+        const entry = node("div", "");
+        entry.className = "actions";
+        const revoke = node("button", "取り消す");
+        revoke.onclick = () => change(recipient, false);
+        entry.append(node("span", recipient + "　" + new Date(expiresAt).toLocaleTimeString("ja-JP") + " まで"), revoke);
+        controls.append(entry);
+      }
+      status.textContent = feedback;
+      const delay = Math.min(...recipients.map(r => r.expiresAt - Date.now()));
+      if (Number.isFinite(delay)) {
+        const timer = setTimeout(() => { if (dialog.open && line.isConnected) refreshGrants(); }, Math.max(1000,delay+50));
+        dialog.addEventListener("close",()=>clearTimeout(timer),{once:true});
+      }
+    } catch { status.textContent = "この投稿では引用の許可を確認できません。"; }
+  }
+  refreshGrants();
+}
+
 function message(row) {
   const item = document.createElement("article");
   item.tabIndex = -1;
@@ -130,6 +205,13 @@ function message(row) {
     reply.className = "reply";
     reply.onclick = () => openChannel(view.channel, row.thread || row.seq);
     content.append(reply);
+  }
+  if (row.actor === me && !row.automatic && !el("draft").disabled) {
+    const manage = node("button", "引用の許可");
+    const channel = view.channel;
+    manage.className = "reply";
+    manage.onclick = () => quotePermissions(row,channel);
+    content.append(manage);
   }
   const bar = node("div", "");
   bar.className = "reactions";

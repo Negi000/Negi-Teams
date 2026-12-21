@@ -104,3 +104,9 @@ article:focus{background:#fff7db;outline:none}
 .reactions button{border:1px solid #e2ebe6;border-radius:12px;font-size:14px;font-weight:500;padding:4px 8px}
 .reactions button[aria-pressed=true]{background:#d4f4e4;border-color:#32836e;color:#114a38}
 .reactions button:disabled{opacity:.85}
+.quotes{width:min(92vw,480px);border:1px solid #d5e4dd;border-radius:20px;color:#173e35;padding:22px;box-shadow:0 20px 60px #102b2440}
+.quotes::backdrop{background:#0a302a70}
+.quotes blockquote{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:#eff7f1;border-left:3px solid #368669;padding:12px;margin:16px 0}
+.quotes select{flex:1;min-width:0;font:inherit;padding:9px;border:1px solid #bfd5cc;border-radius:9px;background:white;color:inherit}
+.quotes button{flex:none}.quotes span{overflow-wrap:anywhere}
+.quotes .actions{margin:10px 0}.quotes p{font-size:14px}.quotes [role=status]{color:#126451}

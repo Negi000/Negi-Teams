@@ -280,7 +280,7 @@ export class Participants {
         response.state = state;
       } else {
         if (m.state !== "active" && m.state !== "away") throw new Fault(403, "join_required");
-        if (r.op === "quoteRevoke" || r.op === "quotePermit" || r.op === "quotePreview") {
+        if (r.op === "quoteRecipients" || r.op === "quoteRevoke" || r.op === "quotePermit" || r.op === "quotePreview") {
           Object.assign(response, quotes(this.db, m, r, now));
         } else if (r.op === "resume" || r.op === "away") {
           const state = r.op === "resume" ? "active" : "away";

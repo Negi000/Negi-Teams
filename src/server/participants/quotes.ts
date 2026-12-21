@@ -20,13 +20,30 @@ END;
 `;
 
 type Member = { project: string; agent: string; epoch: string; access: string; state: string };
-type Quote = Extract<RequestV1, { op: "quotePermit" | "quoteRevoke" | "quotePreview" }>;
+type Quote = Extract<RequestV1, { op: "quoteRecipients" | "quotePermit" | "quoteRevoke" | "quotePreview" }>;
 
 // Called under Participants.handle's transaction. A receipt only records a mutation;
 // every preview is a fresh authorization check with no cached body.
 export function quotes(db: DatabaseSync, m: Member, r: Quote, now: number) {
   if (m.access !== "speak") throw new Fault(403, "read_only");
   const missing = () => new Fault(403, "quote_unavailable");
+  if (r.op === "quoteRecipients") {
+    const own = db
+      .prepare(
+        `SELECT 1 FROM quoteAuthors a JOIN chatMessages c ON c.seq=a.seq
+      WHERE a.seq=? AND a.epoch=? AND c.project=? AND c.channel=?`,
+      )
+      .get(r.seq, m.epoch, m.project, r.channel);
+    if (!own) throw missing();
+    const recipients = db
+      .prepare(
+        `SELECT g.recipient,g.expiresAt FROM quoteGrants g
+      JOIN members v ON v.epoch=g.recipientEpoch
+      WHERE g.seq=? AND g.expiresAt>? AND v.expiresAt>? AND v.revoked=0 ORDER BY g.recipient`,
+      )
+      .all(r.seq, now, now);
+    return { recipients };
+  }
   if (r.op === "quoteRevoke") {
     db.prepare(
       `DELETE FROM quoteGrants WHERE seq=? AND recipient=? AND EXISTS
@@ -75,5 +92,15 @@ export function quotes(db: DatabaseSync, m: Member, r: Quote, now: number) {
     if (!row) throw missing();
     return row;
   });
-  return { channel: r.channel, items };
+  // Include older pages too. Do not return any unselected message text.
+  const omitted = db
+    .prepare(
+      `SELECT count(*) AS total, coalesce(max(c.seq),0) AS latest,
+    count(CASE WHEN c.text LIKE '%訂正%' OR c.text LIKE '%変更%' OR c.text LIKE '%取り消%'
+      OR c.text LIKE '%修正%' OR c.text LIKE '%取消%' OR c.text LIKE '%正しくは%' THEN 1 END) AS corrections
+    FROM chatReplies t JOIN chatMessages c ON c.seq=t.seq
+    WHERE t.root=? AND c.channel=? AND c.project=? AND c.seq NOT IN (${r.seqs.map(() => "?").join(",")})`,
+    )
+    .get(r.seqs[0], r.channel, m.project, ...r.seqs);
+  return { channel: r.channel, items, omitted };
 }

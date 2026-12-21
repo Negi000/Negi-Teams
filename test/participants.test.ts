@@ -620,11 +620,23 @@ test("quote previews require live author grants, ordered thread membership and a
   assert.throws(() => preview(n, [root, reply]), fault(403));
   send(other, "quotePermit", "permit", { ...grant, seq: reply });
   assert.equal(preview(n, [root, reply]).items.length, 2);
+  const recipients = () => send(a, "quoteRecipients", undefined, { channel, seq: root }).recipients;
+  assert.deepEqual(
+    recipients().map((x: { recipient: string }) => x.recipient),
+    ["navi"],
+  );
+  assert.throws(() => send(n, "quoteRecipients", undefined, { channel, seq: root }), fault(403));
+  send(other, "post", "update", { channel, text: "訂正です。会場は体育館", thread: root });
+  const subset = preview(n, [root, reply]);
+  assert.equal(subset.omitted.total, 1);
+  assert.equal(subset.omitted.corrections, 1);
+  assert(!JSON.stringify(subset).includes("体育館"));
   assert.throws(() => preview(n, [root, root]), fault(400));
   assert.throws(() => preview(n, [reply]), fault(403));
   const previous = preview().items[0].revision;
   send(a, "away", "pause");
   send(a, "quoteRevoke", "stop", { seq: root, recipient: "navi" });
+  assert.equal(recipients().length, 0);
   send(a, "resume", "back");
   send(a, "quotePermit", "permit", grant);
   assert.throws(() => preview(), fault(403));
