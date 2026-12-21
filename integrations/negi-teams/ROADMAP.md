@@ -6,6 +6,8 @@
 
 [Teamsの作業指針](TEAMS-GUIDE.md) ／ [全体設計](../../ARCHITECTURE.md)
 
+[Teams側の進捗と接続試験](https://github.com/Negi000/Negi-Teams/blob/feat/negi-pi-t1/docs/negi/ROADMAP.md) を優先する。T1はNavi v0.29と接続済み。
+
 ## T1　独立した参加者の接続
 
 最初に src/server/control.ts、registry.ts、mailbox.ts と master/session.ts を調べ、既存の登録・配送・応答確認で満たせる範囲を記録する。c48d0046 で確認した /control/send とチャットログの依頼往復は維持する。配送確認を会議の投票や開発完了に流用しない。

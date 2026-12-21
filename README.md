@@ -4,6 +4,22 @@
 
 日本語で使える個人用の相棒。Node.js 24.14以降（検証は24.22.3）で、サーバーとSQLiteが一緒に動きます。実行時の追加パッケージ、外部アカウント、GPUは不要です。
 
+## Teamsとの共同開発
+
+[全体構想・Pi移行](https://github.com/Negi000/Negi-Teams/blob/feat/negi-pi-t1/docs/negi/SERIES.md) ｜ [T1通信仕様](https://github.com/Negi000/Negi-Teams/blob/feat/negi-pi-t1/docs/negi/T1.md) ｜ [Teamsの開発版](https://github.com/Negi000/Negi-Teams/pull/1)
+
+このソースの公開先は [Negi-Teams の独立した negi-navi ブランチ](https://github.com/Negi000/Negi-Teams/tree/negi-navi)。Teamsと別のディレクトリに取得する。両ブランチの履歴をマージしない。Node.js 24.14以降で、両方のソースを確認してから次を実行する。
+
+```sh
+git clone --single-branch -b negi-navi https://github.com/Negi000/Negi-Teams.git Negi-Navi
+git clone --single-branch -b feat/negi-pi-t1 https://github.com/Negi000/Negi-Teams.git Negi-Teams
+cd Negi-Teams
+npm ci
+npm run test:series -- ../Negi-Navi
+```
+
+開発版向けの連携候補を使う例。main基準の連携候補は feat/negi-series-t1。両者は同じT1を持つので片方を選ぶ。試験は一時環境を使い、実アカウントや個人DBを必要としない。常駐設定は[参加者の設定](PARTICIPANT.md)を参照する。
+
 ## 使い始める
 
 ZIPを展開し、package.json のある場所で実行します。

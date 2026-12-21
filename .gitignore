@@ -3,3 +3,6 @@ data/
 .env*
 *.sqlite*
 *.zip
+
+*.participant-token
+*.sqlite-*
