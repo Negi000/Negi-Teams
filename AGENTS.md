@@ -7,3 +7,4 @@
 - 継続依頼では現在地から進め、既に完了した人格・記憶・成長の調整に戻らない。例外と計画変更はロードマップの進行ルールに従う。
 - 節目ごとに担当、検証結果、未達事項、次の作業を該当の計画に記録する。版番号や進捗をこのファイルに複製しない。
 - Teamsの通信変更時は [Teams側の仕様](https://github.com/Negi000/Negi-Teams/blob/feat/negi-pi-t1/docs/negi/T1.md) を確認する。信頼するTeams作業コピーで npm run test:series -- ../Negi-Navi を実行し、双方のSHA、検証結果、残る実機確認を記載する。公開先 negi-navi はTeamsとは別の履歴。個人DB、鍵、.env、実会話ログをコミットしない。
+- このブランチは移転済み。新規変更は https://github.com/Negi000/Negi-Navi で行う。

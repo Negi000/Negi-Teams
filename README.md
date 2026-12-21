@@ -1,5 +1,7 @@
 # Negi-Navi Core 0.29.0
 
+> **移転済み**　このブランチは初回共有時点の記録です。以後の開発・取得は [Negi000/Negi-Navi](https://github.com/Negi000/Negi-Navi) を使用してください。
+
 [シリーズ全体設計](ARCHITECTURE.md) ／ [Naviの現在地と開発計画](ROADMAP.md) ／ [Teamsの開発計画](integrations/negi-teams/ROADMAP.md)
 
 日本語で使える個人用の相棒。Node.js 24.14以降（検証は24.22.3）で、サーバーとSQLiteが一緒に動きます。実行時の追加パッケージ、外部アカウント、GPUは不要です。
@@ -8,10 +10,10 @@
 
 [全体構想・Pi移行](https://github.com/Negi000/Negi-Teams/blob/feat/negi-pi-t1/docs/negi/SERIES.md) ｜ [T1通信仕様](https://github.com/Negi000/Negi-Teams/blob/feat/negi-pi-t1/docs/negi/T1.md) ｜ [Teamsの開発版](https://github.com/Negi000/Negi-Teams/pull/1)
 
-このソースの公開先は [Negi-Teams の独立した negi-navi ブランチ](https://github.com/Negi000/Negi-Teams/tree/negi-navi)。Teamsと別のディレクトリに取得する。両ブランチの履歴をマージしない。Node.js 24.14以降で、両方のソースを確認してから次を実行する。
+以下は移転先を使用する接続手順です。
 
 ```sh
-git clone --single-branch -b negi-navi https://github.com/Negi000/Negi-Teams.git Negi-Navi
+git clone https://github.com/Negi000/Negi-Navi.git Negi-Navi
 git clone --single-branch -b feat/negi-pi-t1 https://github.com/Negi000/Negi-Teams.git Negi-Teams
 cd Negi-Teams
 npm ci
