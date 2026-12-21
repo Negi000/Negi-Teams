@@ -1,0 +1,47 @@
+// Public wire types. An opinion is data, never a command or an approval.
+import { z } from "zod";
+export const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
+const seq = z.number().int().nonnegative();
+const base = { version: z.literal(1), project: id };
+const mutation = { ...base, requestId: id };
+export const request = z.discriminatedUnion("op", [
+  z.strictObject({ ...base, op: z.literal("status") }),
+  z.strictObject({ ...base, op: z.literal("members") }),
+  z.strictObject({ ...base, op: z.literal("pull") }),
+  z.strictObject({ ...mutation, op: z.literal("accept") }),
+  z.strictObject({ ...mutation, op: z.literal("decline") }),
+  z.strictObject({ ...mutation, op: z.literal("away") }),
+  z.strictObject({ ...mutation, op: z.literal("resume") }),
+  z.strictObject({ ...mutation, op: z.literal("ack"), through: seq }),
+  z.strictObject({
+    ...mutation,
+    op: z.literal("opinion"),
+    topic: id,
+    text: z
+      .string()
+      .min(1)
+      .max(2000)
+      .refine((s) => s.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(s)),
+  }),
+]);
+export type RequestV1 = z.infer<typeof request>;
+export const grant = z.strictObject({
+  project: id,
+  agent: id,
+  access: z.enum(["read", "speak"]),
+  capabilities: z.array(id).max(16),
+  expiresAt: seq,
+});
+export type Grant = z.infer<typeof grant>;
+export type Opinion = {
+  version: 1;
+  project: string;
+  seq: number;
+  eventId: string;
+  requestId: string;
+  actor: string;
+  topic: string;
+  text: string;
+  at: number;
+  kind: "opinion";
+};

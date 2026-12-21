@@ -1,0 +1,148 @@
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { setTimeout as wait } from "node:timers/promises";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { connect } from "./participant-client.mjs";
+const dir = mkdtempSync(join(tmpdir(), "teams-t1-"));
+const first = createServer(),
+  second = createServer();
+for (const s of [first, second]) {
+  s.listen(0, "127.0.0.1");
+  await once(s, "listening");
+}
+const main = first.address().port,
+  port = second.address().port;
+first.close();
+second.close();
+const env = {
+  HOME: dir,
+  PATH: process.env.PATH,
+  EBI_HOST: "127.0.0.1",
+  EBI_PORT: String(main),
+  EBI_CONFIG_PATH: join(dir, "none.json"),
+  EBI_PARTICIPANTS_DIR: join(dir, "state"),
+  EBI_PARTICIPANTS_PORT: String(port),
+  EBI_IDLE_NOTIFY: "off",
+};
+const url = "http://127.0.0.1:" + port;
+const run = (file, ...args) =>
+  execFileSync(process.execPath, [resolve(file), ...args], { cwd: dir, env, encoding: "utf8" });
+const admin = (...args) => run("dist/server/server/participants/admin.js", ...args);
+const invoke = (name, op, fields = {}) =>
+  JSON.parse(run("scripts/participant-client.mjs", name, "walk", op, JSON.stringify(fields)));
+let child;
+async function start() {
+  child = spawn(process.execPath, [resolve("dist/server/server/index.js")], {
+    cwd: dir,
+    env,
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  for (let i = 0; i < 120; i++) {
+    if (child.exitCode !== null) throw Error("Teams stopped");
+    try {
+      if (
+        (await fetch(url + "/control/agents")).status === 404 &&
+        (await fetch("http://127.0.0.1:" + main + "/control/agents")).ok
+      )
+        return;
+    } catch {}
+    await wait(75);
+  }
+  throw Error("startup timeout");
+}
+async function stop() {
+  if (child && child.exitCode === null && !child.signalCode) {
+    const exit = once(child, "exit");
+    child.kill();
+    await exit;
+  }
+}
+try {
+  await start();
+  for (const [agent, access] of [
+    ["blue", "speak"],
+    ["green", "speak"],
+    ["observer", "read"],
+  ]) {
+    admin("invite", "walk", agent, access, "24", agent, "prototype");
+    assert.equal(statSync(join(dir, agent)).mode & 0o077, 0);
+    assert.equal(invoke(agent, "status").state, "invited");
+    assert.equal(invoke(agent, "accept", { requestId: "join" }).state, "active");
+  }
+  const client = (name, project = "walk") =>
+    connect({ token: readFileSync(join(dir, name), "utf8").trim(), port, project });
+  const blue = client("blue"),
+    observer = client("observer");
+  const post = { requestId: "first", topic: "expression", text: "歩数で表情を変える案" };
+  const firstEvent = invoke("blue", "opinion", post);
+  assert.equal(firstEvent.seq, 1);
+  assert.equal(invoke("green", "pull").events[0].actor, "blue");
+  invoke("blue", "away", { requestId: "pause" });
+  assert.equal(invoke("green", "members").members.find((m) => m.agent === "blue").presence, "away");
+  invoke("green", "opinion", { ...post, text: "境界の前後をテストします" });
+  await assert.rejects(blue.call("pull"), { status: 409 });
+  await assert.rejects(observer.call("opinion", post), { status: 403 });
+  await assert.rejects(client("green", "private").call("pull"), { status: 403 });
+  await assert.rejects(client("green", "private").call("opinion", post), { status: 403 });
+  await assert.rejects(blue.call("opinion", { ...post, actor: "admin" }), { status: 400 });
+  for (const [version, status, authorization] of [
+    [1, 401, ""],
+    [2, 400, "Bearer " + "x".repeat(43)],
+  ]) {
+    const res = await fetch(url + "/participants/v1", {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({ version, project: "walk", op: "status" }),
+    });
+    assert.equal(res.status, status);
+  }
+  const inboxFile = join(dir, "observer.sqlite");
+  let inbox = new DatabaseSync(inboxFile);
+  inbox.exec("CREATE TABLE inbox(eventId TEXT PRIMARY KEY, body TEXT)");
+  const save = (e) =>
+    inbox.prepare("INSERT OR IGNORE INTO inbox VALUES(?,?)").run(e.eventId, JSON.stringify(e));
+  await assert.rejects(
+    observer.consumePage((e) => {
+      save(e);
+      throw Error("before ack");
+    }),
+    /before ack/,
+  );
+  inbox.close();
+  await stop();
+  await start();
+  inbox = new DatabaseSync(inboxFile);
+  assert.deepEqual(invoke("blue", "opinion", post), firstEvent);
+  await assert.rejects(blue.call("opinion", { ...post, text: "changed" }), { status: 409 });
+  invoke("blue", "resume", { requestId: "resume" });
+  assert.equal(invoke("blue", "pull").events[1].actor, "green");
+  await observer.consumePage(save);
+  const uniqueInbox = inbox.prepare("SELECT count(*) AS n FROM inbox").get().n;
+  assert.equal(uniqueInbox, 2);
+  inbox.close();
+  assert.deepEqual((await observer.call("pull")).events, []);
+  admin("revoke", "walk", "blue");
+  await assert.rejects(blue.call("pull"), { status: 401 });
+  await assert.rejects(blue.call("opinion", post), { status: 401 });
+  assert.equal(invoke("green", "opinion", { ...post, requestId: "next" }).seq, 3);
+  console.log(
+    JSON.stringify({
+      version: 1,
+      server: "Negi-Teams",
+      testClients: 3,
+      independentPosting: true,
+      redeliveredAfterRestart: true,
+      uniqueInbox,
+      revokedRejected: true,
+      controlOnParticipantPort: false,
+    }),
+  );
+} finally {
+  await stop();
+  rmSync(dir, { recursive: true, force: true });
+}
