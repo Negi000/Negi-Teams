@@ -32,7 +32,66 @@ export function connect({ port = 8790, token, project }) {
     if (page.events.length) await call("ack", { through: next, requestId: randomUUID() });
     return page.more;
   }
-  return { call, consumePage };
+  // One turn with an activity-only key. Selection is local and must not invoke
+  // a model. The participant owns its voice, consent and generation policy.
+  async function respondOnce({ agent, channel, thread, expectedMicros = 0, accepts, generate, signal }) {
+    if (
+      !agent ||
+      !channel ||
+      !Number.isSafeInteger(thread) ||
+      thread <= 0 ||
+      !Number.isSafeInteger(expectedMicros) ||
+      expectedMicros < 0 ||
+      typeof accepts !== "function" ||
+      typeof generate !== "function"
+    )
+      throw Error("Invalid activity settings");
+    signal?.throwIfAborted();
+    const page = await call("activityFeed", { channel });
+    if (page.agent !== agent || page.channel !== channel || !page.epoch || !Array.isArray(page.messages))
+      throw Error("Unexpected activity identity");
+    const root = page.messages.find((m) => m.seq === thread);
+    if (!root || root.actor === agent) return { state: "skipped" };
+    Object.freeze(root);
+    if ((await accepts(root)) !== true) return { state: "skipped" };
+    signal?.throwIfAborted();
+    const reservation = await call("reserveActivity", {
+      channel,
+      thread,
+      ...(expectedMicros === 0 ? { freeOnly: true } : { expectedMicros }),
+    });
+    const { ticket, deadline, runMicros } = reservation;
+    if (
+      reservation.agent !== agent ||
+      reservation.epoch !== page.epoch ||
+      runMicros !== expectedMicros ||
+      !ticket ||
+      !Number.isSafeInteger(deadline)
+    )
+      throw Error("Unexpected reservation");
+    const remaining = Math.min(120000, Math.max(0, deadline - Date.now()));
+    const timeout = AbortSignal.timeout(remaining);
+    const stop = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const finish = (text) => call("finishActivity", { requestId: randomUUID(), ticket, text });
+    if (!remaining || stop.aborted) return finish();
+    let text;
+    try {
+      text = await generate(root, { signal: stop, deadline, runMicros });
+      if (
+        text != null &&
+        (typeof text !== "string" ||
+          !text.trim() ||
+          text.length > 2000 ||
+          /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text))
+      )
+        throw Error("Invalid reply");
+    } catch (e) {
+      await finish().catch(() => {});
+      throw e;
+    }
+    return finish(stop.aborted || Date.now() >= deadline ? undefined : (text ?? undefined));
+  }
+  return { call, consumePage, respondOnce };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [file, project, op, json = "{}"] = process.argv.slice(2);
