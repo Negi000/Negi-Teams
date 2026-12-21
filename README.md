@@ -1,6 +1,6 @@
 # 🦐 ebi-team
 
-[Negiシリーズ全体構想・Pi移行・Navi連携](docs/negi/SERIES.md) ／ [Negi-Navi公開ソース](https://github.com/Negi000/Negi-Teams/tree/negi-navi)
+[Negiシリーズ全体構想・Pi移行・Navi連携](docs/negi/SERIES.md) ／ [Negi-Navi公開ソース](https://github.com/Negi000/Negi-Navi)
 
 [T1 外部参加者の接続・権限設定](docs/negi/T1.md) ／ [Negiシリーズ全体設計](docs/negi/ARCHITECTURE.md) ／ [共同開発の計画](docs/negi/ROADMAP.md)
 
