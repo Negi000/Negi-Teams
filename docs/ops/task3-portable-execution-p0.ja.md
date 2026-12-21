@@ -9,7 +9,7 @@
 | 1 | Git作業先と配布物の読取 | WindowsとLinux x64で検証済み（001b537） |
 | 2 | 固定検証と差分照合 | WindowsとLinux ARM64版Nodeで合成試験済み。下記の環境制限あり |
 | 3 | Linuxでのプロセス所有と停止 | 固定検証で片側停止、子孫回収、重複拒否、2枠再利用、終了不明時の保留を隔離試験で確認済み |
-| 4 | Task3専用ARM64配布物と実行 | 次の作業。Windowsの証明を維持し、Linux版のビルド、隔離起動、終了記録、固定検証まで確認する |
+| 4 | Task3専用ARM64配布物と実行 | 進行中。起動前の3モジュールをARM64で試験済み。専用ホストのビルド、隔離起動、終了記録、固定検証が残る |
 | 5 | Pi実機とNaviの同居 | 単独時と開発中のメモリ・応答・書込量を比較し、PC停止中の開発一巡と両方向の引き渡しを検証する |
 
 ## 第1段階
@@ -76,6 +76,24 @@ Ubuntu 22.04のWSLでLinux x64版NodeとQEMU経由のLinux ARM64版Node（各24.
 ```sh
 node --experimental-transform-types --test --test-isolation=none test/linuxVerification.test.ts test/task3PortableVerification.test.ts test/readOnlyVerification.test.ts
 ```
+
+## 第4段階　起動前の確認
+
+2026年12月21日。[ARM64試験の再現手順](../../tools/negi-task3-source/linux-arm64/README.md)。
+9018ファイル版からハッシュを照合したRustの3モジュールを取り出し、検証用コピーの作業先判定だけをOS別にした。
+Ubuntu 22.04のWSLでRust 1.95.0を使い、静的リンクしたAArch64の試験バイナリをQEMUで実行。次の3件が初回・再実行ともに合格した。
+
+| 対象 | 確認したこと |
+|---|---|
+| 作業先とポリシー | 日本語を含むLinux絶対パスを受理。親参照、Windows形式、予約名、別の作業先のハッシュを拒否 |
+| 起動署名 | 正しい署名を受理。署名後の変更、別の割当、開始前、期限到達を拒否 |
+| 実行許可 | 同一の許可を別のチャレンジで使用できず、元の接続で1回だけ受理。別接続から記録を取得できず、再送時は以降の使用も拒否 |
+
+Windows x64の既存作業ツリーでNode 24.22.1の task3NativePolicy と task3SignedStartup の計8件が合格。
+ARM64試験の署名者とアカウントは合成で、作業先や共有枠の証明も合成値。実際の枠管理は第3段階の試験範囲に限る。
+
+次は専用ホストでWindows環境変数・サンドボックスに依存する起動処理を分離し、Linuxで作業先の実体と隔離を確認できない場合は認証前に停止することを試験する。
+Core側のWindows限定条件はこの確認まで維持する。
 
 ## 残る確認
 

@@ -1,0 +1,28 @@
+--- a/negi_task3.rs
++++ b/negi_task3.rs
+@@ -250,1 +250,5 @@
+-        if !canonical_local_windows_cwd(&self.cwd) {
++        #[cfg(target_os = "linux")]
++        let valid_cwd = canonical_linux_cwd(&self.cwd);
++        #[cfg(not(target_os = "linux"))]
++        let valid_cwd = canonical_local_windows_cwd(&self.cwd);
++        if !valid_cwd {
+@@ -551,1 +555,18 @@
++// Lexical check only. The host must separately prove checkout ownership.
++#[cfg(target_os = "linux")]
++fn canonical_linux_cwd(path: &str) -> bool {
++    path.starts_with('/')
++        && path.len() < 4096
++        && path.encode_utf16().count() <= 2048
++        && path[1..].split('/').all(|part| {
++            !part.is_empty()
++                && part.len() <= 255
++                && !part.ends_with(['.', ' '])
++                && !part.contains(['\\', '~', '<', '>', ':', '"', '|', '?', '*'])
++                && !part.chars().any(char::is_control)
++                && !is_reserved_windows_component(part)
++        })
++}
++
++#[cfg(not(target_os = "linux"))]
+ fn canonical_local_windows_cwd(path: &str) -> bool {
