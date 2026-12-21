@@ -17,6 +17,10 @@ export const request = z.discriminatedUnion("op", [
   z.strictObject({ ...base, op: z.literal("pull") }),
   z.strictObject({ ...base, op: z.literal("history"), channel, thread, before: seq.optional() }),
   z.strictObject({ ...mutation, op: z.literal("post"), channel, text: message, thread }),
+  z.strictObject({
+    ...mutation, op: z.literal("react"), channel, seq: z.number().int().positive(),
+    emoji: z.enum(["👍", "❤️", "🎉", "👀", "💡"]), active: z.boolean(),
+  }),
   z.strictObject({ ...base, op: z.literal("inbox") }),
   z.strictObject({ ...base, op: z.literal("readChat"), seqs: z.array(z.number().int().positive()).min(1).max(100) }),
   z.strictObject({ ...base, op: z.literal("muteChat"), muted: z.boolean() }),

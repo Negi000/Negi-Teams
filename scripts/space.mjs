@@ -46,7 +46,7 @@ const server = createServer({ requestTimeout: 10000 }, async (req, res) => {
     let data;
     try { data = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { throw new Fault(400, "invalid_json"); }
-    if (!["status", "accept", "resume", "members", "history", "post", "inbox", "readChat", "muteChat"].includes(data?.op))
+    if (!["status", "accept", "resume", "members", "history", "post", "react", "inbox", "readChat", "muteChat"].includes(data?.op))
       throw new Fault(400, "invalid_operation");
     res.end(JSON.stringify(store.handle(token, data)));
   } catch (error) {

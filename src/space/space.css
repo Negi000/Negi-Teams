@@ -100,3 +100,7 @@ article:focus{background:#fff7db;outline:none}
  #send{padding:8px 16px}
  #app nav{scrollbar-width:thin}
 }
+.reactions:not(:empty){display:flex;gap:4px;flex-wrap:wrap;margin-top:7px}
+.reactions button{border:1px solid #e2ebe6;border-radius:12px;font-size:14px;font-weight:500;padding:4px 8px}
+.reactions button[aria-pressed=true]{background:#d4f4e4;border-color:#32836e;color:#114a38}
+.reactions button:disabled{opacity:.85}

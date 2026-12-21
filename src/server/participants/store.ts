@@ -182,6 +182,11 @@ export class Participants {
             case "members":
               response.members = this.roster(r.project, now);
               break;
+            case "react":
+              if (m.access !== "speak") throw new Fault(403, "read_only");
+              if (!this.chat.react(m, r)) throw new Fault(404, "message_not_found");
+              Object.assign(response, { seq: r.seq, channel: r.channel, emoji: r.emoji, active: r.active });
+              break;
             case "inbox":
               Object.assign(response, this.chat.inbox(m));
               break;
@@ -200,7 +205,9 @@ export class Participants {
                 if (m.access !== "speak") throw new Fault(403, "read_only");
                 Object.assign(response, this.chat.post(m, r, now, root ? String(root.actor) : undefined));
               } else {
-                Object.assign(response, this.chat.history(m, r), { root });
+                const page = this.chat.history(m, r);
+                this.chat.attachReactions(m, root ? [root, ...page.messages] : page.messages);
+                Object.assign(response, page, { root });
               }
               break;
             }

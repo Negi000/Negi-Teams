@@ -242,3 +242,32 @@ test("opening one alert leaves unread siblings and older thread pages intact", (
   assert.equal((state.unread as { total: number }[])[0].total, 2);
   assert.notEqual(other.seq, first.messages[0].seq);
 });
+
+test("reactions are scoped, retry-safe and independent of notifications and approval", (t) => {
+  const { join, send, db } = fixture(t);
+  const a = join("a"), b = join("b"), read = join("reader", "read");
+  const channel = "general";
+  const { seq } = send(a, "post", "root", { channel, text: "案" });
+  const late = join("late");
+  const reply = send(b, "post", "reply", { channel, text: "返信", thread: seq });
+  const add = { seq, channel, emoji: "💡", active: true };
+  const reactions = (key: string) => (send(key, "history", undefined, { channel, thread: seq })
+    .root as { reactions: unknown[] }).reactions;
+  const before = send(a, "inbox");
+  assert.throws(() => send(read, "react", "x", add), fault(403));
+  assert.throws(() => send(late, "react", "x", { ...add, seq: reply.seq }), fault(404));
+  assert.throws(() => send(b, "react", "x", { ...add, channel: "ideas" }), fault(404));
+  assert.throws(() => send(b, "react", "x", { ...add, emoji: "task" }), fault(400));
+  send(b, "react", "x", add);
+  send(b, "react", "y", add);
+  assert.deepEqual(reactions(b), [{ emoji: "💡", total: 1, mine: true }]);
+  assert.deepEqual(reactions(read), [{ emoji: "💡", total: 1, mine: false }]);
+  send(a, "react", "x", add);
+  assert.deepEqual(reactions(b), [{ emoji: "💡", total: 2, mine: true }]);
+  send(b, "react", "z", { ...add, active: false });
+  send(b, "react", "x", add);
+  assert.deepEqual(reactions(b), [{ emoji: "💡", total: 1, mine: false }]);
+  assert.deepEqual(send(a, "inbox"), before);
+  db.revoke("walk", "b");
+  assert.throws(() => send(b, "react", "x", add), fault(401));
+});

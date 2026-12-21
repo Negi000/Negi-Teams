@@ -7,6 +7,9 @@ CREATE INDEX IF NOT EXISTS chatThread ON chatReplies(root,seq);
 CREATE TABLE IF NOT EXISTS chatPending(
   epoch TEXT, seq INTEGER, kind TEXT, PRIMARY KEY(epoch,seq)
 );
+CREATE TABLE IF NOT EXISTS chatReactions(
+  seq INTEGER NOT NULL, emoji TEXT NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY(seq,emoji,epoch)
+);
 CREATE TABLE IF NOT EXISTS chatMuted(epoch TEXT PRIMARY KEY);
 `;
 
@@ -53,6 +56,32 @@ export class Chat {
       insert.run(recipient.epoch, seq, recipient.muted ? null : kind);
     }
     return { channel: r.channel, seq };
+  }
+
+  react(viewer: Viewer, r: Request<"react">) {
+    const visible = this.db.prepare(
+      `SELECT 1 FROM chatMessages m JOIN chatJoins j ON j.epoch=?
+       LEFT JOIN chatReplies t ON t.seq=m.seq
+       WHERE m.project=? AND m.channel=? AND m.seq=? AND COALESCE(t.root,m.seq)>j.boundary`,
+    ).get(viewer.epoch, viewer.project, r.channel, r.seq);
+    if (!visible) return false;
+    this.db.prepare(r.active ? "INSERT OR IGNORE INTO chatReactions VALUES(?,?,?)" :
+      "DELETE FROM chatReactions WHERE seq=? AND emoji=? AND epoch=?")
+      .run(r.seq, r.emoji, viewer.epoch);
+    return true;
+  }
+
+  // One aggregate query for the page, including its parent. Never expose another grant's epoch.
+  attachReactions(viewer: Viewer, rows: Record<string, unknown>[]) {
+    if (!rows.length) return;
+    const groups = this.db.prepare(
+      `SELECT seq,emoji,count(*) AS total,max(epoch=?) AS mine FROM chatReactions
+       WHERE seq IN (${rows.map(() => "?").join(",")}) GROUP BY seq,emoji`,
+    ).all(viewer.epoch, ...rows.map(row => Number(row.seq)));
+    for (const row of rows) {
+      row.reactions = groups.filter(g => g.seq === row.seq)
+        .map(g => ({ emoji: g.emoji, total: g.total, mine: !!g.mine }));
+    }
   }
 
   history(viewer: Viewer, r: Request<"history">) {

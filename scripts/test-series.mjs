@@ -13,7 +13,7 @@ const npm = process.env.npm_execpath;
 if (!npm || Number(process.versions.node.split(".")[0]) < 24) throw Error("Use npm and Node.js 24.14+");
 const run = (cwd, ...args) => execFileSync(process.execPath, args, { cwd, stdio: "inherit" });
 run(teams, npm, "run", "test:participants");
-run(navi, "scripts/participant-e2e.ts", teams);
+run(navi, "scripts/participant-e2e.ts", teams, "--space");
 run(navi, "scripts/teams-roundtrip.ts", teams);
 run(navi, "scripts/teams-roundtrip.ts", teams, "--lose-response");
 console.log("Teams T1 + Navi participation and both legacy delivery checks passed.");

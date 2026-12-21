@@ -79,6 +79,40 @@ function body(text) {
   return p;
 }
 
+const reactions = ["👍", "❤️", "🎉", "👀", "💡"];
+function renderReactions(item, row) {
+  if (!item || !row.reactions) return;
+  const bar = item.querySelector(".reactions");
+  const signature = JSON.stringify(row.reactions);
+  if (bar.dataset.signature === signature) return;
+  bar.dataset.signature = signature;
+  const buttons = [];
+  for (const emoji of reactions) {
+    const result = row.reactions.find(entry => entry.emoji === emoji);
+    if (!result && el("draft").disabled) continue;
+    const button = node("button", emoji + (result ? " " + result.total : ""));
+    button.setAttribute("aria-pressed", String(!!result?.mine));
+    button.title = emoji + (result?.mine ? " を取り消す" : " でリアクション");
+    button.disabled = el("draft").disabled;
+    button.onclick = async () => {
+      const v = view;
+      button.disabled = true;
+      try {
+        await call("react", { channel: v.channel, seq: row.seq, emoji,
+          active: !result?.mine, requestId: crypto.randomUUID() });
+        if (view !== v) return;
+        // Older pages are outside the normal polling window.
+        const page = await call("history", { channel: v.channel, before: row.seq + 1 });
+        const updated = page.messages.at(-1);
+        if (updated?.seq === row.seq) renderReactions(item, updated);
+      } catch {
+        if (view === v) el("notice").textContent = "リアクションを確認できません。履歴をご確認ください。";
+      } finally { button.disabled = el("draft").disabled; }
+    };
+    buttons.push(button);
+  }
+  bar.replaceChildren(...buttons);
+}
 function message(row) {
   const item = document.createElement("article");
   item.tabIndex = -1;
@@ -97,7 +131,11 @@ function message(row) {
     reply.onclick = () => openChannel(view.channel, row.thread || row.seq);
     content.append(reply);
   }
+  const bar = node("div", "");
+  bar.className = "reactions";
+  content.append(bar);
   item.append(node("b", row.actor[0].toUpperCase()), content);
+  renderReactions(item, row);
   return item;
 }
 
@@ -228,6 +266,7 @@ async function refresh(older = false) {
     const follow = !v.last || height - feed.scrollTop - feed.clientHeight < 60;
     if (page.root) {
       if (!el("root").childElementCount) el("root").append(message(page.root));
+      renderReactions(el("root").firstElementChild, page.root);
       el("root").firstElementChild.classList.toggle("unread", !!page.root.unread);
     }
     if (!older && page.more && v.last && page.messages[0]?.seq > v.last) {
@@ -246,6 +285,7 @@ async function refresh(older = false) {
         if (row.seq > (v.last ?? 0)) list.append(message(row));
         else {
           const existing = list.querySelector('[data-seq="' + row.seq + '"]');
+          renderReactions(existing, row);
           existing?.classList.toggle("unread", !!row.unread);
           if (row.replies && existing?.querySelector(".reply"))
             existing.querySelector(".reply").textContent = row.replies + " 件の返信";
