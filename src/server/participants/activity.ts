@@ -114,6 +114,7 @@ export class Activity {
   reserve(m: Viewer, r: Extract<RequestV1, { op: "reserveActivity" }>, now: number) {
     const c = this.config(m.project, r.channel);
     if (r.freeOnly && c.runMicros !== 0) throw new Fault(409, "activity_paid");
+    if (r.expectedMicros !== undefined && r.expectedMicros !== c.runMicros) throw new Fault(409, "activity_price");
     const root = this.chat.root(m, r.channel, r.thread);
     const key = this.db.prepare("SELECT boundary FROM activityKeys WHERE epoch=?").get(m.epoch)!;
     if (!root || r.thread <= Number(key.boundary)) throw new Fault(404, "thread_not_found");

@@ -438,3 +438,14 @@ test("participants can require the approved channel and zero cost before spendin
   db.enableActivity("walk", { ...limits, runMicros: 0 });
   assert.equal(send(navi, "reserveActivity", undefined, { ...fields, thread: post() }).runMicros, 0);
 });
+
+test("an exact inference reservation rejects price changes before charging", (t) => {
+  const { db, post, navi, send } = activityFixture(t);
+  db.enableActivity("walk", limits);
+  const fields = { channel: "ideas", thread: post() };
+  for (const expectedMicros of [9, 11])
+    assert.throws(() => send(navi, "reserveActivity", undefined, { ...fields, expectedMicros }), /activity_price/);
+  assert.equal(db.activityStatus("walk").runs, 0);
+  assert.equal(send(navi, "reserveActivity", undefined, { ...fields, expectedMicros: 10 }).runMicros, 10);
+  assert.equal(db.activityStatus("walk").micros, 10);
+});
