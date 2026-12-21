@@ -7,6 +7,8 @@ import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { connect } from "./participant-client.mjs";
 const dir = mkdtempSync(join(tmpdir(), "teams-t1-"));
 const first = createServer(),
@@ -167,6 +169,27 @@ try {
   }),/inactive_ticket/);
   assert.equal((await blue.call("history",{channel:"ideas"})).messages.length,2);
   console.log("Concurrent last slot, durable stop and stale ticket rejection passed.");
+  activity("enable", JSON.stringify({...JSON.parse(config),dailyRuns:5,agentRuns:3,runMicros:0}));
+  admin("invite","walk","fixture","speak","24","fixture","prototype");
+  invoke("fixture","accept",{requestId:"join"});
+  activity("grant","fixture","fixture-auto");
+  const root = await blue.call("post",{channel:"ideas",requestId:"mcp",text:"@fixture test"});
+  const mcp = new Client({name:"fixture",version:"1"});
+  try {
+    await mcp.connect(new StdioClientTransport({command:process.execPath,env,args:[
+      resolve("scripts/participant-mcp.mjs"),join(dir,"fixture-auto"),"walk","fixture","ideas"
+    ]}));
+    const tool = (name,args={}) => mcp.callTool({name:"negi_"+name,arguments:args});
+    const thread = root.seq;
+    assert.equal(JSON.parse((await tool("feed")).content[0].text).messages[0].seq,thread);
+    assert.ok((await tool("finish",{thread,text:"early"})).isError);
+    assert.ok((await tool("reserve",{thread:roots[0].seq})).isError);
+    assert.equal(JSON.parse((await tool("reserve",{thread})).content[0].text).runMicros,0);
+    assert.equal(JSON.parse((await tool("finish",{thread,text:"fixture reply"})).content[0].text).state,"posted");
+    activity("stop");
+    assert.ok((await tool("feed")).isError);
+    console.log("MCP addressed turn and operator stop passed.");
+  } finally {await mcp.close();}
   admin("revoke", "walk", "blue");
   await assert.rejects(blue.call("pull"), { status: 401 });
   await assert.rejects(blue.call("opinion", post), { status: 401 });

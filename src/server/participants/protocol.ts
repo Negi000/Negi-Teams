@@ -11,7 +11,11 @@ const message = z
   .min(1)
   .max(2000)
   .refine((s) => s.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(s));
+const field = z.string().max(600).pipe(message);
 export const request = z.discriminatedUnion("op", [
+  z.strictObject({ ...mutation, op: z.literal("submitAgenda"), revision: seq.positive(), goal: field, later: field, success: field }),
+  z.strictObject({ ...base, op: z.literal("agendaStatus"), submissionId: id }),
+  z.strictObject({ ...mutation, op: z.literal("cancelAgenda"), submissionId: id }),
   z.strictObject({ ...base, op: z.literal("activityFeed"), channel: channel.optional() }),
   z.strictObject({ ...base, op: z.literal("reserveActivity"), channel, thread: seq.positive(), freeOnly: z.literal(true).optional(), expectedMicros: z.number().int().min(1).max(1_000_000_000).optional() }),
   z.strictObject({ ...mutation, op: z.literal("finishActivity"), ticket: id, text: message.optional() }),

@@ -449,3 +449,32 @@ test("an exact inference reservation rejects price changes before charging", (t)
   assert.equal(send(navi, "reserveActivity", undefined, { ...fields, expectedMicros: 10 }).runMicros, 10);
   assert.equal(db.activityStatus("walk").micros, 10);
 });
+
+test("agenda receipt is immutable, cancellation and start serialize in either order", (t) => {
+  const {db,send,join} = fixture(t);
+  const key = join("navi");
+  const body = {revision:1, goal:"試作",later:"公開",success:"動作"};
+  const submit = () => send(key,"submitAgenda","one",body);
+  const receipt = submit();
+  const ref = {submissionId:"one"};
+  const status = () => send(key,"agendaStatus",undefined,ref);
+  for (const changed of [{revision:2},{later:"変更"}])
+    assert.throws(()=>send(key,"submitAgenda","one",{...body,...changed}),fault(409));
+  assert.throws(()=>send(key,"submitAgenda","bad",{...body,plan:4}),fault(400));
+  assert.throws(()=>send(join("peer"),"agendaStatus",undefined,ref),fault(404));
+  assert.throws(()=>send(join("reader","read"),"agendaStatus",undefined,ref),fault(403));
+  assert.throws(()=>send(key,"agendaStatus",undefined,{...ref,project:"other"}),fault(403));
+  assert.equal(send(key,"cancelAgenda","cancel",ref).state,"cancelled");
+  assert.equal(db.startAgenda("walk",String(receipt.agendaId)).changed,false);
+  assert.deepEqual(submit(),receipt);
+  assert.equal(status().reason,"withdrawn");
+  const second = send(key,"submitAgenda","two",body);
+  assert.equal(db.startAgenda("walk",String(second.agendaId)).changed,true);
+  assert.equal(send(key,"cancelAgenda","late",{submissionId:"two"}).reason,"meeting_started");
+  assert.equal(db.listAgendas("walk").length,2);
+  send(key,"away","leave");
+  for(const op of [submit,status]) assert.throws(op,fault(403));
+  db.revoke("walk","navi");
+  for(const op of [submit,status]) assert.throws(op,fault(401));
+  assert.throws(()=>send(join("navi"),"agendaStatus",undefined,ref),fault(404));
+});

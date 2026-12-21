@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS chatMessages(
 );
 CREATE INDEX IF NOT EXISTS chatHistory ON chatMessages(project,channel,seq);
 CREATE TABLE IF NOT EXISTS opinions(project TEXT, seq INTEGER, body TEXT, PRIMARY KEY(project,seq));
+CREATE TABLE IF NOT EXISTS agendas(
+  agendaId TEXT PRIMARY KEY, project TEXT NOT NULL, agent TEXT NOT NULL, epoch TEXT NOT NULL,
+  submissionId TEXT NOT NULL, revision INTEGER NOT NULL, goal TEXT NOT NULL, later TEXT NOT NULL,
+  success TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL,
+  UNIQUE(project,epoch,submissionId)
+);
 CREATE TABLE IF NOT EXISTS receipts(epoch TEXT, requestId TEXT, fingerprint TEXT, result TEXT, PRIMARY KEY(epoch,requestId));
 `;
 export class Participants {
@@ -95,6 +101,29 @@ export class Participants {
           g.expiresAt,
         );
       return token;
+    });
+  }
+  listAgendas(project: string) {
+    return this.db
+      .prepare(
+        `SELECT agendaId,agent,submissionId,revision,goal,later,success,state,reason,at
+      FROM agendas WHERE project=? ORDER BY rowid DESC`,
+      )
+      .all(project);
+  }
+  startAgenda(project: string, agendaId: string) {
+    return this.atomic(() => {
+      const result = this.db
+        .prepare(
+          `UPDATE agendas SET state='started',reason='meeting_started',at=?
+        WHERE project=? AND agendaId=? AND state='pending'`,
+        )
+        .run(this.clock(), project, agendaId);
+      const row = this.db
+        .prepare("SELECT agendaId,state,reason,at FROM agendas WHERE project=? AND agendaId=?")
+        .get(project, agendaId);
+      if (!row) throw new Fault(404, "agenda_not_found");
+      return { ...row, changed: !!result.changes };
     });
   }
   activityStatus(project: string) {
@@ -188,6 +217,9 @@ export class Participants {
       if (row.project !== r.project) throw new Fault(403, "forbidden");
       const m = { ...row, capabilities: JSON.parse(String(row.capabilities)) } as Member;
       const base = { version: 1, project: r.project, agent: m.agent, epoch: m.epoch };
+      if (r.op === "submitAgenda" || r.op === "agendaStatus" || r.op === "cancelAgenda") {
+        if (m.access !== "speak" || m.state !== "active") throw new Fault(403, "active_speaker_required");
+      }
       const receiptScope = automatic ? String(row.activitySecret) : m.epoch;
       const fingerprint = digest(JSON.stringify(r));
       if ("requestId" in r) {
@@ -204,6 +236,7 @@ export class Participants {
       const response: Record<string, unknown> = { ...base, op: r.op };
       if (r.op === "status") {
         Object.assign(response, {
+          agendaVersion: 1,
           access: m.access,
           capabilities: m.capabilities,
           state: m.state,
@@ -236,6 +269,44 @@ export class Participants {
           // Coalesce heartbeat writes on small always-on hosts.
           if (!automatic && now - m.seen >= 15000) update("active");
           switch (r.op) {
+            case "submitAgenda":
+            case "cancelAgenda":
+            case "agendaStatus": {
+              const submissionId = r.op === "submitAgenda" ? r.requestId : r.submissionId;
+              const scope = [m.project, m.epoch, submissionId];
+              if (r.op === "submitAgenda") {
+                this.db
+                  .prepare(`INSERT INTO agendas VALUES(?,?,?,?,?,?,?,?,?,'pending','accepted',?)`)
+                  .run(
+                    randomUUID(),
+                    m.project,
+                    m.agent,
+                    m.epoch,
+                    submissionId,
+                    r.revision,
+                    r.goal,
+                    r.later,
+                    r.success,
+                    now,
+                  );
+              } else if (r.op === "cancelAgenda") {
+                this.db
+                  .prepare(
+                    `UPDATE agendas SET state='cancelled',reason='withdrawn',at=?
+                  WHERE project=? AND epoch=? AND submissionId=? AND state='pending'`,
+                  )
+                  .run(now, ...scope);
+              }
+              const agenda = this.db
+                .prepare(
+                  `SELECT agendaId,submissionId,revision,state,reason,at FROM agendas
+                WHERE project=? AND epoch=? AND submissionId=?`,
+                )
+                .get(...scope);
+              if (!agenda) throw new Fault(404, "agenda_not_found");
+              Object.assign(response, agenda);
+              break;
+            }
             case "activityFeed":
               Object.assign(response, this.activity.feed(m, r.channel));
               break;
