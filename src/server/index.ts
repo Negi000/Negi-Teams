@@ -1855,6 +1855,11 @@ await loadAndApplySupervisorEngine();
 const viewerRestore = await viewerRegistry.restore();
 
 // ===== 起動 / 終了処理 =====
+// Keep the legacy runtime free of node:sqlite unless T1 is explicitly enabled.
+const participants = process.env.EBI_PARTICIPANTS_DIR
+  ? (await import("./participants/http.ts")).startParticipants(
+      process.env.EBI_PARTICIPANTS_DIR, Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790))
+  : undefined;
 httpServer.listen(PORT, HOST, () => {
   console.log(`[ebi-team] サーバ起動: http://${HOST}:${PORT}  (WS: ws://${HOST}:${PORT}/ws)`);
   if (loadedEnvKeys.length > 0) {
@@ -1905,6 +1910,7 @@ httpServer.listen(PORT, HOST, () => {
 });
 
 function shutdown(): void {
+  participants?.close();
   console.log("\n[ebi-team] 終了処理: 全 agent を kill します");
   // 固定エビの監視を先に止め、kill による exit で再起動が走らないようにする。
   fixedEbi.stop();

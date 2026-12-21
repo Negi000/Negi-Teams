@@ -5,6 +5,9 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "test:series": "node scripts/test-series.mjs",
+    "participants": "node dist/server/server/participants/admin.js",
+    "test:participants": "tsc -p tsconfig.server.json && node --import tsx --test test/participants.test.ts && node scripts/e2e-participants.mjs",
     "predev": "npm run gen:master-mcp:dev",
     "dev": "concurrently -n server,client -c cyan,magenta \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "EBI_IDLE_NOTIFY=off tsx watch src/server/index.ts",
