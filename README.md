@@ -8,6 +8,8 @@ Claude Code CLI の上に複数のエージェント（本プロジェクトで�
 
 ---
 
+[Negiシリーズの開発引き継ぎ — Codex Cloud環境の作成、接続確認、開発ブランチと次の作業](docs/NEGI-HANDOFF.md)
+
 ## Requirements
 
 - **Node.js 20 以上**
