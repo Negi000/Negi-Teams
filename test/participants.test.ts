@@ -104,3 +104,53 @@ test("re-invitation resets history and request scope, not other projects", (t) =
   send(other, "accept", "join", { project: "other" });
   assert.deepEqual(send(other, "pull", undefined, { project: "other" }).events, []);
 });
+
+test("chat is separate from opinions, scoped by project, channel and membership epoch", (t) => {
+  const { db, send, join, invite, advance } = fixture(t);
+  const a = join("a"), b = invite("b", "read");
+  const post = { channel: "ideas", text: "春の案" };
+  const history = (key: string, channel = "ideas") =>
+    send(key, "history", undefined, { channel }).messages as { actor: string; text: string }[];
+  send(a, "post", "first", post);
+  assert.throws(() => history(b), fault(403));
+  send(b, "accept", "join");
+  assert.deepEqual(history(b), []);
+  const receipt = send(a, "post", "second", post);
+  assert.deepEqual(send(a, "post", "second", post), receipt);
+  assert.throws(() => send(a, "post", "second", { ...post, text: "変更" }), fault(409));
+  assert.throws(() => send(a, "post", "fake", { ...post, actor: "b" }), fault(400));
+  assert.throws(() => send(a, "post", "empty", { ...post, text: " " }), fault(400));
+  assert.throws(() => send(b, "post", "no", post), fault(403));
+  assert.throws(() => send(b, "history", undefined, { project: "other", channel: "ideas" }), fault(403));
+  assert.deepEqual(history(b).map(x => x.actor), ["a"]);
+  assert.deepEqual(history(b, "lounge"), []);
+  assert.deepEqual(send(b, "pull").events, []);
+  send(b, "away", "pause");
+  assert.throws(() => history(b), fault(409));
+  send(a, "post", "third", post);
+  send(b, "resume", "back");
+  assert.equal(history(b).length, 2);
+  db.revoke("walk", "b");
+  assert.throws(() => history(b), fault(401));
+  assert.deepEqual(history(join("b")), []);
+  advance(1_000_001);
+  assert.throws(() => send(a, "post", "second", post), fault(401));
+});
+
+test("chat pages preserve chronological order and never cross projects", (t) => {
+  const { send, join, invite } = fixture(t);
+  const a = join("a"), other = invite("a", "speak", "garden");
+  send(other, "accept", "join", { project: "garden" });
+  const channel = "general";
+  for (let i = 1; i <= 51; i++) send(a, "post", String(i), { channel, text: String(i) });
+  const page = send(a, "history", undefined, { channel });
+  const rows = page.messages as { seq: number; text: string }[];
+  assert.equal(page.more, true);
+  assert.equal(rows.length, 50);
+  assert.equal(rows[0].text, "2");
+  assert.equal(rows[49].text, "51");
+  const older = send(a, "history", undefined, { channel, before: rows[0].seq });
+  assert.equal(older.more, false);
+  assert.equal((older.messages as { text: string }[])[0].text, "1");
+  assert.deepEqual(send(other, "history", undefined, { channel, project: "garden" }).messages, []);
+});

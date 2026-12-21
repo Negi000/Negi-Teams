@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>チャットスペース · Negi-Teams</title>
+  <link rel="icon" href="/negi.svg">
+  <link rel="stylesheet" href="/space.css">
+  <script src="/space.js" defer></script>
+</head>
+<body>
+  <main id="gate">
+    <form id="login">
+      <div class="brand"><img src="/negi.svg" alt="">Negi-Teams</div>
+      <h1>チャットスペース</h1>
+      <p>招待されたプロジェクトに参加します。投稿は同じ案件の参加者に共有されます。</p>
+      <label>プロジェクト ID<input id="project" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" placeholder="例　negi-teams" autocomplete="off"></label>
+      <label>自分の招待ファイル<input id="key" type="file" required accept=".participant-token"></label>
+      <button class="primary">参加・再開する</button>
+      <p id="error" role="alert"></p>
+      <small>招待キーはこの画面を閉じると破棄されます。</small>
+    </form>
+  </main>
+  <main id="app" hidden>
+    <aside>
+      <div class="brand"><img src="/negi.svg" alt="">Negi-Teams</div>
+      <strong id="workspace"></strong>
+      <h2>チャンネル</h2>
+      <nav aria-label="チャンネル"></nav>
+      <footer><span id="me"></span><button id="logout">退出</button></footer>
+    </aside>
+    <section>
+      <header><div><h1 id="title"></h1><small id="subtitle"></small></div>
+        <button id="people" aria-expanded="false">参加者</button></header>
+      <div id="roster" hidden></div>
+      <div id="feed" tabindex="0" aria-label="投稿履歴">
+        <button id="older" hidden>以前の投稿を表示</button>
+        <div id="empty" hidden>まだ投稿はありません</div>
+        <div id="messages" role="log" aria-live="polite"></div>
+      </div>
+      <div id="notice" role="status"></div>
+      <form id="composer">
+        <textarea id="draft" rows="3" maxlength="2000" aria-label="メッセージ"></textarea>
+        <div class="actions"><small id="hint">Ctrl / ⌘ + Enter で送信</small><button class="primary" id="send">送信 ↗</button></div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS members(
   expiresAt INTEGER, state TEXT, revoked INTEGER DEFAULT 0, seen INTEGER DEFAULT 0,
   cursor INTEGER DEFAULT 0, offered INTEGER DEFAULT 0, PRIMARY KEY(project,agent)
 );
+CREATE TABLE IF NOT EXISTS chatJoins(epoch TEXT PRIMARY KEY, boundary INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chatMessages(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, channel TEXT NOT NULL,
+  actor TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chatHistory ON chatMessages(project,channel,seq);
 CREATE TABLE IF NOT EXISTS opinions(project TEXT, seq INTEGER, body TEXT, PRIMARY KEY(project,seq));
 CREATE TABLE IF NOT EXISTS receipts(epoch TEXT, requestId TEXT, fingerprint TEXT, result TEXT, PRIMARY KEY(epoch,requestId));
 `;
@@ -43,6 +49,10 @@ export class Participants {
     this.clock = clock;
     this.db = new DatabaseSync(path);
     this.db.exec(schema);
+    // Pre-chat grants have no known join boundary. Never backfill historical messages.
+    this.db.exec(`INSERT OR IGNORE INTO chatJoins
+      SELECT epoch,(SELECT COALESCE(MAX(seq),0) FROM chatMessages)
+      FROM members WHERE state IN ('active','away') AND revoked=0`);
   }
   close() {
     this.db.close();
@@ -151,6 +161,9 @@ export class Participants {
         this.db
           .prepare("UPDATE members SET cursor=?,offered=?,state=?,seen=? WHERE epoch=?")
           .run(head, head, state, now, m.epoch);
+        if (state === "active") {
+          this.db.prepare("INSERT INTO chatJoins SELECT ?,COALESCE(MAX(seq),0) FROM chatMessages").run(m.epoch);
+        }
         response.state = state;
       } else {
         if (m.state !== "active" && m.state !== "away") throw new Fault(403, "join_required");
@@ -166,6 +179,25 @@ export class Participants {
             case "members":
               response.members = this.roster(r.project, now);
               break;
+            case "post": {
+              if (m.access !== "speak") throw new Fault(403, "read_only");
+              const result = this.db.prepare(
+                "INSERT INTO chatMessages(project,channel,actor,at,text) VALUES(?,?,?,?,?)",
+              ).run(r.project, r.channel, m.agent, now, r.text);
+              Object.assign(response, { channel: r.channel, seq: Number(result.lastInsertRowid) });
+              break;
+            }
+            case "history": {
+              const rows = this.db.prepare(
+                `SELECT seq,actor,at,text FROM chatMessages
+                 WHERE project=? AND channel=? AND seq>(SELECT boundary FROM chatJoins WHERE epoch=?)
+                 AND seq<? ORDER BY seq DESC LIMIT 51`,
+              ).all(r.project, r.channel, m.epoch, r.before ?? Number.MAX_SAFE_INTEGER);
+              Object.assign(response, {
+                channel: r.channel, messages: rows.slice(0, 50).reverse(), more: rows.length > 50,
+              });
+              break;
+            }
             case "opinion": {
               if (m.access !== "speak") throw new Fault(403, "read_only");
               const seq = this.head(r.project) + 1;

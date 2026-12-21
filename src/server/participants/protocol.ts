@@ -4,10 +4,18 @@ export const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
 const seq = z.number().int().nonnegative();
 const base = { version: z.literal(1), project: id };
 const mutation = { ...base, requestId: id };
+const channel = z.enum(["general", "ideas", "development", "lounge"]);
+const message = z
+  .string()
+  .min(1)
+  .max(2000)
+  .refine((s) => s.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(s));
 export const request = z.discriminatedUnion("op", [
   z.strictObject({ ...base, op: z.literal("status") }),
   z.strictObject({ ...base, op: z.literal("members") }),
   z.strictObject({ ...base, op: z.literal("pull") }),
+  z.strictObject({ ...base, op: z.literal("history"), channel, before: seq.optional() }),
+  z.strictObject({ ...mutation, op: z.literal("post"), channel, text: message }),
   z.strictObject({ ...mutation, op: z.literal("accept") }),
   z.strictObject({ ...mutation, op: z.literal("decline") }),
   z.strictObject({ ...mutation, op: z.literal("away") }),
@@ -17,11 +25,7 @@ export const request = z.discriminatedUnion("op", [
     ...mutation,
     op: z.literal("opinion"),
     topic: id,
-    text: z
-      .string()
-      .min(1)
-      .max(2000)
-      .refine((s) => s.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(s)),
+    text: message,
   }),
 ]);
 export type RequestV1 = z.infer<typeof request>;
