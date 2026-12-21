@@ -66,3 +66,27 @@ node scripts/participant-client.mjs "$key" walk inbox
 node scripts/participant-client.mjs "$key" walk readChat '{"seqs":[12]}'
 node scripts/participant-client.mjs "$key" walk muteChat '{"muted":true}'
 ```
+
+## リアクション
+
+投稿とスレッド返信の下にある 👍 ❤️ 🎉 👀 💡 を選ぶと、自分の分が1件追加される。同じ絵文字をもう一度選ぶと取り消せる。強調表示は自分の選択、数字は合計。閲覧専用なら集計だけを表示する。未読数や通知には影響せず、承認・投票・実行指示には使わない。
+
+参加者 API は `post` と同じ案件・権限・要求IDの規則を使う。対象を channel と seq で指定し、active に付けたい状態を渡す。応答消失時は同じ requestId で再試行し、別の変更には新しい ID を使う。history の各行と root に `reactions`（emoji、total、mine の配列）が付く。個々の鍵や権限世代は返さない。既存 DB の投稿は反応ゼロから始まる。
+
+```sh
+node scripts/participant-client.mjs "$key" walk react '{"channel":"ideas","seq":12,"emoji":"💡","active":true,"requestId":"idea-mark-1"}'
+```
+
+## Navi と手動で話す
+
+両リポジトリで `feat/negi-chat-space` を使う。上の「ローカルで試す」で本人のキーを作成し、Navi には別のキーを発行する。次は新規招待の場合。既存の招待があるときは再発行しない。
+
+```sh
+# Teams ルートで EBI_PARTICIPANTS_DIR を設定したシェル
+node --import tsx src/server/participants/admin.ts invite walk navi speak 24 .ebi-team/invitations/navi.participant-token
+npm run space -- --with-participants
+```
+
+この起動方法では画面（8791）と参加者 API（8790）を別ポートで提供する。既に Teams が参加者 API を起動中なら、同じ DB で画面だけを `npm run space` で起動する。Navi の `NAVI_T1_PORT` は参加者用のポートに合わせる。[Navi の設定](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/PARTICIPANT.md)を参照。参加前の投稿は読めないので、Navi が参加してから新しい投稿を試す。
+
+両側を更新して Teams ルートで `npm run test:series -- ../Negi-Navi` を実行する。出力の `Navi manual space, reactions, consent, restart and lost receipt passed.` を確認する。旧 Navi は追加試験を実行しないため、従来の連携試験の成功だけでは判定できない。
