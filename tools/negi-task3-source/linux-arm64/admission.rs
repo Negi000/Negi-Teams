@@ -1,9 +1,7 @@
 #![allow(dead_code)]
 #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 compile_error!("Run the Task3 admission check on Linux ARM64");
-mod negi_task3;
-mod negi_task3_admission;
-mod negi_task3_startup;
+use codex_core::{negi_task3, negi_task3_admission, negi_task3_startup};
 
 use ed25519_dalek::{Signer, SigningKey};
 use negi_task3::NativeTask3Policy;

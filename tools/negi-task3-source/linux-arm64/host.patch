@@ -1,0 +1,57 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -37,0 +38,3 @@
++
++[target.'cfg(target_os = "linux")'.dependencies]
++rustix = { workspace = true, features = ["fs", "process", "thread"] }
+--- a/src/bin/negi_task3_host.rs
++++ b/src/bin/negi_task3_host.rs
+@@ -2,0 +3,4 @@
++#[cfg(target_os = "linux")]
++#[path = "task3/linux.rs"]
++mod linux;
++#[cfg(not(target_os = "linux"))]
+@@ -6,0 +11 @@
++#[cfg(not(target_os = "linux"))]
+@@ -7,0 +13 @@
++#[cfg(not(target_os = "linux"))]
+@@ -9,2 +15,6 @@
+-use std::io::{self, Read};
+-use std::path::{Path, PathBuf};
++use std::io;
++#[cfg(not(target_os = "linux"))]
++use std::io::Read;
++use std::path::PathBuf;
++#[cfg(not(target_os = "linux"))]
++use std::path::Path;
+@@ -27 +37 @@
+-#[cfg(test)]
++#[cfg(all(test, not(target_os = "linux")))]
+@@ -30,0 +41 @@
++#[cfg(not(target_os = "linux"))]
+@@ -44,0 +56 @@
++#[cfg(not(target_os = "linux"))]
+@@ -47,0 +60 @@
++#[cfg(not(target_os = "linux"))]
+@@ -63,0 +77 @@
++    #[cfg(not(target_os = "linux"))]
+@@ -67,0 +82,5 @@
++    #[cfg(target_os = "linux")]
++    let roots = linux::Roots::open(&args)?;
++    #[cfg(target_os = "linux")]
++    let (bytes, grant) = roots.envelopes(&args)?;
++    #[cfg(not(target_os = "linux"))]
+@@ -68,0 +88 @@
++    #[cfg(not(target_os = "linux"))]
+@@ -73,4 +93,7 @@
+-    legacy_startup::run_task(args.runtime_home,args.checkout,Some((&bytes,&args.policy_sha256,startup)))
+-}
+-
+-#[cfg(test)]
++    #[cfg(target_os = "linux")]
++    return roots.require_isolation(&args, &policy, startup);
++    #[cfg(not(target_os = "linux"))]
++    return legacy_startup::run_task(args.runtime_home,args.checkout,Some((&bytes,&args.policy_sha256,startup)));
++}
++
++#[cfg(all(test, not(target_os = "linux")))]
