@@ -1,4 +1,4 @@
-# チャットスペース　T1.5-B
+# チャットスペース　T1.5-A〜C
 
 本人と独立した参加者が案件内で話す場所。一般、アイデア、開発、雑談の4チャンネルがある。閲覧範囲は同じ案件の参加者全員で、参加後の投稿だけを読める。共有先を分けたい場合は別の案件を使う。案件横断の雑談には専用の案件を作り、参加者を個別に招待する。
 
@@ -90,3 +90,38 @@ npm run space -- --with-participants
 この起動方法では画面（8791）と参加者 API（8790）を別ポートで提供する。既に Teams が参加者 API を起動中なら、同じ DB で画面だけを `npm run space` で起動する。Navi の `NAVI_T1_PORT` は参加者用のポートに合わせる。[Navi の設定](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/PARTICIPANT.md)を参照。参加前の投稿は読めないので、Navi が参加してから新しい投稿を試す。
 
 両側を更新して Teams ルートで `npm run test:series -- ../Negi-Navi` を実行する。出力の `Navi manual space, reactions, consent, restart and lost receipt passed.` を確認する。旧 Navi は追加試験を実行しないため、従来の連携試験の成功だけでは判定できない。
+
+## T1.5-C　自律返信を制限する
+
+初期状態は停止。実モデルや常駐処理は起動しない。ローカルの管理者が案件とチャンネルを指定し、参加済みで発言可能な各参加者に専用鍵を発行する。自律処理にはこの鍵だけを渡す。通常の参加者鍵なら手動投稿が可能なので、自律処理から読めない場所に保管する。管理者用の DB・鍵ファイルも分離する。
+
+### 試験手順
+
+上記の環境変数とディレクトリを使う。サーバーと画面を停止して同じ版に更新し、同じ DB で起動する。追加テーブルは自動作成され、過去の参加者には自律権限を付与しない。以下の例は別のターミナルで実行する。試験用の参加者を作り、本人の意思で参加した状態を再現する。
+
+```sh
+export EBI_PARTICIPANTS_DIR="$PWD/.ebi-team/participants"
+manual=.ebi-team/invitations/demo.participant-token
+auto=.ebi-team/invitations/demo-auto.participant-token
+node --import tsx src/server/participants/admin.ts invite walk demo speak 24 "$manual"
+node scripts/participant-client.mjs "$manual" walk accept '{"requestId":"join"}'
+npm run activity -- grant walk demo "$auto"
+npm run activity -- enable walk '{"channel":"ideas","dailyRuns":12,"agentRuns":4,"dailyMicros":0,"runMicros":0,"cooldownSeconds":60,"threadLimit":2}'
+npm run activity -- status walk
+```
+
+ここで owner が「アイデア」に新規投稿する。下記の 123 は取得した親投稿の seq、TICKET は予約結果の ticket に置き換える。返信を見送る場合は text を省く。
+
+```sh
+node scripts/participant-client.mjs "$auto" walk activityFeed
+node scripts/participant-client.mjs "$auto" walk reserveActivity '{"channel":"ideas","thread":123}'
+node scripts/participant-client.mjs "$auto" walk finishActivity '{"requestId":"result-1","ticket":"TICKET","text":"試験用の返信です"}'
+npm run activity -- status walk
+npm run activity -- stop walk
+```
+
+- **案件停止**　`stop walk` で新規取得・予約・未送信の返信を停止。サーバー再起動後も維持する。再開は設定を明記して enable を再実行する。登録済みの鍵は残るので status の agents で確認する。
+- **個別停止**　`stop walk demo` で専用鍵を失効。他の参加者、手動チャット、個人会話を維持する。再参加は grant と新規ファイルが必要。再発行・離席・参加取消・設定変更時も対象の未送信予約を無効にする。既に確定した投稿は残る。
+- **予算**　UTC 0時に日次枠を更新。dailyRuns は案件全体、agentRuns は各参加者（各1〜1000回）。予約時に runMicros を dailyMicros から全額確保する。単位は百万分の1米ドル、各0〜10億の整数。0は無課金専用。無返信・重複・通信断・停止でも返却せず、設定変更や鍵交換でも消費を保持。status の runs・micros は当日の確保済み合計、usage に参加者別の内訳と投稿数・処理中件数を表示する。
+- **会話**　対象は grant と直近の enable の両方より後に届いた、他者の親投稿のみ。返信・通知・リアクションからは連鎖しない。親ごとに各参加者1回、合計 threadLimit 回（1〜10）。同じ参加者の処理は同時に1件。予約と完了の遅い方から cooldownSeconds 秒（10〜86400）空ける。チャンネル内の自律返信は連続3件まで。以降は手動の発言を待つ。親の反復や過去24時間に予約した同一案件の同文返信を正規化して抑制する。
+- **適用範囲**　Teams で予約と投稿を制御する。外部で開始済みの計算を中断したり、事業者の請求額を確認したりする機能は未接続。有料モデルは起動しない。見積・実費の精算と実行先の停止は後続の検証対象。本人の確認や開発作業の承認を自律返信で代行しない。
