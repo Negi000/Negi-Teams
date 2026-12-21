@@ -1,12 +1,11 @@
 // Task3 worktrees are materialized from immutable Git blobs. The continuation
 // reader checks the committed baseline of an explicitly configured repository.
-import { spawn } from "node:child_process";
+import { spawnTask3Git, transferTask3Pack, task3HostLimits } from "./task3GitHost.ts";
 import { createHash } from "node:crypto";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, readdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
-import { masterStorageChildEnv } from "./masterStorageGuard.ts";
 import { task3SnapshotIndexDigest } from "./task3GitIndex.ts";
 
 export interface Task3GitTreeEntry { path: string; mode: "100644" | "100755"; oid: string }
@@ -23,7 +22,7 @@ const MAX_COMPONENT_LENGTH = 255;
 const MAX_BLOB_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BLOB_BYTES = 128 * 1024 * 1024;
 const MAX_SCAN_NODES = 30_000;
-const SCAN_FILE_BATCH = 4;
+const SCAN_FILE_BATCH = task3HostLimits.fileReads;
 const MAX_METADATA_BYTES = 4_096;
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024;
 const MAX_GIT_ERROR_BYTES = 64 * 1024;
@@ -53,44 +52,12 @@ function disjoint(left: string, right: string): boolean {
   return !isInside(left, right) && !isInside(right, left);
 }
 
-function gitEnvironment(readHostConfig = false): NodeJS.ProcessEnv {
-  const env = { ...masterStorageChildEnv() };
-  for (const name of Object.keys(env)) if (name.toUpperCase().startsWith("GIT_")) delete env[name];
-  if (!readHostConfig) {
-    env.GIT_CONFIG_NOSYSTEM = "1";
-    env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
-  }
-  env.GIT_OPTIONAL_LOCKS = "0";
-  env.GIT_NO_LAZY_FETCH = "1";
-  env.GIT_TERMINAL_PROMPT = "0";
-  return env;
-}
-
-function gitArguments(cwd: string, args: readonly string[], hooksRoot?: string): string[] {
-  const result = [
-    "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
-    "-c", "core.fsmonitor=false",
-    "-c", "core.sparseCheckout=false",
-    "-c", "index.sparse=false",
-    "-c", "submodule.recurse=false",
-    "-c", "protocol.allow=never",
-    "-c", "gc.auto=0",
-    "-c", "maintenance.auto=false",
-  ];
-  if (hooksRoot !== undefined) result.push("-c", "core.hooksPath=" + hooksRoot);
-  result.push("-C", cwd, ...args);
-  return result;
-}
-
 interface GitResult { stdout: Buffer; stderr: Buffer }
 
 async function runGit(cwd: string, args: readonly string[], options: {
-  maxStdout?: number; hooksRoot?: string; timeoutMs?: number; readHostConfig?: true; input?: Buffer;
+  maxStdout?: number; hooksRoot?: string; timeoutMs?: number; readHostConfig?: true;
 } = {}): Promise<GitResult> {
-  check(!options.readHostConfig || args[0] === "config" && args.includes("--get-regexp"), "host Git config is query-only");
-  const child = spawn("git", gitArguments(cwd, args, options.hooksRoot), {
-    cwd, env: gitEnvironment(options.readHostConfig), windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-  });
+  const child = spawnTask3Git(cwd, args, options.hooksRoot, options.readHostConfig);
   const stdout: Buffer[] = [], stderr: Buffer[] = [];
   let stdoutBytes = 0, stderrBytes = 0, failure: Error | undefined, timedOut = false;
   const fail = (reason: string) => {
@@ -115,7 +82,7 @@ async function runGit(cwd: string, args: readonly string[], options: {
     child.once("close", (code, signal) => resolveClose({ code, signal }));
   });
   const timer = setTimeout(() => { timedOut = true; fail("Git command timed out"); }, options.timeoutMs ?? GIT_TIMEOUT_MS);
-  child.stdin.end(options.input);
+  child.stdin.end();
   const result = await closed;
   clearTimeout(timer);
   if (failure) throw failure;
@@ -513,9 +480,7 @@ async function consumeCatFileOutput(stream: Readable, checkout: string,
 
 async function runCatFile(repository: string, checkout: string, entries: readonly Task3GitTreeEntry[], hooksRoot: string): Promise<void> {
   if (entries.length === 0) return;
-  const child = spawn("git", gitArguments(repository, ["cat-file", "--batch"], hooksRoot), {
-    cwd: repository, env: gitEnvironment(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-  });
+  const child = spawnTask3Git(repository, ["cat-file", "--batch"], hooksRoot);
   let failure: Error | undefined, stderrBytes = 0, timedOut = false;
   const stderr: Buffer[] = [];
   let signalFailure: (error: Error) => void = () => undefined;
@@ -743,7 +708,7 @@ async function hashRegularFile(path: string, algorithm: "sha1" | "sha256", captu
     const content = captureDigest ? createHash("sha256") : null;
     const preview = previewLimit > 0 && size <= previewLimit ? Buffer.alloc(size) : null;
     digest.update(Buffer.from("blob " + String(size) + "\0", "ascii"));
-    const buffer = Buffer.alloc(64 * 1024);
+    const buffer = Buffer.alloc(Math.min(size, 64 * 1024));
     let offset = 0;
     while (offset < size) {
       const result = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
@@ -926,7 +891,7 @@ function standaloneConfig(checkout: string, oidLength: number): string {
   const hooks = join(checkout, ".git", "hooks");
   return "[core]\n\trepositoryformatversion = " + (oidLength === 64 ? "1" : "0") +
     "\n\tfilemode = " + (process.platform === "win32" ? "false" : "true") +
-    "\n\tbare = false\n\tlogallrefupdates = false\n\tautocrlf = false\n\tsafecrlf = false\n\tfsmonitor = false\n\tsparsecheckout = false\n\thooksPath = " +
+    "\n\tbare = false\n\tlogallrefupdates = false\n\tautocrlf = false\n\tsafecrlf = false\n\tfsmonitor = " + (process.platform === "win32" ? "false" : "") + "\n\tsparsecheckout = false\n\thooksPath = " +
     JSON.stringify(process.platform === "win32" ? hooks.replaceAll("\\", "/") : hooks) +
     "\n[index]\n\tversion = 2\n\tthreads = 1\n\trecordEndOfIndexEntries = false\n\trecordOffsetTable = false\n[core]\n\tsplitIndex = false\n\tuntrackedCache = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[pack]\n\twriteReverseIndex = false\n[protocol]\n\tallow = never\n[submodule]\n\trecurse = false\n" +
     (oidLength === 64 ? "[extensions]\n\tobjectFormat = sha256\n" : "");
@@ -973,7 +938,7 @@ async function stableSnapshotFile(path: string, limit: number) {
   const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
   try {
     check(fileIdentity(await handle.stat({ bigint: true })) === fileIdentity(before), "standalone Git metadata changed before read");
-    const digest = createHash("sha256"), buffer = Buffer.alloc(64 * 1024); let size = 0;
+    const digest = createHash("sha256"), buffer = Buffer.alloc(Math.min(Number(before.size) + 1, 64 * 1024)); let size = 0;
     for (;;) {
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null); if (!bytesRead) break;
       size += bytesRead; check(size <= limit, "standalone Git metadata grew"); digest.update(buffer.subarray(0, bytesRead));
@@ -1060,14 +1025,12 @@ export async function createTask3StandaloneGit(options: {
   check(disjoint(repository, destination.path) && disjoint(destination.path, hooks.path) && disjoint(repository, hooks.path),
     "standalone checkout and hooks roots overlap");
   const objects = await approvedObjectClosure(repository, options.baseSha, entries);
-  const pack = (await runGit(repository, ["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object", "--window=0", "--depth=0"],
-    { input: Buffer.from(objects.ids.join("\n") + "\n"), maxStdout: MAX_SNAPSHOT_PACK_BYTES, timeoutMs: CAT_FILE_TIMEOUT_MS, hooksRoot: hooks.path })).stdout;
   await mkdir(destination.path);
   check(directoryIdentity(await lstat(destination.parent, { bigint: true })) === destination.parentIdentity, "standalone checkout parent changed");
   await runGit(destination.path, ["init", "--template=" + hooks.path, "--object-format=" + (options.baseSha.length === 64 ? "sha256" : "sha1")], { hooksRoot: hooks.path });
   const git = join(destination.path, ".git"); await mkdir(join(git, "hooks"));
   await replaceCreatedMetadata(join(git, "config"), standaloneConfig(destination.path, options.baseSha.length));
-  await runGit(destination.path, ["index-pack", "--stdin", "--no-rev-index"], { input: pack, timeoutMs: CAT_FILE_TIMEOUT_MS, hooksRoot: hooks.path });
+  await transferTask3Pack(repository, destination.path, hooks.path, objects.ids, MAX_SNAPSHOT_PACK_BYTES, CAT_FILE_TIMEOUT_MS);
   await writeFile(join(git, "shallow"), options.baseSha + "\n", { flag: "wx" });
   await replaceCreatedMetadata(join(git, "HEAD"), options.baseSha + "\n");
   await runGit(destination.path, ["read-tree", options.baseSha], { hooksRoot: hooks.path });

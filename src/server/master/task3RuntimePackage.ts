@@ -1,8 +1,7 @@
 // Fixed /3 Windows package, independent of the legacy /2 v24 package.
 // Only authored hashes admit these files. JSON/env/caller paths cannot select a runtime.
-import { createHash } from "node:crypto";
-import { lstat, open, realpath } from "node:fs/promises";
-import type { BigIntStats } from "node:fs";
+import { canonicalAncestors, verifiedFile, assertSnapshotCurrent,
+  type FileSnapshot, type DirectorySnapshot } from "./task3RuntimeFiles.ts";
 import { dirname, join } from "node:path";
 
 const manifestSha256 = "c5b058f61d0a027086b14d401e00ea175a49408aee475374abc4c8f67ec1ffc7";
@@ -138,9 +137,6 @@ export function task3RuntimeDescriptor(tools: readonly string[]): string {
   return "negi-task3-app-server/1;tools=" + tools.join(",") + ";account=backend-single-get-v1;state=split-home-v1;policy=raw-sha256-v1;startup=ed25519-sha256-v1;admission=nonce-ed25519-v1;execution=single-turn-admission-v1";
 }
 
-function pathIdentity(path: string): string { return path.replaceAll("\\", "/").toLowerCase(); }
-type FileSnapshot = Readonly<{ path: string; identity: string; sha256: string }>;
-type DirectorySnapshot = Readonly<{ path: string; identity: string }>;
 export type VerifiedTask3RuntimePackage = Readonly<{
   packageId: string;
   manifest: FileSnapshot;
@@ -149,80 +145,22 @@ export type VerifiedTask3RuntimePackage = Readonly<{
   directories: readonly DirectorySnapshot[];
 }>;
 
-function fileIdentity(stat: BigIntStats): string {
-  return [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
-}
-
-async function canonicalAncestors(path: string): Promise<readonly DirectorySnapshot[]> {
-  const result: DirectorySnapshot[] = [];
-  for (let current = path, depth = 0; ; depth += 1) {
-    if (depth > 64) throw Error("Task3 runtime package ancestry is too deep");
-    const info = await lstat(current, { bigint: true });
-    if (!info.isDirectory() || info.isSymbolicLink() || pathIdentity(await realpath(current)) !== pathIdentity(current))
-      throw Error("Task3 runtime package directory alias rejected");
-    result.push(Object.freeze({ path: current, identity: [info.dev, info.ino, info.mode].join(":") }));
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  return Object.freeze(result);
-}
-
-async function verifiedFile(path: string, sizeLimit: number, sha256: string, exactSize?: number): Promise<{ snapshot: FileSnapshot; bytes?: Buffer }> {
-  const before = await lstat(path, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > BigInt(sizeLimit) ||
-      (exactSize !== undefined && before.size !== BigInt(exactSize)) || pathIdentity(await realpath(path)) !== pathIdentity(path))
-    throw Error("Task3 runtime package file identity/size invalid");
-  const handle = await open(path, "r");
-  try {
-    if (fileIdentity(before) !== fileIdentity(await handle.stat({ bigint: true })))
-      throw Error("Task3 runtime package file changed before read");
-    const hash = createHash("sha256"), buffer = Buffer.allocUnsafe(1024 * 1024), chunks: Buffer[] = [];
-    let length = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-      if (!bytesRead) break;
-      length += bytesRead;
-      if (length > sizeLimit) throw Error("Task3 runtime package file grew during read");
-      hash.update(buffer.subarray(0, bytesRead));
-      if (sizeLimit <= 16_384) chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
-    }
-    const after = await handle.stat({ bigint: true }), named = await lstat(path, { bigint: true });
-    if (fileIdentity(before) !== fileIdentity(after) || fileIdentity(after) !== fileIdentity(named) ||
-        BigInt(length) !== after.size || named.isSymbolicLink() || pathIdentity(await realpath(path)) !== pathIdentity(path))
-      throw Error("Task3 runtime package file changed during read");
-    if (hash.digest("hex") !== sha256) throw Error("Task3 runtime package SHA-256 differs");
-    return {
-      snapshot: Object.freeze({ path, identity: fileIdentity(after), sha256 }),
-      ...(sizeLimit <= 16_384 ? { bytes: Buffer.concat(chunks) } : {}),
-    };
-  } finally {
-    await handle.close();
-  }
-}
-
-async function assertSnapshotCurrent(snapshot: FileSnapshot): Promise<void> {
-  const current = await lstat(snapshot.path, { bigint: true });
-  if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1n ||
-      fileIdentity(current) !== snapshot.identity ||
-      pathIdentity(await realpath(snapshot.path)) !== pathIdentity(snapshot.path))
-    throw Error("Task3 runtime package file changed before verification completed");
-}
-
 /** Performs fresh I/O on fixed files. The ordinary return is diagnostics, not a capability. */
 export async function verifyTask3RuntimePackage(): Promise<VerifiedTask3RuntimePackage> {
   if (process.platform !== "win32" || process.arch !== "x64") throw Error("Task3 runtime package requires Windows x64");
   const roots = [packageRoot, dirname(location.executable), join(packageRoot, "provenance")];
   const directories = (await Promise.all(roots.map(canonicalAncestors))).flat();
-  const manifest = await verifiedFile(location.manifest, 16_384, manifestSha256);
+  // Keep reads fresh without allocating another MiB per provenance file.
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const manifest = await verifiedFile(buffer, location.manifest, 16_384, manifestSha256);
   let parsed: unknown;
   try { parsed = JSON.parse(manifest.bytes!.toString("utf8")); } catch { throw Error("Task3 runtime package manifest is invalid"); }
   if (JSON.stringify(parsed) !== JSON.stringify(expectedManifest))
     throw Error("Task3 runtime package manifest fields differ");
-  const image = await verifiedFile(location.executable, expectedManifest.imageSizeBytes, expectedManifest.imageSha256, expectedManifest.imageSizeBytes);
+  const image = await verifiedFile(buffer, location.executable, expectedManifest.imageSizeBytes, expectedManifest.imageSha256, expectedManifest.imageSizeBytes);
   const provenance: FileSnapshot[] = [];
   for (const item of expectedManifest.provenance)
-    provenance.push((await verifiedFile(join(packageRoot, item.path), 4 * 1024 * 1024, item.sha256, item.sizeBytes)).snapshot);
+    provenance.push((await verifiedFile(buffer, join(packageRoot, item.path), 4 * 1024 * 1024, item.sha256, item.sizeBytes)).snapshot);
   // Recheck earlier files after the final provenance read. This is freshness
   // evidence only; a later launch still needs its own native pinned-file proof.
   await Promise.all([manifest.snapshot, image.snapshot, ...provenance].map(assertSnapshotCurrent));

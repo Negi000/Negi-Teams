@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { task3GitLimits, transferTask3Pack } from "../src/server/orchestration/task3GitHost.ts";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile, link } from "node:fs/promises";
 import { join, relative, isAbsolute, sep, basename } from "node:path";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ const env = () => {
   const result = { ...process.env }; for (const key of Object.keys(result)) if (key.toUpperCase().startsWith("GIT_")) delete result[key];
   return { ...result, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_OPTIONAL_LOCKS: "0" };
 };
-const git = (cwd: string, args: string[]) => execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
+const git = (cwd: string, args: string[]) => execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=", "-C", cwd, ...args],
   { cwd, env: env(), windowsHide: true, encoding: "utf8", timeout: 30_000, maxBuffer: 2 * 1024 * 1024 }).trim();
 async function fixture(format: "sha1" | "sha256" = "sha1") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "task3-standalone-"))), repository = join(root, "source"), hooksRoot = join(root, "empty-hooks"), checkout = join(root, "worker");
@@ -36,6 +37,41 @@ async function fixture(format: "sha1" | "sha256" = "sha1") {
     await rm(actual, { recursive: true, force: true });
   } };
 }
+
+test("small hosts and constrained containers reserve capacity for Navi", () => {
+  const gb = 1024 ** 3;
+  const small = { fileReads: 2, packThreads: 1 };
+  assert.deepEqual(task3GitLimits(8 * gb, 0, 8), small);
+  assert.deepEqual(task3GitLimits(32 * gb, 4 * gb, 16), small);
+  assert.deepEqual(task3GitLimits(32 * gb, 0, 4), small);
+  assert.deepEqual(task3GitLimits(32 * gb, 0, 16), { fileReads: 4, packThreads: 2 });
+});
+
+test("bounded Git transfer stops both commands on overflow and streams multi-chunk blobs", { timeout: 30_000 }, async t => {
+  const f = await fixture();
+  try {
+    const payload = randomBytes(2 * 1024 * 1024);
+    const oid = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: f.repository, input: payload, env: env(), windowsHide: true, encoding: "utf8",
+    }).trim();
+    await mkdir(f.checkout);
+    git(f.checkout, ["init", "--template=" + f.options.hooksRoot]);
+    const transfer = (limit: number) => transferTask3Pack(f.repository, f.checkout, f.options.hooksRoot, [oid], limit, 10_000);
+    await assert.rejects(transfer(1024), /output exceeds bound/);
+    assert.throws(() => git(f.checkout, ["cat-file", "-e", oid]));
+    const concat = Buffer.concat;
+    let largest = 0;
+    const spy = t.mock.method(Buffer, "concat", ((...args: Parameters<typeof concat>) => {
+      const result = concat(...args);
+      largest = Math.max(largest, result.length);
+      return result;
+    }) as typeof concat);
+    try { await transfer(payload.length + 65536); } finally { spy.mock.restore(); }
+    assert.ok(largest < payload.length, "must not concatenate the whole Git pack");
+    assert.equal(git(f.checkout, ["cat-file", "-s", oid]), String(payload.length));
+    git(f.checkout, ["fsck", "--strict", "--no-reflogs"]);
+  } finally { await f.close(); }
+});
 
 for (const format of ["sha1", "sha256"] as const) test("self-contained " + format + " checkout imports only the approved shallow snapshot and preserves raw files", async t => {
   const f = await fixture(format);
@@ -113,10 +149,11 @@ test("Git stdin failure terminates a child that closes its input and stays alive
       if (command !== "git" || !args.includes("pack-objects")) return originalSpawn(command, args, options!);
       const controlled = originalSpawn(process.execPath, ["-e", "require('node:fs').closeSync(0);process.stdout.write('READY\\n');setInterval(()=>{},1000)"], options!);
       child = controlled;
-      controlled.stdin!.end = (() => {
-        controlled.stdout!.once("data", () => controlled.stdin!.emit("error", Object.assign(new Error("synthetic closed Git stdin"), { code: "EPIPE" })));
-        return controlled.stdin;
-      }) as typeof controlled.stdin.end;
+      const input = controlled.stdin!;
+      input.end = (() => {
+        controlled.stdout!.once("data", () => input.emit("error", Object.assign(new Error("synthetic closed Git stdin"), { code: "EPIPE" })));
+        return input;
+      }) as typeof input.end;
       return controlled;
     }) as typeof originalSpawn); syncBuiltinESMExports();
     await assert.rejects(Promise.race([createTask3StandaloneGit(f.options), new Promise<never>((_, reject) => {
