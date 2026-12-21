@@ -196,7 +196,10 @@ export class TaskExecutionOwner {
     const state=this.#state;
     if(typeof role!=="string"||!(state.localRevision?isVerificationRole:state.versioned?isVersionedRole:isLegacyRole)(role))throw Error("Task process role invalid");
     if(state.children.has(role))throw Error("Task provider already launched");
-    await this.#record({kind:"launch",role});state.children.set(role,{pid:null,exited:false});
+    // Reserve before yielding to the journal writer. A concurrent caller must
+    // not pass the same admission check while the first launch is syncing.
+    state.children.set(role,{pid:null,exited:false});
+    await this.#record({kind:"launch",role});
   }
   async started(role:AnyExecutionRole,pid:number|null,tree?:ProcessTreeIdentity){
     const state=this.#state,child=state.children.get(role);if(!child||child.pid!==null||!Number.isSafeInteger(pid)||pid!<=0)throw Error("Task provider ownership incomplete");

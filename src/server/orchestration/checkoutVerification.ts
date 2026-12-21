@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { appServerChildEnv } from "../master/appServerProcess.ts";
 import { changedGitPaths, pathsOutsideScope } from "./vaultTaskContract.ts";
@@ -45,6 +46,56 @@ function observeCheck(child: { stdout: Readable; stderr: Readable }, timeoutMs: 
     },
     close() { clearTimeout(timer); signal?.removeEventListener("abort", stop); },
   };
+}
+
+async function linuxCheck(command: VerificationCommand, checkout: string, owner: TaskExecutionOwner,
+  index: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const role = `verification-${index}` as const;
+  const helper = fileURLToPath(new URL(import.meta.url.endsWith(".ts")
+    ? "../../../scripts/negi_linux_verification.py" : "../../../../scripts/negi_linux_verification.py", import.meta.url));
+  try {
+    await owner.launching(role);
+    const child = spawn("/usr/bin/python3", ["-I", "-S", helper, command.program, ...command.args],
+      { cwd: checkout, env: appServerChildEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    // Never infer termination from a PID disappearing. Only the original
+    // supervisor can report that all its adopted descendants have been reaped.
+    let deadline: NodeJS.Timeout | undefined;
+    const stop = () => {
+      child.stdin.end();
+      deadline ??= setTimeout(() => child.kill("SIGKILL"), 10_000);
+    };
+    const closed = new Promise<number | null>(resolve => {
+      child.once("error", () => resolve(null));
+      child.once("exit", code => {
+        // A lost supervisor may leave inherited output pipes open.
+        if (code !== 40 && code !== 41) {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          resolve(null);
+        }
+      });
+      child.once("close", resolve);
+    });
+    child.stdin.on("error", stop);
+    const observation = observeCheck(child, command.timeoutMs, stop, signal);
+    try {
+      if (!child.pid) throw Error("Linux supervisor did not start");
+      await owner.started(role, child.pid);
+      if (!child.stdin.writableEnded && !signal?.aborted) child.stdin.write("G");
+      const code = await closed;
+      if (code !== 40 && code !== 41) throw Error("Missing Linux termination receipt");
+      await owner.exited(role, child.pid);
+      const result = observation.finish(code === 40);
+      return result.passed ? result : { passed: false, outputSha256: null, stderrSha256: null };
+    } finally {
+      observation.close();
+      child.stdin.end();
+      clearTimeout(deadline);
+    }
+  } catch {
+    throw new UncertainProcessTree("Linux verification process ownership or exit unconfirmed");
+  }
 }
 
 async function localCheck(command: VerificationCommand, checkout: string, signal?: AbortSignal) {
@@ -95,7 +146,7 @@ export async function verifyConfiguredCheckout(options:CheckoutVerificationOptio
   if (outputName !== "command-verification.json" && !/^verification(?:-r[1-9][0-9]?)?\.json$/.test(outputName)) throw Error("Verification output name invalid");
   // Revision/integration callers have distinct scheduler leases. Each gets an
   // immutable owner epoch; they must not silently reuse the main Task's owner.
-  const localOwner=process.platform==="win32"&&!options.processOwner?await TaskExecutionOwner.acquire(
+  const localOwner=(process.platform==="win32"||process.platform==="linux")&&!options.processOwner?await TaskExecutionOwner.acquire(
     join(options.outputDir,"verification-owners",outputName),options.runId,
     hash(JSON.stringify({runId:options.runId,checkout:options.checkout,baseSha:options.baseSha,
       allowedPaths:options.allowedPaths,requiredVerification:options.requiredVerification,commands:options.commands,
@@ -115,7 +166,9 @@ async function verifyOwnedCheckout(options:CheckoutVerificationOptions,signal:Ab
     try {
       const result = options.processOwner && process.platform === "win32"
         ? await containedCheck(command, options.checkout, options.processOwner, index, signal)
-        : await localCheck(command, options.checkout, signal);
+        : options.processOwner && process.platform === "linux"
+          ? await linuxCheck(command, options.checkout, options.processOwner, index, signal)
+          : await localCheck(command, options.checkout, signal);
       checks.push({ requirement: command.requirement, program: command.program, args: command.args, ...result });
     } catch(error) {
       if(error instanceof UncertainProcessTree)throw error;
@@ -134,7 +187,8 @@ async function verifyOwnedCheckout(options:CheckoutVerificationOptions,signal:Ab
     baseMatches, changedPaths: paths, outsideScope: foreign, requiredVerification: options.requiredVerification,
     checks, stoppedDuringVerification: signal?.aborted ?? false, mechanicalChecksPassed: passed, humanAcceptance: null,
     ...(research?{taskMode:"read_only_research",cleanAtStart,cleanAtEnd}:{}),
-    ...(options.processOwner?{processOwnership:{directory:options.processOwner.root,scope:"Windows Job membership; external brokers are not contained"}}:{}),
+    ...(options.processOwner?{processOwnership:{directory:options.processOwner.root,scope:process.platform==="linux"
+      ?"Linux subreaper descendants; external brokers are not contained":"Windows Job membership; external brokers are not contained"}}:{}),
     note: "Command exit status and path scope only; human review must assess the Task acceptance criteria." }, null, 2) + "\n");
   const path = join(options.outputDir, outputName), file = await open(path, "wx");
   try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }

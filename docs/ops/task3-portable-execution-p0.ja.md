@@ -8,8 +8,8 @@
 |---|---|---|
 | 1 | Git作業先と配布物の読取 | WindowsとLinux x64で検証済み（001b537） |
 | 2 | 固定検証と差分照合 | WindowsとLinux ARM64版Nodeで合成試験済み。下記の環境制限あり |
-| 3 | Linuxでのプロセス所有と停止 | 次の作業。停止対象の子孫が終了し、別の作業が継続し、終了不明なら枠を保持することを隔離試験で確認する |
-| 4 | Task3専用ARM64配布物と実行 | Windowsの証明を維持し、Linux版のビルド、隔離起動、終了記録、固定検証まで確認する |
+| 3 | Linuxでのプロセス所有と停止 | 固定検証で片側停止、子孫回収、重複拒否、2枠再利用、終了不明時の保留を隔離試験で確認済み |
+| 4 | Task3専用ARM64配布物と実行 | 次の作業。Windowsの証明を維持し、Linux版のビルド、隔離起動、終了記録、固定検証まで確認する |
 | 5 | Pi実機とNaviの同居 | 単独時と開発中のメモリ・応答・書込量を比較し、PC停止中の開発一巡と両方向の引き渡しを検証する |
 
 ## 第1段階
@@ -51,6 +51,32 @@ Windowsの上限に合わせて、Linuxも従来の各ストリーム別から�
 node --experimental-transform-types --test --test-isolation=none test/task3PortableVerification.test.ts test/readOnlyVerification.test.ts
 ```
 
+## 第3段階　Linux固定検証の停止と作業枠
+
+第2段階の直接の子だけを止める処理をLinuxで更新した。[固定検証](../../src/server/orchestration/checkoutVerification.ts)は既存のTaskExecutionOwnerで起動を先に記録する。役割の予約を記録の書込待ちより前に行い、同一所有者の同一工程への同時要求を拒否する。
+
+[Linux監視プロセス](../../scripts/negi_linux_verification.py)は固定コマンドごとに1つ起動し、常駐しない。Python 3.9以降の /usr/bin/python3、pidfd_open、PR_SET_CHILD_SUBREAPER、/proc/thread-self/children が必要。親が監視PIDを記録するまでコマンドを開始しない。停止、期限超過、親との接続断では直接の子を止める。通常終了を含め、別セッションに移った子孫も引き取って回収する。waitpidで子が残っていないことを確認して初めて終了を報告する。外部サービスに委託された処理は対象外。Windows Jobの終了証明とは区別する。
+
+監視機能が使えない、監視プロセスが異常終了した、終了記録を保存できない場合は成功や通常の失敗に変換しない。所有記録と枠を維持し、同じ依頼を再投入せず照合する。
+
+### 隔離試験
+
+[並行停止試験](../../test/linuxVerification.test.ts)は一時リポジトリ、実際のFileScheduler、runScheduledVaultTask、TaskExecutionOwnerと固定検証を使用。モデル処理は合成の実行担当に置き換えた。通常CoreのTask3画面で2件の固定検証を同時に操作した試験ではない。
+
+| 操作 | 結果 |
+|---|---|
+| A・Bを開始してAを再要求 | 2枠使用、再要求拒否。各コマンドの親・子・孫が各1回起動 |
+| Aを停止、停止を再要求 | Aの3プロセス消滅、Bの孫の時刻更新を確認。使用1枠 |
+| Bを正常終了しBを再要求 | 再要求拒否。A・B各1回取得、各1回精算。使用0枠、照合待ち0件 |
+| C・Dを同時に実行 | 2枠とも再取得して両方成功。再び使用0枠、照合待ち0件 |
+| 別試験で終了記録の書込失敗を注入 | 1枠を照合待ちで保持。自動再実行なし、完了結果なし |
+
+Ubuntu 22.04のWSLでLinux x64版NodeとQEMU経由のLinux ARM64版Node（各24.22.1）で下記8件ずつ合格。監視用Python 3.10とGitはx64。Windows x64の所有者・固定検証関連19件とサーバー型検査も合格。
+
+```sh
+node --experimental-transform-types --test --test-isolation=none test/linuxVerification.test.ts test/task3PortableVerification.test.ts test/readOnlyVerification.test.ts
+```
+
 ## 残る確認
 
-Pi 4実機のLinux ARM64配布物、子プロセスの隔離・停止証明、反映処理、端末間の実際の作業引渡しは未完了。Windows専用ランタイムの起動制限を維持した。PiでNavi単独・待機同居・開発中の応答時間、子孫込みメモリ、CPU、SSD書込を比較してから並列度を決める。通常Coreへの展開は未実施。
+Pi 4実機のLinux ARM64配布物、実Codexの隔離・停止証明、反映処理、端末間の実際の作業引渡しは未完了。Windows専用ランタイムの起動制限を維持した。PiでNavi単独・待機同居・開発中の応答時間、子孫込みメモリ、CPU、SSD書込を比較してから並列度を決める。通常Coreへの展開は未実施。
