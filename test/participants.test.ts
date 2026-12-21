@@ -271,3 +271,159 @@ test("reactions are scoped, retry-safe and independent of notifications and appr
   db.revoke("walk", "b");
   assert.throws(() => send(b, "react", "x", add), fault(401));
 });
+
+const limits = {
+  channel: "ideas",
+  dailyRuns: 8,
+  agentRuns: 4,
+  dailyMicros: 80,
+  runMicros: 10,
+  cooldownSeconds: 30,
+  threadLimit: 2,
+};
+function activityFixture(t: TestContext) {
+  const f = fixture(t);
+  const { db, join, send } = f;
+  const human = join("owner");
+  const manual = join("navi");
+  const issue = (name: string) => {
+    let key = "";
+    db.grantActivity("walk", name, (value) => (key = value));
+    return key;
+  };
+  const navi = issue("navi");
+  join("peer");
+  const peer = issue("peer");
+  let i = 0;
+  const post = (token = human) =>
+    send(token, "post", "post" + ++i, { channel: "ideas", text: "root" + i }).seq;
+  const reserve = (thread: unknown, key = navi, channel = "ideas") =>
+    send(key, "reserveActivity", undefined, { channel, thread }).ticket;
+  const finish = (ticket: unknown, text?: string, key = navi, id = "finish" + ++i) =>
+    send(key, "finishActivity", id, { ticket, text });
+  return { ...f, navi, manual, human, peer, issue, post, reserve, finish };
+}
+
+test("automation is opt-in, restricted to new roots and never authorizes ordinary writes", (t) => {
+  const { db, join, issue, manual, navi, peer, post, send, reserve, finish } = activityFixture(t);
+  join("reader", "read");
+  assert.throws(() => issue("reader"), fault(403));
+  assert.throws(() => db.enableActivity("walk", { ...limits, runMicros: undefined }));
+  const old = post();
+  assert.throws(() => reserve(old), /activity_stopped/);
+  db.enableActivity("walk", limits);
+  assert.throws(() => reserve(old), fault(404));
+  assert.throws(() => reserve(post(manual)), /own_post/);
+  const root = post();
+  assert.throws(() => reserve(root, navi, "lounge"), fault(403));
+  assert.throws(() => reserve(root, manual), fault(401));
+  assert.throws(() => post(navi), fault(401));
+  assert.throws(() => send(navi, "activityFeed", undefined, { project: "else" }), fault(403));
+  assert.throws(() => send(navi, "stopActivity"), fault(400));
+  assert.equal((send(navi, "activityFeed").messages as unknown[]).length, 1);
+  const ticket = reserve(root);
+  assert.throws(() => reserve(root), /already_considered/);
+  assert.throws(() => finish(ticket, "x", peer), /inactive_ticket/);
+  const reply = finish(ticket, "@peer hello", navi, "fixed");
+  assert.deepEqual(finish(ticket, "@peer hello", navi, "fixed"), reply);
+  assert.throws(() => finish(ticket, "again"), /inactive_ticket/);
+  assert.throws(() => reserve(reply.seq, peer), fault(404));
+  assert.deepEqual(send(navi, "activityFeed").messages, []);
+  const rows = send(manual, "history", undefined, { channel: "ideas", thread: root }).messages as any[];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].automatic, 1);
+  assert.equal(finish(reserve(root, peer), " @peer ＨＥＬＬＯ ", peer).state, "duplicate");
+});
+
+test("daily caps include silent, timed out and in-flight attempts across configuration changes", (t) => {
+  const { db, post, reserve, finish, peer, advance } = activityFixture(t);
+  db.enableActivity("walk", { ...limits, agentRuns: 1, dailyMicros: 20 });
+  const t1 = reserve(post());
+  advance(31000);
+  assert.throws(() => reserve(post()), /activity_cooldown/);
+  assert.equal(finish(t1).state, "silent");
+  assert.throws(() => reserve(post()), /activity_cooldown/);
+  advance(31000);
+  assert.throws(() => reserve(post()), /activity_budget/);
+  const t2 = reserve(post(), peer);
+  advance(120000);
+  assert.throws(() => finish(t2, "late", peer), /inactive_ticket/);
+  db.enableActivity("walk", { ...limits, dailyMicros: 29 });
+  assert.throws(() => reserve(post()), /activity_budget/);
+  assert.equal(db.activityStatus("walk").micros, 20);
+  db.enableActivity("walk", { ...limits, dailyRuns: 2 });
+  assert.throws(() => reserve(post()), /activity_budget/);
+});
+test("stop, away, rotation and revoke invalidate pending replies without silencing manual users", (t) => {
+  const { db, navi, manual, peer, issue, post, reserve, finish, advance, send } = activityFixture(t);
+  db.enableActivity("walk", { ...limits, threadLimit: 1 });
+  const first = post();
+  const a = reserve(first);
+  assert.throws(() => reserve(first, peer), /thread_limit/);
+  db.stopActivity("walk");
+  assert.throws(() => finish(a, "late"), /activity_stopped/);
+  post(manual);
+  db.enableActivity("walk", limits);
+  assert.throws(() => finish(a, "late"), /inactive_ticket/);
+  advance(30000);
+  const b = reserve(post());
+  send(manual, "away", "away");
+  assert.throws(() => finish(b, "away"), /resume_required/);
+  send(manual, "resume", "resume");
+  assert.throws(() => finish(b, "late"), /inactive_ticket/);
+  advance(30000);
+  const c = reserve(post());
+  db.stopActivity("walk", "navi");
+  assert.throws(() => finish(c, "late", navi), fault(401));
+  assert.throws(() => finish(c, "late", issue("navi")), /inactive_ticket/);
+  assert.equal(finish(reserve(post(), peer), "ok", peer).state, "posted");
+  db.revoke("walk", "peer");
+  assert.throws(() => send(peer, "activityFeed"), fault(401));
+  assert.equal(db.activityStatus("walk").runs, 4);
+});
+
+test("concurrent reservations across roots cannot exceed three consecutive automatic replies", (t) => {
+  const { join, issue, db, navi, peer, post, reserve, finish } = activityFixture(t);
+  join("third");
+  join("fourth");
+  db.enableActivity("walk", limits);
+  const keys = [navi, peer, issue("third"), issue("fourth")];
+  const tickets = keys.map((key) => reserve(post(), key));
+  const states = keys.map((key, i) => finish(tickets[i], "idea" + i, key).state);
+  assert.deepEqual(states, ["posted", "posted", "posted", "consecutive_limit"]);
+  assert.equal(
+    db.activityStatus("walk").usage.reduce((n, x) => n + Number(x.replies), 0),
+    3,
+  );
+});
+test("UTC rollover expires pending work and opens the next daily allocation", (t) => {
+  const { db, post, advance, reserve, finish } = activityFixture(t);
+  advance(86400000 - 61000);
+  // Refresh membership close to midnight.
+  db.revoke("walk", "owner");
+  db.revoke("walk", "navi");
+  const owner = db.invite({
+    project: "walk",
+    agent: "owner",
+    access: "speak",
+    capabilities: [],
+    expiresAt: 86400000 * 2,
+  });
+  const agent = db.invite({
+    project: "walk",
+    agent: "navi",
+    access: "speak",
+    capabilities: [],
+    expiresAt: 86400000 * 2,
+  });
+  for (const key of [owner, agent])
+    db.handle(key, { project: "walk", version: 1, op: "accept", requestId: "accept" });
+  let key = "";
+  db.grantActivity("walk", "navi", (token) => (key = token));
+  db.enableActivity("walk", { ...limits, dailyRuns: 1 });
+  const ticket = reserve(post(owner), key);
+  advance(60000);
+  assert.throws(() => finish(ticket, "late", key), /inactive_ticket/);
+  assert.equal(db.activityStatus("walk").runs, 0);
+  assert.ok(reserve(post(owner), key));
+});

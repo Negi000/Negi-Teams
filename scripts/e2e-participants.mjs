@@ -143,6 +143,30 @@ try {
   assert.equal(uniqueInbox, 2);
   inbox.close();
   assert.deepEqual((await observer.call("pull")).events, []);
+  const activity = (op, ...args) => JSON.parse(run("dist/server/server/participants/activity-admin.js", op, "walk", ...args));
+  const config = JSON.stringify({ channel: "ideas", dailyRuns: 1, agentRuns: 1, dailyMicros: 10,
+    runMicros: 10, cooldownSeconds: 30, threadLimit: 2 });
+  activity("enable", config);
+  for (const name of ["blue","green"]) activity("grant",name,name+"-auto");
+  const roots = await Promise.all(["blue","green"].map(name =>
+    client(name).call("post",{requestId:"question",channel:"ideas",text:"test"})));
+  const bots = [client("green-auto"),client("blue-auto")];
+  const reserve = i => bots[i].call("reserveActivity",{channel:"ideas",thread:roots[i].seq});
+  const race = await Promise.allSettled([reserve(0),reserve(1)]);
+  const i = race.findIndex(x => x.status === "fulfilled");
+  assert.ok(i >= 0);
+  assert.equal(race[1-i].reason.message,"activity_budget");
+  assert.equal(activity("stop").micros,10);
+  await stop();
+  await start();
+  assert.equal(activity("status").enabled,false);
+  await assert.rejects(bots[i].call("activityFeed"),/activity_stopped/);
+  assert.equal(activity("enable",config).runs,1);
+  await assert.rejects(bots[i].call("finishActivity",{
+    ticket:race[i].value.ticket,requestId:"late",text:"must not be sent"
+  }),/inactive_ticket/);
+  assert.equal((await blue.call("history",{channel:"ideas"})).messages.length,2);
+  console.log("Concurrent last slot, durable stop and stale ticket rejection passed.");
   admin("revoke", "walk", "blue");
   await assert.rejects(blue.call("pull"), { status: 401 });
   await assert.rejects(blue.call("opinion", post), { status: 401 });

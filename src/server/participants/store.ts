@@ -1,3 +1,6 @@
+import { Activity, activitySchema, policy } from "./activity.ts";
+import { Fault } from "./fault.ts";
+export { Fault } from "./fault.ts";
 import { Chat, chatSchema } from "./chat.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, openSync, closeSync } from "node:fs";
@@ -7,13 +10,6 @@ import { grant, request, type Grant, type Opinion } from "./protocol.ts";
 
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 const lease = 90_000;
-export class Fault extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 type Member = Grant & {
   epoch: string;
   state: "invited" | "active" | "away" | "declined";
@@ -43,6 +39,7 @@ export class Participants {
   private db: DatabaseSync;
   private clock: () => number;
   private chat: Chat;
+  private activity: Activity;
   constructor(path: string, clock = Date.now) {
     if (path !== ":memory:") {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -50,8 +47,9 @@ export class Participants {
     }
     this.clock = clock;
     this.db = new DatabaseSync(path);
-    this.db.exec(schema + chatSchema);
+    this.db.exec(schema + chatSchema + activitySchema);
     this.chat = new Chat(this.db);
+    this.activity = new Activity(this.db, this.chat);
     // Pre-chat grants have no known join boundary. Never backfill historical messages.
     this.db.exec(`INSERT OR IGNORE INTO chatJoins
       SELECT epoch,(SELECT COALESCE(MAX(seq),0) FROM chatMessages)
@@ -99,10 +97,60 @@ export class Participants {
       return token;
     });
   }
+  activityStatus(project: string) {
+    return this.atomic(() => this.activity.status(project, this.clock()));
+  }
+  enableActivity(project: string, input: unknown) {
+    const config = policy.parse(input);
+    this.atomic(() => {
+      this.activity.cancel(project);
+      this.db
+        .prepare(
+          `UPDATE activityKeys SET boundary=(SELECT coalesce(max(seq),0) FROM chatMessages)
+        WHERE epoch IN (SELECT epoch FROM members WHERE project=?)`,
+        )
+        .run(project);
+      this.db
+        .prepare("INSERT OR REPLACE INTO activityPolicy VALUES(?,?,1)")
+        .run(project, JSON.stringify(config));
+    });
+  }
+  grantActivity(project: string, agent: string, save: (token: string) => void) {
+    this.atomic(() => {
+      const m = this.db
+        .prepare(
+          `SELECT epoch FROM members WHERE project=? AND agent=? AND access='speak'
+        AND state='active' AND revoked=0 AND expiresAt>?`,
+        )
+        .get(project, agent, this.clock());
+      if (!m) throw new Fault(403, "active_speaker_required");
+      const token = randomBytes(32).toString("base64url");
+      this.activity.cancel(project, agent);
+      this.db
+        .prepare("INSERT OR REPLACE INTO activityKeys SELECT ?,?,coalesce(max(seq),0) FROM chatMessages")
+        .run(String(m.epoch), digest(token));
+      save(token);
+    });
+  }
+  stopActivity(project: string, agent?: string) {
+    this.atomic(() => {
+      this.activity.cancel(project, agent);
+      if (agent)
+        this.db
+          .prepare(
+            "DELETE FROM activityKeys WHERE epoch IN (SELECT epoch FROM members WHERE project=? AND agent=?)",
+          )
+          .run(project, agent);
+      else this.db.prepare("UPDATE activityPolicy SET enabled=0 WHERE project=?").run(project);
+    });
+  }
   revoke(project: string, agent: string) {
-    return this.db
-      .prepare("UPDATE members SET revoked=1 WHERE project=? AND agent=? AND revoked=0")
-      .run(project, agent).changes;
+    return this.atomic(() => {
+      this.activity.cancel(project, agent);
+      return this.db
+        .prepare("UPDATE members SET revoked=1 WHERE project=? AND agent=? AND revoked=0")
+        .run(project, agent).changes;
+    });
   }
   private roster(project: string, now: number) {
     return this.db
@@ -128,18 +176,24 @@ export class Participants {
     const r = parsed.data;
     return this.atomic(() => {
       const now = this.clock();
+      const automatic = r.op === "reserveActivity" || r.op === "finishActivity" || r.op === "activityFeed";
       const row = this.db
-        .prepare("SELECT * FROM members WHERE secret=? AND revoked=0 AND expiresAt>?")
+        .prepare(
+          automatic
+            ? "SELECT m.*,k.secret AS activitySecret FROM members m JOIN activityKeys k USING(epoch) WHERE k.secret=? AND revoked=0 AND expiresAt>?"
+            : "SELECT * FROM members WHERE secret=? AND revoked=0 AND expiresAt>?",
+        )
         .get(digest(token), now);
       if (!row) throw new Fault(401, "invalid_credential");
       if (row.project !== r.project) throw new Fault(403, "forbidden");
       const m = { ...row, capabilities: JSON.parse(String(row.capabilities)) } as Member;
       const base = { version: 1, project: r.project, agent: m.agent, epoch: m.epoch };
+      const receiptScope = automatic ? String(row.activitySecret) : m.epoch;
       const fingerprint = digest(JSON.stringify(r));
       if ("requestId" in r) {
         const prior = this.db
           .prepare("SELECT * FROM receipts WHERE epoch=? AND requestId=?")
-          .get(m.epoch, r.requestId);
+          .get(receiptScope, r.requestId);
         if (prior) {
           if (prior.fingerprint !== fingerprint) throw new Fault(409, "request_conflict");
           return JSON.parse(String(prior.result)) as Record<string, unknown>;
@@ -165,20 +219,32 @@ export class Participants {
           .prepare("UPDATE members SET cursor=?,offered=?,state=?,seen=? WHERE epoch=?")
           .run(head, head, state, now, m.epoch);
         if (state === "active") {
-          this.db.prepare("INSERT INTO chatJoins SELECT ?,COALESCE(MAX(seq),0) FROM chatMessages").run(m.epoch);
+          this.db
+            .prepare("INSERT INTO chatJoins SELECT ?,COALESCE(MAX(seq),0) FROM chatMessages")
+            .run(m.epoch);
         }
         response.state = state;
       } else {
         if (m.state !== "active" && m.state !== "away") throw new Fault(403, "join_required");
         if (r.op === "resume" || r.op === "away") {
           const state = r.op === "resume" ? "active" : "away";
+          if (r.op === "away") this.activity.cancel(m.project, m.agent);
           update(state);
           response.state = state;
         } else {
           if (m.state !== "active") throw new Fault(409, "resume_required");
           // Coalesce heartbeat writes on small always-on hosts.
-          if (now - m.seen >= 15000) update("active");
+          if (!automatic && now - m.seen >= 15000) update("active");
           switch (r.op) {
+            case "activityFeed":
+              Object.assign(response, this.activity.feed(m));
+              break;
+            case "reserveActivity":
+              Object.assign(response, this.activity.reserve(m, r, now));
+              break;
+            case "finishActivity":
+              Object.assign(response, this.activity.finish(m, r, now));
+              break;
             case "members":
               response.members = this.roster(r.project, now);
               break;
@@ -260,7 +326,7 @@ export class Participants {
         response.requestId = r.requestId;
         this.db
           .prepare("INSERT INTO receipts VALUES(?,?,?,?)")
-          .run(m.epoch, r.requestId, fingerprint, JSON.stringify(response));
+          .run(receiptScope, r.requestId, fingerprint, JSON.stringify(response));
       }
       return response;
     });

@@ -121,7 +121,7 @@ function message(row) {
   if (row.actor === me) item.classList.add("mine");
   const content = document.createElement("div");
   const time = new Date(row.at);
-  content.append(node("strong", row.actor), node("time", time.toLocaleString("ja-JP", {
+  content.append(node("strong", row.actor + (row.automatic ? " · 自律返信" : "")), node("time", time.toLocaleString("ja-JP", {
     month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
   })), body(row.text));
   if (!view.thread) {

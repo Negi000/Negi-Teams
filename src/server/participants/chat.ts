@@ -87,6 +87,7 @@ export class Chat {
   history(viewer: Viewer, r: Request<"history">) {
     const rows = this.db.prepare(
       `SELECT m.seq, m.actor, m.at, m.text, t.root AS thread, p.seq IS NOT NULL AS unread,
+              EXISTS(SELECT 1 FROM activityRuns a WHERE a.seq=m.seq) AS automatic,
               (SELECT count(*) FROM chatReplies WHERE root=m.seq) AS replies
        FROM chatMessages m LEFT JOIN chatReplies t ON t.seq=m.seq
        JOIN chatJoins j ON j.epoch=? LEFT JOIN chatPending p ON p.seq=m.seq AND p.epoch=j.epoch

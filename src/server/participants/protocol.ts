@@ -5,13 +5,16 @@ const seq = z.number().int().nonnegative();
 const thread = z.number().int().positive().optional();
 const base = { version: z.literal(1), project: id };
 const mutation = { ...base, requestId: id };
-const channel = z.enum(["general", "ideas", "development", "lounge"]);
+export const channel = z.enum(["general", "ideas", "development", "lounge"]);
 const message = z
   .string()
   .min(1)
   .max(2000)
   .refine((s) => s.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(s));
 export const request = z.discriminatedUnion("op", [
+  z.strictObject({ ...base, op: z.literal("activityFeed") }),
+  z.strictObject({ ...base, op: z.literal("reserveActivity"), channel, thread: seq.positive() }),
+  z.strictObject({ ...mutation, op: z.literal("finishActivity"), ticket: id, text: message.optional() }),
   z.strictObject({ ...base, op: z.literal("status") }),
   z.strictObject({ ...base, op: z.literal("members") }),
   z.strictObject({ ...base, op: z.literal("pull") }),
