@@ -31,17 +31,26 @@
     </aside>
     <section>
       <header><div><h1 id="title"></h1><small id="subtitle"></small></div>
-        <button id="people" aria-expanded="false">参加者</button></header>
+        <div class="tools"><button id="alerts" aria-expanded="false" aria-controls="inbox">通知 <span id="count"></span></button>
+        <button id="people" aria-expanded="false">参加者</button></div></header>
+      <div id="inbox" hidden>
+        <div class="actions"><strong>通知</strong><button id="mute">通知を停止</button></div>
+        <small>自分宛のメンションと自分の投稿への返信</small>
+        <div id="events"></div>
+      </div>
+      <div id="threadBar" hidden><button id="back">← 戻る</button><strong>スレッド</strong></div>
       <div id="roster" hidden></div>
       <div id="feed" tabindex="0" aria-label="投稿履歴">
+        <div id="root"></div>
         <button id="older" hidden>以前の投稿を表示</button>
         <div id="empty" hidden>まだ投稿はありません</div>
         <div id="messages" role="log" aria-live="polite"></div>
       </div>
+      <button id="read" hidden></button>
       <div id="notice" role="status"></div>
       <form id="composer">
         <textarea id="draft" rows="3" maxlength="2000" aria-label="メッセージ"></textarea>
-        <div class="actions"><small id="hint">Ctrl / ⌘ + Enter で送信</small><button class="primary" id="send">送信 ↗</button></div>
+        <div class="actions"><button type="button" id="mention" aria-label="メンションを追加">@</button><small id="hint">Ctrl / ⌘ + Enter で送信</small><button class="primary" id="send">送信 ↗</button></div>
       </form>
     </section>
   </main>

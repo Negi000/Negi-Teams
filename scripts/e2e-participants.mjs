@@ -83,6 +83,10 @@ try {
   const receipt = await blue.call("post", chat);
   await assert.rejects(observer.call("post", chat), { status: 403 });
   assert.deepEqual((await observer.call("pull")).events, []);
+  const reply = { channel: chat.channel, thread: receipt.seq, requestId: "chat-2", text: "@blue 了解" };
+  const sent = await client("green").call("post", reply);
+  await observer.call("readChat", { seqs: [receipt.seq] });
+  await observer.call("muteChat", { muted: true });
   const firstEvent = invoke("blue", "opinion", post);
   assert.equal(firstEvent.seq, 1);
   assert.equal(invoke("green", "pull").events[0].actor, "blue");
@@ -126,7 +130,13 @@ try {
   invoke("blue", "resume", { requestId: "resume" });
   assert.equal(invoke("blue", "pull").events[1].actor, "green");
   assert.deepEqual(await blue.call("post", chat), receipt);
-  const history = await observer.call("history", { channel: "lounge" });
+  assert.deepEqual(await client("green").call("post", reply), sent);
+  const alerts = (await blue.call("inbox")).alerts;
+  assert.deepEqual(alerts.map(m => m.seq), [sent.seq]);
+  const state = await observer.call("inbox");
+  assert.equal(state.muted, true);
+  assert.equal(state.unread[0].total, 1);
+  const history = await observer.call("history", { channel: "lounge", before: sent.seq });
   assert.deepEqual(history.messages.map(m => [m.actor, m.text]), [["blue", chat.text]]);
   await observer.consumePage(save);
   const uniqueInbox = inbox.prepare("SELECT count(*) AS n FROM inbox").get().n;

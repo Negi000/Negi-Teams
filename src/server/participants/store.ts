@@ -1,3 +1,4 @@
+import { Chat, chatSchema } from "./chat.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, openSync, closeSync } from "node:fs";
 import { dirname } from "node:path";
@@ -41,6 +42,7 @@ CREATE TABLE IF NOT EXISTS receipts(epoch TEXT, requestId TEXT, fingerprint TEXT
 export class Participants {
   private db: DatabaseSync;
   private clock: () => number;
+  private chat: Chat;
   constructor(path: string, clock = Date.now) {
     if (path !== ":memory:") {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -48,7 +50,8 @@ export class Participants {
     }
     this.clock = clock;
     this.db = new DatabaseSync(path);
-    this.db.exec(schema);
+    this.db.exec(schema + chatSchema);
+    this.chat = new Chat(this.db);
     // Pre-chat grants have no known join boundary. Never backfill historical messages.
     this.db.exec(`INSERT OR IGNORE INTO chatJoins
       SELECT epoch,(SELECT COALESCE(MAX(seq),0) FROM chatMessages)
@@ -179,23 +182,26 @@ export class Participants {
             case "members":
               response.members = this.roster(r.project, now);
               break;
-            case "post": {
-              if (m.access !== "speak") throw new Fault(403, "read_only");
-              const result = this.db.prepare(
-                "INSERT INTO chatMessages(project,channel,actor,at,text) VALUES(?,?,?,?,?)",
-              ).run(r.project, r.channel, m.agent, now, r.text);
-              Object.assign(response, { channel: r.channel, seq: Number(result.lastInsertRowid) });
+            case "inbox":
+              Object.assign(response, this.chat.inbox(m));
               break;
-            }
+            case "readChat":
+              this.chat.read(m, r);
+              break;
+            case "muteChat":
+              this.chat.mute(m, r.muted);
+              response.muted = r.muted;
+              break;
+            case "post":
             case "history": {
-              const rows = this.db.prepare(
-                `SELECT seq,actor,at,text FROM chatMessages
-                 WHERE project=? AND channel=? AND seq>(SELECT boundary FROM chatJoins WHERE epoch=?)
-                 AND seq<? ORDER BY seq DESC LIMIT 51`,
-              ).all(r.project, r.channel, m.epoch, r.before ?? Number.MAX_SAFE_INTEGER);
-              Object.assign(response, {
-                channel: r.channel, messages: rows.slice(0, 50).reverse(), more: rows.length > 50,
-              });
+              const root = r.thread && this.chat.root(m, r.channel, r.thread);
+              if (r.thread && !root) throw new Fault(404, "thread_not_found");
+              if (r.op === "post") {
+                if (m.access !== "speak") throw new Fault(403, "read_only");
+                Object.assign(response, this.chat.post(m, r, now, root ? String(root.actor) : undefined));
+              } else {
+                Object.assign(response, this.chat.history(m, r), { root });
+              }
               break;
             }
             case "opinion": {

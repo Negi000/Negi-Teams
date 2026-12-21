@@ -65,3 +65,38 @@ textarea{border:0;resize:none;width:100%;outline:none!important}
  textarea{font-size:16px;height:54px}
  .actions small{font-size:11px}
 }
+.tools,#threadBar{display:flex;align-items:center;gap:8px;flex:none}
+.tools button,#threadBar button,#read,#mute,#mention,.reply{font-size:13px;background:#edf5ef;color:#176450}
+.tools button:hover,#read:hover,#mention:hover,.reply:hover{background:#ccebd6}
+#count:not(:empty),.badge:not(:empty){display:inline-block;padding:0 6px;border-radius:12px;background:#ffdc93;color:#513003;font:600 12px/20px system-ui}
+.badge{float:right;margin:2px 0 0 6px}
+#inbox,#roster{position:absolute;right:var(--pad);top:72px;z-index:2;width:min(360px,90%);max-height:60%;overflow:auto;background:white;border:1px solid #deebe3;box-shadow:0 10px 40px #143f3626;border-radius:15px;padding:14px}
+#inbox button,#roster button{font-size:13px}
+#events{margin-top:12px}
+#events button,#roster button{width:100%;text-align:left;overflow-wrap:anywhere}
+#events button{border-top:1px solid #edf1ef;border-radius:0}
+#events small,#events span{display:block}
+#events span{font-weight:400}
+#threadBar{padding:8px var(--pad);background:#f3f7f5}
+#threadBar button{padding:5px 8px}
+#root:not(:empty){border-bottom:1px solid #d9e7df;padding-bottom:12px;margin-bottom:10px}
+#read{align-self:center;padding:5px 14px}
+article.unread strong:after{content:"未読";font:600 11px system-ui;margin-left:8px;color:#a24321}
+.reply{padding:3px 10px;margin-top:6px;font-weight:500}
+mark{background:#e1f4e8;color:#0e6449;border-radius:4px;font-weight:600}
+mark.direct{background:#ffedbc;color:#6f4411}
+#mention{font-size:18px;line-height:1;padding:9px}
+#hint{margin-right:auto}
+article:focus{background:#fff7db;outline:none}
+@media(max-width:700px){
+ header{gap:4px;padding:8px 12px}
+ .tools{gap:4px}
+ .tools button{padding:7px}
+ #subtitle{font-size:11px}
+ #inbox,#roster{top:66px}
+ nav button{padding:6px 7px}
+ #feed{padding-block:10px}
+ #composer .actions{gap:6px}
+ #send{padding:8px 16px}
+ #app nav{scrollbar-width:thin}
+}

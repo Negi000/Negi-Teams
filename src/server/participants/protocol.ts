@@ -2,6 +2,7 @@
 import { z } from "zod";
 export const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
 const seq = z.number().int().nonnegative();
+const thread = z.number().int().positive().optional();
 const base = { version: z.literal(1), project: id };
 const mutation = { ...base, requestId: id };
 const channel = z.enum(["general", "ideas", "development", "lounge"]);
@@ -14,8 +15,11 @@ export const request = z.discriminatedUnion("op", [
   z.strictObject({ ...base, op: z.literal("status") }),
   z.strictObject({ ...base, op: z.literal("members") }),
   z.strictObject({ ...base, op: z.literal("pull") }),
-  z.strictObject({ ...base, op: z.literal("history"), channel, before: seq.optional() }),
-  z.strictObject({ ...mutation, op: z.literal("post"), channel, text: message }),
+  z.strictObject({ ...base, op: z.literal("history"), channel, thread, before: seq.optional() }),
+  z.strictObject({ ...mutation, op: z.literal("post"), channel, text: message, thread }),
+  z.strictObject({ ...base, op: z.literal("inbox") }),
+  z.strictObject({ ...base, op: z.literal("readChat"), seqs: z.array(z.number().int().positive()).min(1).max(100) }),
+  z.strictObject({ ...base, op: z.literal("muteChat"), muted: z.boolean() }),
   z.strictObject({ ...mutation, op: z.literal("accept") }),
   z.strictObject({ ...mutation, op: z.literal("decline") }),
   z.strictObject({ ...mutation, op: z.literal("away") }),

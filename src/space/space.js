@@ -48,6 +48,7 @@ el("login").onsubmit = async event => {
       el("draft").disabled = true;
       el("hint").textContent = "閲覧専用";
     }
+    el("mention").hidden = el("draft").disabled;
     openChannel("general");
     setInterval(() => { if (!document.hidden) refresh(); }, 4000);
   } catch (err) {
@@ -63,54 +64,172 @@ function node(tag, text) {
   element.textContent = text;
   return element;
 }
+function body(text) {
+  const p = node("p", "");
+  const pattern = /(?:^|[\s、。！？（(])@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})(?![a-zA-Z0-9_.-])/gu;
+  let start = 0;
+  for (const match of text.matchAll(pattern)) {
+    const end = match.index + match[0].length;
+    const tag = node("mark", "@" + match[1]);
+    if (match[1] === me) tag.className = "direct";
+    p.append(text.slice(start, end - match[1].length - 1), tag);
+    start = end;
+  }
+  p.append(text.slice(start));
+  return p;
+}
+
 function message(row) {
   const item = document.createElement("article");
-  if (row.actor === me) item.className = "mine";
+  item.tabIndex = -1;
+  item.dataset.seq = row.seq;
+  item.classList.toggle("unread", !!row.unread);
+  if (row.actor === me) item.classList.add("mine");
   const content = document.createElement("div");
   const time = new Date(row.at);
   content.append(node("strong", row.actor), node("time", time.toLocaleString("ja-JP", {
     month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-  })), node("p", row.text));
+  })), body(row.text));
+  if (!view.thread) {
+    const reply = node("button", row.thread ? "スレッドを見る" :
+      row.replies ? row.replies + " 件の返信" : el("draft").disabled ? "スレッド" : "返信する");
+    reply.className = "reply";
+    reply.onclick = () => openChannel(view.channel, row.thread || row.seq);
+    content.append(reply);
+  }
   item.append(node("b", row.actor[0].toUpperCase()), content);
   return item;
 }
-function openChannel(channel) {
-  if (sending || view?.channel === channel) return;
-  if (view) drafts.set(view.channel, { text: el("draft").value, pending: view.pending });
-  const saved = drafts.get(channel);
-  view = { channel, pending: saved?.pending };
+
+function panel(id) {
+  for (const [panelId, button] of [["inbox", "alerts"], ["roster", "people"]]) {
+    el(panelId).hidden = id !== panelId;
+    el(button).setAttribute("aria-expanded", String(id === panelId));
+  }
+}
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") panel();
+});
+
+function openChannel(channel, thread, target) {
+  if (sending) return;
+  panel();
+  if (view?.channel === channel && view.thread === thread && !target) return;
+  if (view) drafts.set(view.id, { text: el("draft").value, pending: view.pending });
+  const id = channel + "/" + (thread ?? "");
+  const saved = drafts.get(id);
+  view = { id, channel, thread, target, pending: saved?.pending };
   for (const button of document.querySelectorAll("nav button"))
     button.setAttribute("aria-current", String(button.dataset.channel === channel));
   const [title, description] = channels[channel];
   el("title").textContent = title;
   el("subtitle").textContent = description;
-  el("draft").placeholder = el("draft").disabled ? "閲覧専用" : "# " + title + " に投稿";
+  el("draft").placeholder = el("draft").disabled ? "閲覧専用" :
+    thread ? "スレッドに返信" : "# " + title + " に投稿";
   el("draft").value = saved?.text ?? "";
+  el("threadBar").hidden = !thread;
+  el("empty").textContent = thread ? "まだ返信はありません" : "まだ投稿はありません";
+  el("root").replaceChildren();
   el("messages").replaceChildren();
   el("notice").textContent = "";
-  el("older").hidden = el("empty").hidden = true;
+  el("older").hidden = el("empty").hidden = el("read").hidden = true;
   updateSend();
   refresh();
 }
+el("back").onclick = () => openChannel(view.channel);
 for (const [channel, [name]] of Object.entries(channels)) {
   const button = node("button", name);
   button.dataset.channel = channel;
+  const badge = node("span", "");
+  badge.className = "badge";
+  button.append(badge);
   button.onclick = () => openChannel(channel);
   document.querySelector("nav").append(button);
 }
+
+let inboxVersion = 0;
+async function inbox() {
+  const version = ++inboxVersion;
+  const state = await call("inbox");
+  if (version !== inboxVersion) return;
+  let count = 0;
+  for (const button of document.querySelectorAll("nav button")) {
+    const row = state.unread.find(row => row.channel === button.dataset.channel);
+    const badge = button.querySelector(".badge");
+    badge.textContent = row?.total || "";
+    button.setAttribute("aria-label", channels[button.dataset.channel][0] + " 未読 " + (row?.total || 0));
+    count += row?.alerts || 0;
+  }
+  el("count").textContent = count || "";
+  document.title = (count ? "(" + count + ") " : "") + project + " · Negi-Teams";
+  el("mute").textContent = state.muted ? "通知を再開" : "通知を停止";
+  el("mute").onclick = async () => {
+    el("mute").disabled = true;
+    try {
+      await call("muteChat", { muted: !state.muted });
+      await inbox();
+    } catch { el("notice").textContent = "通知設定を確認できません。"; }
+    finally { el("mute").disabled = false; }
+  };
+  const list = el("events");
+  if (!state.alerts.length) {
+    list.textContent = state.muted ? "新しい通知を停止中です。" : "新しい通知はありません。";
+    return;
+  }
+  const ids = state.alerts.map(a => a.seq).join(",");
+  if (list.firstElementChild && list.dataset.ids === ids) return;
+  list.dataset.ids = ids;
+  list.replaceChildren(...state.alerts.map(alert => {
+    const button = node("button", alert.actor);
+    button.append(node("small", "# " + channels[alert.channel][0] +
+      (alert.kind === "reply" ? " · 返信" : " · メンション")), node("span", alert.preview));
+    button.onclick = () => openChannel(alert.channel, alert.thread || alert.seq, alert.seq);
+    return button;
+  }));
+}
+el("alerts").onclick = () => {
+  panel(el("inbox").hidden ? "inbox" : undefined);
+  inbox().catch(() => { el("events").textContent = "通知を取得できません。"; });
+};
+
+function updateRead() {
+  const total = el("feed").querySelectorAll("article.unread").length;
+  el("read").hidden = !total;
+  el("read").textContent = "読込済みの " + total + " 件を既読にする";
+}
+async function markRead(items) {
+  const v = view;
+  const ids = items.map(item => Number(item.dataset.seq));
+  try {
+    for (let i = 0; i < ids.length; i += 100)
+      await call("readChat", { seqs: ids.slice(i, i + 100) });
+    if (v === view) {
+      items.forEach(item => item.classList.remove("unread"));
+      updateRead();
+    }
+    await inbox();
+  } catch { el("notice").textContent = "既読状態を確認できません。"; }
+}
+el("read").onclick = () => markRead([...el("feed").querySelectorAll("article.unread")]);
 
 async function refresh(older = false) {
   const v = view;
   if (v.loading) { v.again = true; return; }
   v.loading = true;
+  el("older").disabled = true;
   try {
-    const page = await call("history", { channel: v.channel, before: older ? v.first : undefined });
+    const page = await call("history", {
+      channel: v.channel, thread: v.thread, before: older ? v.first : undefined,
+    });
     if (view !== v) return;
     const feed = el("feed");
     const list = el("messages");
     const height = feed.scrollHeight;
     const follow = !v.last || height - feed.scrollTop - feed.clientHeight < 60;
-    // If polling missed an entire page, expose the gap through the older button.
+    if (page.root) {
+      if (!el("root").childElementCount) el("root").append(message(page.root));
+      el("root").firstElementChild.classList.toggle("unread", !!page.root.unread);
+    }
     if (!older && page.more && v.last && page.messages[0]?.seq > v.last) {
       list.replaceChildren();
       v.first = v.last = undefined;
@@ -125,33 +244,69 @@ async function refresh(older = false) {
     } else {
       for (const row of page.messages) {
         if (row.seq > (v.last ?? 0)) list.append(message(row));
+        else {
+          const existing = list.querySelector('[data-seq="' + row.seq + '"]');
+          existing?.classList.toggle("unread", !!row.unread);
+          if (row.replies && existing?.querySelector(".reply"))
+            existing.querySelector(".reply").textContent = row.replies + " 件の返信";
+        }
         v.last = row.seq;
       }
-      if (follow || v.scroll) feed.scrollTop = feed.scrollHeight;
-      v.scroll = false;
     }
     el("empty").hidden = !!list.childElementCount;
     if (!v.pending) el("notice").textContent = "";
+    updateRead();
+    if (v.target) {
+      const target = feed.querySelector('[data-seq="' + v.target + '"]');
+      if (target) {
+        v.target = undefined;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "center" });
+        await markRead([target]);
+      } else if (page.more) v.loadTarget = true;
+    } else if (!older && (follow || v.scroll)) {
+      feed.scrollTop = feed.scrollHeight;
+      v.scroll = false;
+    }
+    if (!v.loadTarget) await inbox();
   } catch {
     if (view === v) el("notice").textContent = "履歴を更新できません。再接続しています。";
   } finally {
     v.loading = false;
-    if (view === v && v.again) { v.again = false; refresh(); }
+    if (view === v) {
+      el("older").disabled = false;
+      if (v.loadTarget) { v.loadTarget = false; refresh(true); }
+      else if (v.again) { v.again = false; refresh(); }
+    }
   }
 }
 el("older").onclick = () => refresh(true);
-el("people").onclick = async () => {
-  const panel = el("roster");
-  panel.hidden = !panel.hidden;
-  el("people").setAttribute("aria-expanded", String(!panel.hidden));
-  if (panel.hidden) return;
-  panel.textContent = "読込中…";
+async function members() {
+  panel(el("roster").hidden ? "roster" : undefined);
+  if (el("roster").hidden) return;
+  el("roster").textContent = "読込中…";
   try {
     const { members } = await call("members");
     const labels = { online: "オンライン", away: "離席", offline: "オフライン" };
-    panel.replaceChildren(...members.map(m => node("div", m.agent + " · " + labels[m.presence])));
-  } catch { panel.textContent = "参加者を取得できません。"; }
-};
+    el("roster").replaceChildren(...members.map(m => {
+      const selectable = m.agent !== me && !el("draft").disabled;
+      const entry = node(selectable ? "button" : "div", (selectable ? "@" : "") + m.agent + " · " + labels[m.presence]);
+      if (selectable) entry.onclick = () => {
+        const draft = el("draft");
+        if (draft.readOnly) return;
+        const prefix = draft.selectionStart && !/\s/.test(draft.value[draft.selectionStart - 1]) ? " " : "";
+        const insert = prefix + "@" + m.agent + " ";
+        if (draft.value.length + insert.length - draft.selectionEnd > draft.maxLength) return;
+        draft.setRangeText(insert, draft.selectionStart, draft.selectionEnd, "end");
+        panel();
+        updateSend();
+        draft.focus();
+      };
+      return entry;
+    }));
+  } catch { el("roster").textContent = "参加者を取得できません。"; }
+}
+el("people").onclick = el("mention").onclick = members;
 
 function updateSend() {
   el("send").disabled = sending || el("draft").disabled || !el("draft").value.trim();
@@ -170,7 +325,7 @@ el("composer").onsubmit = async event => {
   sending = draft.readOnly = true;
   updateSend();
   if (view.pending?.text !== draft.value)
-    view.pending = { channel: view.channel, text: draft.value, requestId: crypto.randomUUID() };
+    view.pending = { channel: view.channel, thread: view.thread, text: draft.value, requestId: crypto.randomUUID() };
   try {
     await call("post", view.pending);
     view.pending = undefined;
