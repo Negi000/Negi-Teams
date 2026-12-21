@@ -2,7 +2,7 @@
 
 **目標は、個人の相棒と開発チームが別々に動きながら、本人がスマホから一つの案件を追えること。** 普段はPiで相談と記録を続け、重い作業の時だけPCを使う。Naviが休んでもチームの作業を止めず、Teamsの再起動中も個人の会話を保つ。
 
-[Negi-Navi ソース](https://github.com/Negi000/Negi-Teams/tree/negi-navi) ｜ [Naviの接続設定](https://github.com/Negi000/Negi-Teams/blob/negi-navi/PARTICIPANT.md) ｜ [通信仕様](T1.md) ｜ [責務](ARCHITECTURE.md) ｜ [Teamsの計画](ROADMAP.md) ｜ [Naviの計画](https://github.com/Negi000/Negi-Teams/blob/negi-navi/ROADMAP.md)
+[Negi-Navi ソース](https://github.com/Negi000/Negi-Navi) ｜ [Naviの接続設定](https://github.com/Negi000/Negi-Navi/blob/main/PARTICIPANT.md) ｜ [通信仕様](T1.md) ｜ [責務](ARCHITECTURE.md) ｜ [Teamsの計画](ROADMAP.md) ｜ [Naviの計画](https://github.com/Negi000/Negi-Navi/blob/main/ROADMAP.md)
 
 ## どこを変更するか
 
@@ -42,17 +42,17 @@
 
 ## 相互接続を再現する
 
-両方のソースを独立したディレクトリに置く。Naviの単独ブランチをTeams本体へマージしない。
+両方のソースを独立したディレクトリに置く。Naviの正本は Negi000/Negi-Navi のmain。参加者側の変更はそちらで管理する。
 
 ```sh
 git clone --single-branch -b feat/negi-pi-t1 https://github.com/Negi000/Negi-Teams.git Negi-Teams
-git clone --single-branch -b negi-navi https://github.com/Negi000/Negi-Teams.git Negi-Navi
+git clone https://github.com/Negi000/Negi-Navi.git Negi-Navi
 cd Negi-Teams
 npm ci
 npm run test:series -- ../Negi-Navi
 ```
 
-手元で内容を確認したソースだけを指定する。T1の権限試験、Naviの在席・復帰、旧経路での通常送信と応答欠落を一時環境で試す。外部APIキーや本番DBは不要。Navi単体の全テストはNaviディレクトリで `npm test`。基準は [Navi v0.29.0の公開時点](https://github.com/Negi000/Negi-Teams/tree/dac348b9dbd49aaac523f836dad87e3e1ae94c01)。
+手元で内容を確認したソースだけを指定する。T1の権限試験、Naviの在席・復帰、旧経路での通常送信と応答欠落を一時環境で試す。外部APIキーや本番DBは不要。Navi単体の全テストはNaviディレクトリで `npm test`。基準は [Navi v0.29.0の公開時点](https://github.com/Negi000/Negi-Navi/tree/fa01c1f44f6695f86af980900b702eae642c41e4)。
 
 ## 次の変更を渡すとき
 

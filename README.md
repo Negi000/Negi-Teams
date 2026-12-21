@@ -1,6 +1,6 @@
 # Negi-Teams
 
-[Negiシリーズ全体構想・Pi移行・Navi連携](docs/negi/SERIES.md) ／ [Negi-Navi公開ソース](https://github.com/Negi000/Negi-Teams/tree/negi-navi) ／ [参加者の権限設定](docs/negi/T1.md)
+[Negiシリーズ全体構想・Pi移行・Navi連携](docs/negi/SERIES.md) ／ [Negi-Navi公開ソース](https://github.com/Negi000/Negi-Navi) ／ [参加者の権限設定](docs/negi/T1.md)
 
 [開発進捗（2026年12月15日）](docs/negi-teams-progress-20261215.md)に、Task3の実行とレビュー、PC・スマホ間の作業再開、File Bridge、通常Core更新前後の表示時間をまとめました。
 
