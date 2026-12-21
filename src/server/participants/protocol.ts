@@ -12,12 +12,41 @@ const message = z
   .max(2000)
   .refine((s) => s.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(s));
 const field = z.string().max(600).pipe(message);
+const turn = { ...mutation, agendaId: id };
+const statement = { kind: z.enum(["opinion","objection"]), text: message };
+const micros = seq.max(1_000_000_000);
 export const request = z.discriminatedUnion("op", [
-  z.strictObject({ ...mutation, op: z.literal("submitAgenda"), revision: seq.positive(), goal: field, later: field, success: field }),
+  z.strictObject({ ...base, op: z.literal("meetingList"), before: seq.positive().optional() }),
+  z.strictObject({ ...base, op: z.literal("meetingMinutes"), agendaId: id }),
+  z.strictObject({ ...turn, op: z.literal("meetingReply"), answer: z.enum(["joined", "declined"]) }),
+  z.strictObject({ ...turn, op: z.literal("meetingSpeak"), ...statement }),
+  z.strictObject({ ...turn, op: z.literal("meetingReserve"), estimate: micros.positive().nullable() }),
+  z.strictObject({
+    ...turn,
+    op: z.literal("meetingSettle"),
+    usageId: id,
+    actual: micros.nullable(),
+    statement: z.strictObject(statement).optional(),
+  }),
+  z.strictObject({
+    ...mutation,
+    op: z.literal("submitAgenda"),
+    revision: seq.positive(),
+    goal: field,
+    later: field,
+    success: field,
+  }),
   z.strictObject({ ...base, op: z.literal("agendaStatus"), submissionId: id }),
   z.strictObject({ ...mutation, op: z.literal("cancelAgenda"), submissionId: id }),
   z.strictObject({ ...base, op: z.literal("activityFeed"), channel: channel.optional() }),
-  z.strictObject({ ...base, op: z.literal("reserveActivity"), channel, thread: seq.positive(), freeOnly: z.literal(true).optional(), expectedMicros: z.number().int().min(1).max(1_000_000_000).optional() }),
+  z.strictObject({
+    ...base,
+    op: z.literal("reserveActivity"),
+    channel,
+    thread: seq.positive(),
+    freeOnly: z.literal(true).optional(),
+    expectedMicros: z.number().int().min(1).max(1_000_000_000).optional(),
+  }),
   z.strictObject({ ...mutation, op: z.literal("finishActivity"), ticket: id, text: message.optional() }),
   z.strictObject({ ...base, op: z.literal("status") }),
   z.strictObject({ ...base, op: z.literal("members") }),
@@ -25,11 +54,19 @@ export const request = z.discriminatedUnion("op", [
   z.strictObject({ ...base, op: z.literal("history"), channel, thread, before: seq.optional() }),
   z.strictObject({ ...mutation, op: z.literal("post"), channel, text: message, thread }),
   z.strictObject({
-    ...mutation, op: z.literal("react"), channel, seq: z.number().int().positive(),
-    emoji: z.enum(["👍", "❤️", "🎉", "👀", "💡"]), active: z.boolean(),
+    ...mutation,
+    op: z.literal("react"),
+    channel,
+    seq: z.number().int().positive(),
+    emoji: z.enum(["👍", "❤️", "🎉", "👀", "💡"]),
+    active: z.boolean(),
   }),
   z.strictObject({ ...base, op: z.literal("inbox") }),
-  z.strictObject({ ...base, op: z.literal("readChat"), seqs: z.array(z.number().int().positive()).min(1).max(100) }),
+  z.strictObject({
+    ...base,
+    op: z.literal("readChat"),
+    seqs: z.array(z.number().int().positive()).min(1).max(100),
+  }),
   z.strictObject({ ...base, op: z.literal("muteChat"), muted: z.boolean() }),
   z.strictObject({ ...mutation, op: z.literal("accept") }),
   z.strictObject({ ...mutation, op: z.literal("decline") }),

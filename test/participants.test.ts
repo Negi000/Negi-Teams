@@ -478,3 +478,96 @@ test("agenda receipt is immutable, cancellation and start serialize in either or
   for(const op of [submit,status]) assert.throws(op,fault(401));
   assert.throws(()=>send(join("navi"),"agendaStatus",undefined,ref),fault(404));
 });
+
+function meetingFixture(t: TestContext, options = {}) {
+  const f = fixture(t);
+  const a = f.join("muse"),
+    b = f.join("dots");
+  const agendaId = String(
+    f.send(a, "submitAgenda", "proposal", { revision: 1, goal: "試作", later: "公開", success: "動作" })
+      .agendaId,
+  );
+  const admin = (op: "open" | "close" | "show", arg?: object) =>
+    f.db.manageMeeting("walk", agendaId, op, arg);
+  const optionsBase = { agents: ["muse", "dots"], seconds: 60, turns: 4, micros: 10 };
+  assert.throws(() => admin("open", { ...optionsBase, agents: ["muse", "missing"] }), fault(403));
+  assert.equal(f.db.listAgendas("walk")[0].state, "pending");
+  admin("open", { ...optionsBase, ...options });
+  const call = (token: string, op: string, key?: string, fields = {}) =>
+    f.send(token, op, key, { agendaId, ...fields });
+  const accept = (key: string) => call(key, "meetingReply", "yes", { answer: "joined" });
+  return { ...f, a, b, admin, call, accept, agendaId };
+}
+test("meeting scope, objections, human decision hold and grant replacement", (t) => {
+  const { a, b, call, admin, accept, join, db, send } = meetingFixture(t);
+  assert.equal((send(a, "meetingList").meetings as unknown[]).length, 1);
+  assert.throws(() => call(join("other"), "meetingMinutes"), fault(404));
+  assert.throws(() => call(a, "meetingSpeak", "early", { kind: "opinion", text: "案" }), fault(403));
+  accept(a);
+  accept(b);
+  call(a, "meetingSpeak", "one", { kind: "opinion", text: "試す" });
+  call(b, "meetingSpeak", "two", { kind: "objection", text: "待ちたい" });
+  const result = admin("close", { outcome: "decision", note: "本人に確認" });
+  assert.equal(result.reason, "owner_required");
+  assert.equal(result.entries[1].kind, "objection");
+  assert.equal(admin("close", { outcome: "decision", note: "overwrite" }).note, "本人に確認");
+  db.revoke("walk", "dots");
+  assert.throws(() => accept(b), fault(401));
+  assert.throws(() => call(join("dots"), "meetingMinutes"), fault(404));
+});
+test("usage scoped, idempotent, charged once and closed at budget", (t) => {
+  const { a, b, call, admin, accept } = meetingFixture(t);
+  accept(a);
+  accept(b);
+  const reserve = () => call(a, "meetingReserve", "reserve", { estimate: 10 });
+  const { usageId } = reserve();
+  assert.deepEqual(reserve().usageId, usageId);
+  assert.throws(() => call(b, "meetingReserve", "race", { estimate: 1 }), fault(409));
+  const cost = { usageId, actual: 10, statement: { kind: "opinion", text: "案" } };
+  assert.throws(() => call(b, "meetingSettle", "stolen", cost), fault(409));
+  const settle = () => call(a, "meetingSettle", "done", cost);
+  assert.equal(settle().reason, "budget_limit");
+  assert.equal(settle().reason, "budget_limit");
+  assert.throws(() => call(a, "meetingSettle", "again", cost), fault(409));
+  assert.throws(reserve, fault(409));
+  assert.equal(admin("show").spent, 10);
+  assert.equal(admin("show").entries.length, 1);
+});
+for (const reason of [
+  "turn_limit",
+  "timeout",
+  "unknown_estimate",
+  "duplicate",
+  "overrun",
+  "unknown_cost",
+  "stop",
+  "all_declined",
+]) {
+  test("meeting stops: " + reason, (t) => {
+    const { a, call, admin, accept, advance } = meetingFixture(t, {
+      agents: ["muse"],
+      turns: reason === "turn_limit" ? 1 : 4,
+    });
+    if (reason === "all_declined") call(a, "meetingReply", "no", { answer: "declined" });
+    else {
+      accept(a);
+      if (reason === "unknown_estimate") call(a, "meetingReserve", "r", { estimate: null });
+      else if (reason === "turn_limit" || reason === "duplicate") {
+        call(a, "meetingSpeak", "one", { kind: "opinion", text: "Ａ" });
+        if (reason === "duplicate") call(a, "meetingSpeak", "two", { kind: "opinion", text: "a" });
+      } else {
+        const { usageId } = call(a, "meetingReserve", "r", { estimate: 5 });
+        if (reason === "timeout") advance(60000);
+        if (reason === "stop") admin("close", { outcome: "stop", note: "取消" });
+        call(a, "meetingSettle", "done", {
+          usageId,
+          actual: reason === "unknown_cost" ? null : reason === "overrun" ? 6 : 3,
+          statement: { kind: "opinion", text: "遅延" },
+        });
+        assert.equal(admin("show").entries[0].text, undefined);
+      }
+    }
+    assert.equal(admin("show").reason, reason);
+    assert.throws(() => call(a, "meetingSpeak", "late", { kind: "opinion", text: "案" }), fault(409));
+  });
+}

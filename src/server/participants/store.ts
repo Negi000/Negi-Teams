@@ -1,3 +1,4 @@
+import { Meetings, meetingSchema } from "./meetings.ts";
 import { Activity, activitySchema, policy } from "./activity.ts";
 import { Fault } from "./fault.ts";
 export { Fault } from "./fault.ts";
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS receipts(epoch TEXT, requestId TEXT, fingerprint TEXT
 export class Participants {
   private db: DatabaseSync;
   private clock: () => number;
+  private meetings: Meetings;
   private chat: Chat;
   private activity: Activity;
   constructor(path: string, clock = Date.now) {
@@ -53,7 +55,8 @@ export class Participants {
     }
     this.clock = clock;
     this.db = new DatabaseSync(path);
-    this.db.exec(schema + chatSchema + activitySchema);
+    this.db.exec(schema + chatSchema + activitySchema + meetingSchema);
+    this.meetings = new Meetings(this.db);
     this.chat = new Chat(this.db);
     this.activity = new Activity(this.db, this.chat);
     // Pre-chat grants have no known join boundary. Never backfill historical messages.
@@ -102,6 +105,9 @@ export class Participants {
         );
       return token;
     });
+  }
+  manageMeeting(project: string, agendaId: string, op: "open" | "show" | "close", input?: unknown) {
+    return this.atomic(() => this.meetings.manage(project, agendaId, op, input, this.clock()));
   }
   listAgendas(project: string) {
     return this.db
@@ -217,7 +223,12 @@ export class Participants {
       if (row.project !== r.project) throw new Fault(403, "forbidden");
       const m = { ...row, capabilities: JSON.parse(String(row.capabilities)) } as Member;
       const base = { version: 1, project: r.project, agent: m.agent, epoch: m.epoch };
-      if (r.op === "submitAgenda" || r.op === "agendaStatus" || r.op === "cancelAgenda") {
+      if (
+        r.op.startsWith("meeting") ||
+        r.op === "submitAgenda" ||
+        r.op === "agendaStatus" ||
+        r.op === "cancelAgenda"
+      ) {
         if (m.access !== "speak" || m.state !== "active") throw new Fault(403, "active_speaker_required");
       }
       const receiptScope = automatic ? String(row.activitySecret) : m.epoch;
@@ -228,7 +239,10 @@ export class Participants {
           .get(receiptScope, r.requestId);
         if (prior) {
           if (prior.fingerprint !== fingerprint) throw new Fault(409, "request_conflict");
-          return JSON.parse(String(prior.result)) as Record<string, unknown>;
+          const replay = JSON.parse(String(prior.result)) as Record<string, unknown>;
+          if (r.op === "meetingReserve" && replay.usageId)
+            this.meetings.checkReservation(m.project, r.agendaId, String(replay.usageId), now);
+          return replay;
         }
       }
       const update = (state: string) =>
@@ -236,6 +250,9 @@ export class Participants {
       const response: Record<string, unknown> = { ...base, op: r.op };
       if (r.op === "status") {
         Object.assign(response, {
+          meetingVersion: 1,
+          meetingInvites:
+            m.state === "active" && m.access === "speak" ? this.meetings.invitations(m.epoch, now) : 0,
           agendaVersion: 1,
           access: m.access,
           capabilities: m.capabilities,
@@ -269,6 +286,14 @@ export class Participants {
           // Coalesce heartbeat writes on small always-on hosts.
           if (!automatic && now - m.seen >= 15000) update("active");
           switch (r.op) {
+            case "meetingList":
+            case "meetingMinutes":
+            case "meetingReply":
+            case "meetingSpeak":
+            case "meetingReserve":
+            case "meetingSettle":
+              Object.assign(response, this.meetings.handle(m, r, now));
+              break;
             case "submitAgenda":
             case "cancelAgenda":
             case "agendaStatus": {

@@ -190,6 +190,41 @@ try {
     assert.ok((await tool("feed")).isError);
     console.log("MCP addressed turn and operator stop passed.");
   } finally {await mcp.close();}
+  const { agendaId } = await blue.call("submitAgenda", {
+    requestId: "agenda",
+    revision: 1,
+    goal: "test",
+    later: "later",
+    success: "ok",
+  });
+  const manage = (op, input) =>
+    JSON.parse(
+      run(
+        "dist/server/server/participants/meeting-admin.js",
+        op,
+        "walk",
+        agendaId,
+        ...(input ? [JSON.stringify(input)] : []),
+      ),
+    );
+  manage("open", { agents: ["blue", "green"], seconds: 300, turns: 3, micros: 8 });
+  const guests = [blue, client("green")];
+  await Promise.all(
+    guests.map((g) => g.call("meetingReply", { agendaId, requestId: "meeting", answer: "joined" })),
+  );
+  const slots = await Promise.allSettled(
+    guests.map((g) => g.call("meetingReserve", { agendaId, requestId: "reserve", estimate: 8 })),
+  );
+  const winner = slots.findIndex((s) => s.status === "fulfilled");
+  assert.ok(winner >= 0);
+  assert.equal(slots[1 - winner].reason.message, "meeting_budget");
+  const settlement = { agendaId, requestId: "settle", usageId: slots[winner].value.usageId, actual: 8 };
+  await guests[winner].call("meetingSettle", settlement);
+  await stop();
+  await start();
+  await guests[winner].call("meetingSettle", settlement);
+  assert.equal(manage("show").spent, 8);
+  console.log("Meeting last reservation race and settlement replay across restart passed.");
   admin("revoke", "walk", "blue");
   await assert.rejects(blue.call("pull"), { status: 401 });
   await assert.rejects(blue.call("opinion", post), { status: 401 });

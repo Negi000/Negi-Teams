@@ -10,6 +10,7 @@
     "participants": "node dist/server/server/participants/admin.js",
     "activity": "node --import tsx src/server/participants/activity-admin.ts",
     "agendas": "node --import tsx src/server/participants/agenda-admin.ts",
+    "meetings": "node --import tsx src/server/participants/meeting-admin.ts",
     "test:participants": "tsc -p tsconfig.server.json && node --import tsx --test test/participants.test.ts && node scripts/e2e-participants.mjs",
     "predev": "npm run gen:master-mcp:dev",
     "dev": "concurrently -n server,client -c cyan,magenta \"npm:dev:server\" \"npm:dev:client\"",
