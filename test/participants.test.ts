@@ -427,3 +427,14 @@ test("UTC rollover expires pending work and opens the next daily allocation", (t
   assert.equal(db.activityStatus("walk").runs, 0);
   assert.ok(reserve(post(owner), key));
 });
+
+test("participants can require the approved channel and zero cost before spending a slot", (t) => {
+  const { db, post, navi, send } = activityFixture(t);
+  db.enableActivity("walk", limits);
+  const fields = { channel: "ideas", thread: post(), freeOnly: true };
+  assert.throws(() => send(navi, "activityFeed", undefined, { channel: "general" }), /activity_channel/);
+  assert.throws(() => send(navi, "reserveActivity", undefined, fields), /activity_paid/);
+  assert.equal(db.activityStatus("walk").runs, 0);
+  db.enableActivity("walk", { ...limits, runMicros: 0 });
+  assert.equal(send(navi, "reserveActivity", undefined, { ...fields, thread: post() }).runMicros, 0);
+});

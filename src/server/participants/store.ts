@@ -237,7 +237,7 @@ export class Participants {
           if (!automatic && now - m.seen >= 15000) update("active");
           switch (r.op) {
             case "activityFeed":
-              Object.assign(response, this.activity.feed(m));
+              Object.assign(response, this.activity.feed(m, r.channel));
               break;
             case "reserveActivity":
               Object.assign(response, this.activity.reserve(m, r, now));

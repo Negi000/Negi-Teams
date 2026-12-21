@@ -85,8 +85,8 @@ export class Activity {
     return config;
   }
 
-  feed(m: Viewer) {
-    const c = this.config(m.project);
+  feed(m: Viewer, scope?: string) {
+    const c = this.config(m.project, scope);
     const messages = this.db
       .prepare(
         `SELECT seq,actor,at,text FROM chatMessages m
@@ -113,6 +113,7 @@ export class Activity {
 
   reserve(m: Viewer, r: Extract<RequestV1, { op: "reserveActivity" }>, now: number) {
     const c = this.config(m.project, r.channel);
+    if (r.freeOnly && c.runMicros !== 0) throw new Fault(409, "activity_paid");
     const root = this.chat.root(m, r.channel, r.thread);
     const key = this.db.prepare("SELECT boundary FROM activityKeys WHERE epoch=?").get(m.epoch)!;
     if (!root || r.thread <= Number(key.boundary)) throw new Fault(404, "thread_not_found");
