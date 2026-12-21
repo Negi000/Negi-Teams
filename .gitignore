@@ -14,3 +14,7 @@ output/playwright/
 
 # imagegen エビの生成物置き場（採否前の作業置き場・コミットしない）
 tmp/images/
+
+# Private T1 invitations / SQLite state
+*.participant-token
+participants.sqlite*

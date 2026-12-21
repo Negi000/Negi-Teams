@@ -2364,6 +2364,10 @@ await startupTrace.measure("supervisor-settings",loadAndApplySupervisorEngine);
 const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegistry.restore());
 
 // ===== 起動 / 終了処理 =====
+const participants = process.env.EBI_PARTICIPANTS_DIR
+  ? (await import("./participants/http.ts")).startParticipants(
+      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790))
+  : undefined;
 httpServer.listen(PORT, HOST, () => {
   if(shuttingDown)return;
   startupTrace.point("http-listening");
@@ -2423,6 +2427,7 @@ httpServer.listen(PORT, HOST, () => {
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  participants?.close();
   // Stop existing owners immediately, then drain the whole fixed startup too:
   // it may still own configuration admission or result-display storage reads.
   const operationsClosed = Promise.allSettled([fixedEbiStartup,task3Execution?.close(),task3Startup?.close(),taskService?.close(),
