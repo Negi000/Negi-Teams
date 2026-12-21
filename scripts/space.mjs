@@ -56,4 +56,12 @@ const server = createServer({ requestTimeout: 10000 }, async (req, res) => {
   }
 });
 server.on("close", () => store.close());
+// Standalone mode for local conversations without launching the management server or any CLI.
+if (process.argv.includes("--with-participants")) {
+  const participantPort = Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790);
+  if (participantPort === port) throw Error("Set different browser and participant ports");
+  const { startParticipants } = await import("../src/server/participants/http.ts");
+  const participants = startParticipants(folder, participantPort);
+  server.on("close", () => participants.close());
+}
 server.listen(port, "127.0.0.1", () => console.log("Negi-Teams Space  http://" + host));
