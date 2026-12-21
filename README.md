@@ -1,5 +1,9 @@
 # 🦐 ebi-team
 
+[Negiシリーズ全体構想・Pi移行・Navi連携](docs/negi/SERIES.md) ／ [Negi-Navi公開ソース](https://github.com/Negi000/Negi-Teams/tree/negi-navi)
+
+[T1 外部参加者の接続・権限設定](docs/negi/T1.md) ／ [Negiシリーズ全体設計](docs/negi/ARCHITECTURE.md) ／ [共同開発の計画](docs/negi/ROADMAP.md)
+
 Claude Code CLI の上に複数のエージェント（本プロジェクトでは「エビ」と呼びます）をオーケストレーションし、localhost の Web UI から一括で見て・触れて・操作できるようにする開発支援ツールです。
 
 各エビは `claude` プロセスを [node-pty](https://github.com/microsoft/node-pty) で直接 spawn したもので、ブラウザ上の xterm.js タイルへ PTY 出力をそのままストリームします。宣言的な設定ファイルで常駐エージェント（例: 統括役・作業役）を定義でき、エージェント同士のメッセージのやり取りは MCP 経由の制御ツールで行います。tmux 等には依存しない、シンプルな構成です。
