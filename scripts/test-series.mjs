@@ -15,6 +15,7 @@ const run = (cwd, ...args) => execFileSync(process.execPath, args, { cwd, stdio:
 run(teams, npm, "run", "test:participants");
 run(navi, "scripts/participant-e2e.ts", teams, "--space");
 if (existsSync(join(navi, "scripts/team-roundtable.ts"))) run(navi, "scripts/team-roundtable.ts", teams);
+if (existsSync(join(navi, "scripts/quote-review.ts"))) run(navi, "scripts/quote-review.ts", teams);
 run(navi, "scripts/teams-roundtrip.ts", teams);
 run(navi, "scripts/teams-roundtrip.ts", teams, "--lose-response");
 console.log("Teams T1 + Navi participation and both legacy delivery checks passed.");

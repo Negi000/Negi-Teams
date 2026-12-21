@@ -87,6 +87,15 @@ try {
   assert.deepEqual((await observer.call("pull")).events, []);
   const reply = { channel: chat.channel, thread: receipt.seq, requestId: "chat-2", text: "@blue 了解" };
   const sent = await client("green").call("post", reply);
+  const selection = { channel: chat.channel, seqs: [receipt.seq] };
+  const greenReader = client("green");
+  await assert.rejects(greenReader.call("quotePreview", selection), { status: 403 });
+  await blue.call("quotePermit", {
+    channel: chat.channel, text: chat.text, seq: receipt.seq, recipient: "green", requestId: "preview-on",
+  });
+  assert.equal((await greenReader.call("quotePreview", selection)).items[0].text, chat.text);
+  await blue.call("quoteRevoke", { seq: receipt.seq, recipient: "green", requestId: "preview-off" });
+  await assert.rejects(greenReader.call("quotePreview", selection), { status: 403 });
   await observer.call("readChat", { seqs: [receipt.seq] });
   await observer.call("muteChat", { muted: true });
   const firstEvent = invoke("blue", "opinion", post);
@@ -95,6 +104,8 @@ try {
   invoke("blue", "away", { requestId: "pause" });
   assert.equal(invoke("green", "members").members.find((m) => m.agent === "blue").presence, "away");
   invoke("green", "opinion", { ...post, text: "境界の前後をテストします" });
+  // Let the HTTP pool process idle socket closures after blocking CLI invocations.
+  await wait(0);
   await assert.rejects(blue.call("pull"), { status: 409 });
   await assert.rejects(observer.call("opinion", post), { status: 403 });
   await assert.rejects(client("green", "private").call("pull"), { status: 403 });

@@ -595,3 +595,61 @@ test("owner relay is scoped to the nominated guest, question and grant", (t) => 
   assert.equal(result.ownerReply?.comment, fields.comment);
   assert.equal(result.entries.length, 1);
 });
+
+test("quote previews require live author grants, ordered thread membership and a joined recipient", (t) => {
+  const { send, join, advance } = fixture(t);
+  const a = join("author"),
+    n = join("navi"),
+    other = join("other"),
+    reader = join("reader", "read");
+  const channel = "ideas",
+    text = "発表は金曜日";
+  const root = send(a, "post", "root", { channel, text }).seq;
+  const reply = send(other, "post", "reply", { channel, text, thread: root }).seq;
+  const late = join("late");
+  const grant = { channel, text, recipient: "navi", seq: root };
+  const preview = (token = n, seqs = [root]) => send(token, "quotePreview", undefined, { channel, seqs });
+  assert.throws(() => preview(), fault(403));
+  assert.throws(() => send(a, "quotePermit", "late", { ...grant, recipient: "late" }), fault(403));
+  assert.throws(() => send(other, "quotePermit", "forged", grant), fault(403));
+  assert.throws(() => send(a, "quotePermit", "stale", { ...grant, text: "変更" }), fault(403));
+  send(a, "quotePermit", "permit", grant);
+  assert.throws(() => preview(other), fault(403));
+  assert.throws(() => preview(late), fault(403));
+  assert.throws(() => preview(reader), fault(403));
+  assert.throws(() => preview(n, [root, reply]), fault(403));
+  send(other, "quotePermit", "permit", { ...grant, seq: reply });
+  assert.equal(preview(n, [root, reply]).items.length, 2);
+  assert.throws(() => preview(n, [root, root]), fault(400));
+  assert.throws(() => preview(n, [reply]), fault(403));
+  const previous = preview().items[0].revision;
+  send(a, "away", "pause");
+  send(a, "quoteRevoke", "stop", { seq: root, recipient: "navi" });
+  send(a, "resume", "back");
+  send(a, "quotePermit", "permit", grant);
+  assert.throws(() => preview(), fault(403));
+  send(a, "quotePermit", "again", grant);
+  assert.notEqual(preview().items[0].revision, previous);
+  advance(600000);
+  assert.throws(() => preview(), fault(403));
+});
+
+test("replacement epochs cannot inherit permission on either side", (t) => {
+  const { db, send, join } = fixture(t);
+  const n = join("navi"),
+    owner = join("author");
+  const channel = "general",
+    text = "公開メモ";
+  const seq = send(owner, "post", "say", { channel, text }).seq;
+  const grant = { seq, channel, text, recipient: "navi" };
+  send(owner, "quotePermit", "yes", grant);
+  const read = (token: string) => send(token, "quotePreview", undefined, { channel, seqs: [seq] });
+  assert.equal(read(n).items[0].text, text);
+  db.revoke("walk", "navi");
+  const fresh = join("navi");
+  assert.throws(() => read(fresh), fault(403));
+  assert.throws(() => send(owner, "quotePermit", "new", grant), fault(403));
+  db.revoke("walk", "author");
+  const replacement = join("author");
+  assert.throws(() => send(replacement, "quotePermit", "take", grant), fault(403));
+});

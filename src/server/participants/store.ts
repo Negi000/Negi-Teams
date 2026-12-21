@@ -1,3 +1,4 @@
+import { quoteSchema, quotes } from "./quotes.ts";
 import { Meetings, meetingSchema } from "./meetings.ts";
 import { Activity, activitySchema, policy } from "./activity.ts";
 import { Fault } from "./fault.ts";
@@ -55,7 +56,7 @@ export class Participants {
     }
     this.clock = clock;
     this.db = new DatabaseSync(path);
-    this.db.exec(schema + chatSchema + activitySchema + meetingSchema);
+    this.db.exec(schema + chatSchema + activitySchema + meetingSchema + quoteSchema);
     this.meetings = new Meetings(this.db);
     this.chat = new Chat(this.db);
     this.activity = new Activity(this.db, this.chat);
@@ -279,7 +280,9 @@ export class Participants {
         response.state = state;
       } else {
         if (m.state !== "active" && m.state !== "away") throw new Fault(403, "join_required");
-        if (r.op === "resume" || r.op === "away") {
+        if (r.op === "quoteRevoke" || r.op === "quotePermit" || r.op === "quotePreview") {
+          Object.assign(response, quotes(this.db, m, r, now));
+        } else if (r.op === "resume" || r.op === "away") {
           const state = r.op === "resume" ? "active" : "away";
           if (r.op === "away") this.activity.cancel(m.project, m.agent);
           update(state);
@@ -369,7 +372,9 @@ export class Participants {
               if (r.thread && !root) throw new Fault(404, "thread_not_found");
               if (r.op === "post") {
                 if (m.access !== "speak") throw new Fault(403, "read_only");
-                Object.assign(response, this.chat.post(m, r, now, root ? String(root.actor) : undefined));
+                const post = this.chat.post(m, r, now, root ? String(root.actor) : undefined);
+                this.db.prepare("INSERT INTO quoteAuthors VALUES(?,?)").run(post.seq, m.epoch);
+                Object.assign(response, post);
               } else {
                 const page = this.chat.history(m, r);
                 this.chat.attachReactions(m, root ? [root, ...page.messages] : page.messages);
