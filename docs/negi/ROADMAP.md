@@ -29,6 +29,8 @@ T1a・T1b 完了。c48d0046 を基準に、[通信仕様 v1](T1.md) と専用の
 
 **B のリアクションと C の手動参加**　Teams 9041bb7 と Navi ae4c0a5 で `npm run test:series -- ../Negi-Navi` が成功。参加者単体11件、Navi のスレッド閲覧・本人とナビの発言区別・既読・反応と取消、応答消失後の再起動・重複抑止、従来経路を検証。Teams 58a4c66 の[参加者 API 同時起動](SPACE.md)と Navi の通常起動でも Chromium の2画面で相互に反応を確認。接続は同一 Linux ホストで合成データを使用。Muse・Dots、実モデル、自律送信、Pi とスマホ実機は未検証。
 
+**C の外部推論**　Teams b2202d3 と Navi 104610b。参加者18件と `npm run test:series -- ../Negi-Navi` に合格。[予約額の照合](T1.md)を追加。Navi の30日再現後に模擬モデルで価格不一致、1回の生成と返信、利用量記録、再起動時の上限を確認。外部送信は初期無効。実モデル・実課金・外部で開始済みの処理の停止は未検証。T2 の実費精算は別途実装する。
+
 **C の発言頻度・価値観**　Teams d514024、Navi a2427fd で参加者17件と `npm run test:series -- ../Negi-Navi` に合格。Navi のローカルな口調・価値観をチャットに反映し、同文を7日間抑制。Teams は人格設定や日誌を受け取らない。Navi で `npm run simulate:team -- ../Negi-Teams` を実行し、仮想30日・286件で返信26件、離席60件、同文72件、上限6件、案件停止6件、その他の見送り116件を確認。実際の参加頻度や本人の評価は未確認。[Navi 側の再現手順](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/PARTICIPANT.md)。
 
 **C の Navi 自律参加**　Teams 20b5359 と Navi a8258f5 で `npm run test:series -- ../Negi-Navi` に合格。Teams 参加者17件、Navi 型検査と単体275件。許可チャンネルと無課金条件を Teams で照合。Navi が直接の呼びかけに返信し、応答消失・再起動後も1件に保ち、案件停止を検知した。関心の一致と予約中の集中・許可取消は Navi の単体試験で検証。実モデルや Muse・Dots の参加は未確認。

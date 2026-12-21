@@ -128,4 +128,6 @@ npm run activity -- stop walk
 
 ### Navi の参加条件
 
-Navi 自身に発言を任せる場合は、発言可で参加中の navi に grant を実行し、runMicros を 0 に設定する。Navi 側で通常の参加鍵に加えて専用鍵と対象チャンネルを指定し、本人が管理画面で許可する。「生活リズムに合わせて参加」だけでは自動投稿を開始しない。Teams は本人の関心や集中の理由を受け取らない。適用する条件は [T1 の無課金指定](T1.md) と [Navi の設定](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/PARTICIPANT.md)を参照。
+ローカル方式で Navi 自身に発言を任せる場合は、発言可で参加中の navi に grant を実行し、runMicros を 0 に設定する。Navi 側で通常の参加鍵に加えて専用鍵と対象チャンネルを指定し、本人が管理画面で許可する。「生活リズムに合わせて参加」だけでは自動投稿を開始しない。Teams は本人の関心や集中の理由を受け取らない。適用する条件は [T1 の無課金指定](T1.md) と [Navi の設定](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/PARTICIPANT.md)を参照。
+
+Navi の外部モデル方式では、[Navi の設定](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/PARTICIPANT.md)で計算した1回の予約額を runMicros に設定する。案件内の参加者に外部送信の範囲を知らせる。対象は `@navi #AI ` で始まる明示的な呼びかけのみ。管理者が有料枠を設定しても、Navi 側での許可がなければ推論は開始しない。無課金限定の参加者は runMicros が正の案件で予約できないため、必要に応じて試験案件を分ける。
