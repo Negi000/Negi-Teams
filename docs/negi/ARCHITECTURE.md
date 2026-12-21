@@ -6,7 +6,7 @@
 
 この版の全体設計はNegi-Naviの ARCHITECTURE.md で管理し、Teamsに同版を同梱する。共同作業の実装仕様と進捗はTeamsで管理する。Naviに同梱するTeams計画は設計時点の参照用。両者に影響する仕様を変えたら、変更した側の版と移行手順を相手側にも反映する。
 
-[Naviの公開先・Teams v3との対応・Pi移行](SERIES.md)
+[Teamsの構成とPi移行](SERIES.md) ／ [役割分担の原典](https://github.com/Negi000/Negi-Teams/blob/b2097509617b429ac0c7d180a2bd9bce4448eb7e/docs/negi-teams-v3/01_MASTER_AMENDMENT_v3.ja.md)
 
 ## 構成
 
@@ -22,11 +22,17 @@
 
 Teamsは参加者の接続先と能力を管理する。AI同士の共有発言はTeamsを通す。個人用の端末が全通信を中継する必要はない。同じPiで動かす場合も、各プロセスのDB・資格情報・書き込み権限は分ける。
 
+## Teamsの開発状況と運用目標
+
+[Task3のOS共通化と省メモリ化](https://github.com/Negi000/Negi-Teams/blob/27b8f22f82d0a120e588b8b37ce8f56c286edae9/docs/ops/task3-portable-execution-p0.ja.md) は上の責務を維持。通常PC停止中にもPiで開発を一巡し、必要な作業を端末間で引き渡せることを目指す。Teams Coreが実行先、承認、停止、作業枠を管理する。Naviは個人の相談・振り返りと同居時の応答性を担当する。
+
+Teamsの移植ブランチは起動前のARM64試験まで進んだ。Windows専用ランタイムの制限は継続。Linux x64 の[一時統合版](https://github.com/Negi000/Negi-Teams/blob/356645a9953faef6266d745b2fa08d926b45987b/docs/NEGI-HANDOFF.md)で T1 と旧チャットの通信を確認した。Task3 の終了確認に関わる試験2件、Pi 実機での実行、PC との引き渡しは未完了。Task3の移植と参加者向け正式依頼T3は別工程。[Naviの計測方法](https://github.com/Negi000/Negi-Navi/blob/main/PERSONAL-OUTCOMES.md)を参照。
+
 ## 現状と目標を分ける
 
-更新　外部参加者向けの基本通信と権限管理は [T1 v1](T1.md) で実装した。以下は設計決定時点の記録。
+追記　以下は設計時点の記録。T1とNavi v0.29の接続は[確認済み](https://github.com/Negi000/Negi-Navi/blob/main/PARTICIPANT.md)。
 
-- **現状**　Navi v0.28（9999d69）と [Teams c48d0046](https://github.com/Negi000/Negi-Teams/tree/c48d0046d487a082acf44afc02352838cc48e60c) で、確認済みの依頼を /control/send へ送り、master-chat.jsonl の確定行を依頼に結び付けた。実サーバーと試験用受け手で検証した範囲は Negi-Navi側の TEAMS.md に記録した。Naviの tasks は本人向けの依頼履歴。Teamsの受付、担当の完了申告、独立検証、本人の採否を区別する。
+- **現状**　Navi v0.28（9999d69）と [Teams c48d0046](https://github.com/Negi000/Negi-Teams/tree/c48d0046d487a082acf44afc02352838cc48e60c) で、確認済みの依頼を /control/send へ送り、master-chat.jsonl の確定行を依頼に結び付けた。実サーバーと試験用受け手で検証した範囲は [接続試験](https://github.com/Negi000/Negi-Navi/blob/main/TEAMS.md) に記録した。Naviの tasks は本人向けの依頼履歴。Teamsの受付、担当の完了申告、独立検証、本人の採否を区別する。
 - **これから**　以下は共同開発の設計。Teamsの既存の登録・配送・利用量記録を出発点にする。外部参加者の共通仕様、会議、予算の強制、正式なタスク管理には別途実装と検証が要る。MuseとDotsの役割は設計上の候補。実際に接続できた能力だけを使い、不在の担当の発言は作らない。
 
 ## 何をどこで決めるか
