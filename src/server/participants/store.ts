@@ -251,6 +251,9 @@ export class Participants {
       if (r.op === "status") {
         Object.assign(response, {
           meetingVersion: 1,
+          ownerReplyVersion: 1,
+          ownerQuestion:
+            m.state === "active" && m.access === "speak" ? this.meetings.question(m.epoch) : undefined,
           meetingInvites:
             m.state === "active" && m.access === "speak" ? this.meetings.invitations(m.epoch, now) : 0,
           agendaVersion: 1,
@@ -288,6 +291,7 @@ export class Participants {
           switch (r.op) {
             case "meetingList":
             case "meetingMinutes":
+            case "meetingOwnerReply":
             case "meetingReply":
             case "meetingSpeak":
             case "meetingReserve":

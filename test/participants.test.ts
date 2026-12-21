@@ -571,3 +571,27 @@ for (const reason of [
     assert.throws(() => call(a, "meetingSpeak", "late", { kind: "opinion", text: "案" }), fault(409));
   });
 }
+
+test("owner relay is scoped to the nominated guest, question and grant", (t) => {
+  const { a, b, call, admin, accept, send, agendaId } = meetingFixture(t);
+  accept(a);
+  call(a, "meetingSpeak", "op", { kind: "opinion", text: "試す" });
+  const close = { outcome: "decision", note: "架空の歩数で試す" };
+  assert.throws(() => admin("close", { ...close, ownerRelay: "other" }), fault(403));
+  const held = admin("close", { ...close, ownerRelay: "dots" });
+  const questionId = held.question!.questionId;
+  assert.equal(send(a, "status").ownerQuestion, undefined);
+  assert.equal((send(b, "status").ownerQuestion as any).agendaId, agendaId);
+  const fields = { questionId, choice: "reject", comment: "今回は見送ります" };
+  assert.throws(() => call(a, "meetingOwnerReply", "wrong", fields), fault(403));
+  assert.throws(() => call(b, "meetingOwnerReply", "stale", { ...fields, questionId: "wrong" }), fault(409));
+  const reply = () => call(b, "meetingOwnerReply", "reply", fields);
+  assert.equal(reply().reason, "owner_rejected");
+  assert.deepEqual(reply(), reply());
+  assert.throws(() => call(b, "meetingOwnerReply", "change", { ...fields, choice: "accept" }), fault(409));
+  assert.equal(send(b, "status").ownerQuestion, undefined);
+  const result = admin("show");
+  assert.equal(result.note, close.note);
+  assert.equal(result.ownerReply?.comment, fields.comment);
+  assert.equal(result.entries.length, 1);
+});

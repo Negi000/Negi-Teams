@@ -18,6 +18,7 @@ const micros = seq.max(1_000_000_000);
 export const request = z.discriminatedUnion("op", [
   z.strictObject({ ...base, op: z.literal("meetingList"), before: seq.positive().optional() }),
   z.strictObject({ ...base, op: z.literal("meetingMinutes"), agendaId: id }),
+  z.strictObject({ ...turn, op:z.literal("meetingOwnerReply"), questionId:id, choice:z.enum(["accept","reject"]), comment:field.optional() }),
   z.strictObject({ ...turn, op: z.literal("meetingReply"), answer: z.enum(["joined", "declined"]) }),
   z.strictObject({ ...turn, op: z.literal("meetingSpeak"), ...statement }),
   z.strictObject({ ...turn, op: z.literal("meetingReserve"), estimate: micros.positive().nullable() }),

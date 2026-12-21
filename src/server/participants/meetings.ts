@@ -20,6 +20,7 @@ const setup = z.strictObject({
   ownerRequired: z.boolean().default(true),
 });
 const conclusion = z.strictObject({
+  ownerRelay: id.optional(),
   outcome: z.enum(["decision", "hold", "stop"]),
   note: z.string().trim().min(1).max(2000),
 });
@@ -42,6 +43,8 @@ type Meeting = {
   reason: string;
   note: string;
   closedAt?: number;
+  question?: { questionId: string; relay: string };
+  ownerReply?: { choice: "accept" | "reject"; comment?: string; at: number; agent: string };
 };
 type Viewer = { project: string; agent: string; epoch: string };
 type Operation = Extract<RequestV1, { op: `meeting${string}` }>;
@@ -78,6 +81,17 @@ export class Meetings {
   private db: DatabaseSync;
   constructor(db: DatabaseSync) {
     this.db = db;
+  }
+  question(epoch: string) {
+    return this.db
+      .prepare(
+        `SELECT m.agendaId,json_extract(m.body,'$.question.questionId') AS questionId
+      FROM guests g JOIN meetings m USING(agendaId)
+      WHERE g.epoch=? AND json_extract(m.body,'$.reason')='owner_required'
+      AND json_extract(m.body,'$.question.relay')=g.agent
+      ORDER BY json_extract(m.body,'$.closedAt'),m.rowid LIMIT 1`,
+      )
+      .get(epoch);
   }
   invitations(epoch: string, now: number) {
     return this.db
@@ -156,7 +170,7 @@ export class Meetings {
     }
     const m = this.read(project, agendaId, now);
     if (op === "close" && !m.reason) {
-      const { outcome, note } = conclusion.parse(input);
+      const { outcome, note, ownerRelay } = conclusion.parse(input);
       if (outcome === "decision" && m.entries.some((e) => e.kind === "reserved"))
         throw new Fault(409, "pending_usage");
       const noReply = !m.entries.some((e) => e.text);
@@ -172,6 +186,17 @@ export class Meetings {
           : outcome,
         note,
       );
+      if (ownerRelay) {
+        if (m.reason !== "owner_required") throw new Fault(409, "owner_question_unavailable");
+        const relay = this.db
+          .prepare(
+            `SELECT 1 FROM guests g JOIN members v USING(epoch)
+          WHERE g.agendaId=? AND g.agent=? AND v.revoked=0 AND v.expiresAt>? AND v.access='speak'`,
+          )
+          .get(agendaId, ownerRelay, now);
+        if (!relay) throw new Fault(403, "invalid_owner_relay");
+        m.question = { questionId: randomUUID(), relay: ownerRelay };
+      }
     }
     this.save(m);
     return this.view(m);
@@ -199,6 +224,15 @@ export class Meetings {
     const m = this.read(v.project, r.agendaId, now);
     let usageId: string | undefined;
     if (r.op === "meetingMinutes") return { meeting: this.view(m, v.epoch) };
+    if (r.op === "meetingOwnerReply") {
+      if (!m.question || m.question.relay !== v.agent) throw new Fault(403, "owner_relay_required");
+      if (m.reason !== "owner_required" || r.questionId !== m.question.questionId)
+        throw new Fault(409, "inactive_question");
+      m.ownerReply = { choice: r.choice, comment: r.comment, at: now, agent: v.agent };
+      m.reason = r.choice === "accept" ? "decision" : "owner_rejected";
+      this.save(m);
+      return { agendaId: r.agendaId, questionId: r.questionId, reason: m.reason };
+    }
     if (r.op === "meetingSettle") {
       const e = m.entries.find((e) => e.agent === v.agent && e.usageId === r.usageId);
       if (!e || e.kind !== "reserved") throw new Fault(409, "invalid_usage");
