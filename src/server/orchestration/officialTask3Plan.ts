@@ -121,7 +121,7 @@ export class OfficialTask3Plan {
   };
 
   async run(rpc: Pick<AppServerTransport, "request">, input: OfficialPlanInput,
-    beforeSend: (digest: string) => Promise<void>, timeoutMs = 180000) {
+    beforeSend: (digest: string, threadId: string) => Promise<void>, timeoutMs = 180000) {
     requirePlan(!this.started, "already attempted");
     this.started = true;
     const { model, effort, cwd, profile_id, steps, execution, fixed, text, digest } = officialPlanPayload(input);
@@ -160,7 +160,7 @@ export class OfficialTask3Plan {
     this.thread = id;
     const outputSchema = {type:"object",additionalProperties:false,required:steps,
       properties:Object.fromEntries(steps.map(step => [step,{type:"string"}]))};
-    await beforeSend(digest);
+    await beforeSend(digest,id);
     requirePlan(!this.invalid && !this.terminal && !this.reply, "closed before dispatch");
     const ack = object(await rpc.request("turn/start",{threadId:id,model,effort,outputSchema,
       input:[{type:"text",text,text_elements:[]}]}));

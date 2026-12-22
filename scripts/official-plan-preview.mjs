@@ -20,7 +20,7 @@ if (Object.hasOwn(input,"request")) throw Error("Signed request input requires t
 officialPlanPayload(input);
 const signer = createOfficialObservationSigner();
 console.log("Retain this diagnostic key fingerprint separately",signer.fingerprint);
-let exit, jobProof, account;
+let exit, jobProof, account, dispatch, reservation;
 const saved = await readSavedManagedSubscriptionSelection(root);
 if (!saved) throw Error("Saved subscription required");
 await mkdir(out);
@@ -56,17 +56,22 @@ try {
       const hello = await rpc.request("initialize",init);
       if (!matchesCodexVersion(hello?.userAgent,probe.version)) throw Error("CLI changed");
       rpc.notify("initialized",{});
-      return await plan.run(rpc,{...input,cwd},async digest=>{
+      return await plan.run(rpc,{...input,cwd},async (digest,threadId)=>{
         await assertSavedManagedSubscriptionSelection(saved,root);
         signal.throwIfAborted();
         lease.assertActive();
         account = {binding:observationAccountBinding(source.accountRef,digest),
           enrollmentExitSha256:enrollment.exitEvidenceSha256};
-        const marker = await open(join(out,"dispatch.json"),"wx");
+        dispatch = {digest,version:probe.version};
+        reservation = signer.reserve({...input,cwd},{dispatch,threadId,identity:job.identity,account});
+        const marker = await open(join(out,"dispatch.json"),"wx",0o600);
         try {
-          await marker.writeFile(JSON.stringify({digest,version:probe.version}));
+          await marker.writeFile(reservation);
           await marker.sync();
         } finally {await marker.close();}
+        if (!reservation.equals(await readFile(join(out,"dispatch.json")))) throw Error("Dispatch readback failed");
+        await assertSavedManagedSubscriptionSelection(saved,root);
+        lease.assertActive();
         signal.throwIfAborted();
       });
     } finally {
@@ -86,12 +91,12 @@ try {
   await writeFile(path,JSON.stringify(result),{flag:"wx"});
   const replay = JSON.parse(await readFile(path,"utf8"));
   if (!isDeepStrictEqual(replay,result)) throw Error("Preview readback failed");
-  const marker = JSON.parse(await readFile(join(out,"dispatch.json"),"utf8"));
-  if (!isDeepStrictEqual(marker,{version:probe.version,digest:result.digest})) throw Error("Dispatch changed");
-  const observation = signer.seal({...input,cwd},{dispatch:marker,preview:result,exit,jobProof,account});
+  const marker = await readFile(join(out,"dispatch.json"));
+  if (!reservation.equals(marker)) throw Error("Dispatch changed");
+  const observation = signer.seal({...input,cwd},{dispatch,preview:result,exit,jobProof,account});
   const target = join(out,"observation.json");
   const handle = await open(target,"wx",0o600);
   try {await handle.writeFile(observation);await handle.sync();} finally {await handle.close();}
-  verifyOfficialObservation({...input,cwd},await readFile(target),signer.fingerprint);
+  verifyOfficialObservation({...input,cwd},await readFile(target),signer.fingerprint,marker);
   console.log("Saved diagnostic preview. No execution authority.");
 } finally { await sub.stop(); }

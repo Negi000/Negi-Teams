@@ -155,10 +155,12 @@ Private vault body
   const observation={preview,dispatch:{digest,version:"0.179.0"},...signedPlanJob(),
     account:{binding:observationAccountBinding("account-"+"a".repeat(64),digest),enrollmentExitSha256:"1".repeat(64)}};
   const signer=createOfficialObservationSigner();
+  const reservation={dispatch:observation.dispatch,account:observation.account,threadId:preview.threadId,identity:observation.exit.identity};
+  const marker=signer.reserve(input,reservation);
   const bytes=signer.seal(input,observation);
-  assert.equal(verifyOfficialObservation(input,bytes,signer.fingerprint).digest,digest);
+  assert.equal(verifyOfficialObservation(input,bytes,signer.fingerprint,marker).digest,digest);
   observation.account.binding=observationAccountBinding("account-"+"b".repeat(64),digest);
-  assert.throws(()=>createOfficialObservationSigner().seal(input,observation));
+  assert.throws(()=>createOfficialObservationSigner().reserve(input,reservation));
   const compare=(raw:unknown=preview)=>compareOfficialRequestDraft(...args,facts,{digest},raw);
   assert.equal((await compare()).inspectionOnly,true);
   await assert.rejects(compare({...preview,diagnosticOnly:false}),/preview differs/);
@@ -184,7 +186,7 @@ Private vault body
   git("commit","-qm","second");
   await assert.rejects(compare(),/dispatch differs/);
   const nextInput=await prepareOfficialPlanInput(...args,facts,"temporary");
-  assert.throws(()=>verifyOfficialObservation(nextInput,bytes,signer.fingerprint),/dispatch differs/);
+  assert.throws(()=>verifyOfficialObservation(nextInput,bytes,signer.fingerprint,marker),/dispatch differs/);
   git("switch","--detach","-q","HEAD^");
   assert.equal((await compare()).inspectionOnly,true);
   facts.references[0]!.version++;

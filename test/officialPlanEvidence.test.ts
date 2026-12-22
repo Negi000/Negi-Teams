@@ -19,13 +19,17 @@ function fixture(rootCode=0,activeProcesses=0) {
   return {account:{binding:observationAccountBinding("account-"+"a".repeat(64),digest),enrollmentExitSha256:"7".repeat(64)},dispatch:{digest,version:"0.179.0"},preview,...signedPlanJob(rootCode,activeProcesses)};
 }
 
+function reserve(signer:ReturnType<typeof createOfficialObservationSigner>,record:ReturnType<typeof fixture>) {
+  return signer.reserve(input,{dispatch:record.dispatch,account:record.account,identity:record.exit.identity,threadId:record.preview.threadId});
+}
+
 test("one-use host signature binds the answer, turn and original signed Job proof",()=>{
-  const signer=createOfficialObservationSigner(), record=fixture(), bytes=signer.seal(input,record);
-  const verify=(b:Buffer)=>verifyOfficialObservation(input,b,signer.fingerprint);
+  const signer=createOfficialObservationSigner(), record=fixture(), marker=reserve(signer,record), bytes=signer.seal(input,record);
+  const verify=(b:Buffer)=>verifyOfficialObservation(input,b,signer.fingerprint,marker);
   assert.equal(verify(bytes).diagnosticOnly,true);
   assert.throws(()=>signer.seal(input,record));
-  assert.throws(()=>verifyOfficialObservation(input,bytes,createOfficialObservationSigner().fingerprint));
-  assert.throws(()=>verifyOfficialObservation({...input,effort:"low"},bytes,signer.fingerprint));
+  assert.throws(()=>verifyOfficialObservation(input,bytes,createOfficialObservationSigner().fingerprint,marker));
+  assert.throws(()=>verifyOfficialObservation({...input,effort:"low"},bytes,signer.fingerprint,marker));
   for (const change of [
     (r:typeof record)=>{r.preview.proposal.task.implementationPlan[0]="[inspect] changed";},
     (r:typeof record)=>{r.preview.turnId="foreign";},
@@ -44,7 +48,11 @@ test("no seal for an unsuccessful, nonempty or unrelated Job, or a missing dispa
   wrong.exit=fixture().exit;
   missing.dispatch.digest="";
   for(const invalid of [fixture(1),fixture(0,1),wrong,missing])
-    assert.throws(()=>createOfficialObservationSigner().seal(input,invalid));
+    assert.throws(()=>{
+      const signer=createOfficialObservationSigner();
+      reserve(signer,invalid);
+      signer.seal(input,invalid);
+    });
 });
 
 test("offline verification runs without an account or Windows host",async()=>{
@@ -52,9 +60,38 @@ test("offline verification runs without an account or Windows host",async()=>{
   try {
     const signer=createOfficialObservationSigner(), file=join(dir,"input.json"), result=join(dir,"observation.json");
     await writeFile(file,JSON.stringify(input));
-    await writeFile(result,signer.seal(input,fixture()));
-    const output=execFileSync(process.execPath,["--import","tsx","scripts/verify-official-plan.mjs",file,result,signer.fingerprint],
+    const record=fixture(), marker=join(dir,"dispatch.json");
+    await writeFile(marker,reserve(signer,record));
+    await writeFile(result,signer.seal(input,record));
+    const output=execFileSync(process.execPath,["--import","tsx","scripts/verify-official-plan.mjs",file,result,signer.fingerprint,marker],
       {encoding:"utf8",env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
     assert.match(output,/diagnosticOnly: true/);
+    assert.match(output,/dispatchVerified: true/);
   } finally {await rm(dir,{force:true,recursive:true});}
+});
+
+test("dispatch is single-use and cannot be removed, changed or replaced",()=>{
+  const record=fixture(), signer=createOfficialObservationSigner();
+  assert.throws(()=>createOfficialObservationSigner().seal(input,record));
+  const marker=reserve(signer,record);
+  assert.throws(()=>reserve(signer,record));
+  const bytes=signer.seal(input,record);
+  assert.throws(()=>verifyOfficialObservation(input,bytes,signer.fingerprint));
+  const wrong=reserve(createOfficialObservationSigner(),record);
+  assert.throws(()=>verifyOfficialObservation(input,bytes,signer.fingerprint,wrong));
+  const altered=JSON.parse(marker.toString());
+  altered.signature=Buffer.alloc(64).toString("base64");
+  assert.throws(()=>verifyOfficialObservation(input,bytes,signer.fingerprint,Buffer.from(JSON.stringify(altered))));
+});
+
+test("even a valid exit proof cannot replace the Job selected before dispatch",()=>{
+  const record=fixture();
+  for (const alternate of [fixture(),{...record,preview:{...record.preview,threadId:"other"}},
+    {...record,account:{...record.account,enrollmentExitSha256:"f".repeat(64)}},
+    {...record,dispatch:{...record.dispatch,version:"0.180.0"}}]) {
+    const signer=createOfficialObservationSigner();
+    reserve(signer,record);
+    assert.throws(()=>signer.seal(input,alternate));
+    assert.throws(()=>signer.seal(input,record));
+  }
 });

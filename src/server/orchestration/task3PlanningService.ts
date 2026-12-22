@@ -315,10 +315,10 @@ export class Task3PlanningService {
     return compareOfficialRequestDraft(this.options.configuration,this.requests,projectId,requestId,facts,marker,preview);
   }
 
-  async verifyOfficialDraft(projectId: string, requestId: string, facts: OfficialPlanFacts, bytes: Buffer, fingerprint: string) {
-    const original = Buffer.from(bytes);
+  async verifyOfficialDraft(projectId: string, requestId: string, facts: OfficialPlanFacts, bytes: Buffer, fingerprint: string, marker: Buffer) {
+    const original = Buffer.from(bytes), dispatch = Buffer.from(marker);
     const input = await prepareOfficialPlanInput(this.options.configuration,this.requests,projectId,requestId,facts,"");
-    return verifyOfficialObservation(input,original,fingerprint);
+    return verifyOfficialObservation(input,original,fingerprint,dispatch);
   }
 
   async originalRequest(projectId:string, requestId:string) {
