@@ -42,6 +42,25 @@ export function registeredPlannerSteps(settings: Parameters<typeof resolveExecut
   return { settingsHash, workflow, policy, steps: plannerExecutionSteps({ workflow, policy, roles }) };
 }
 
+// Both planners resolve required, requested and transitive references with
+// the same vault compiler and registered Knowledge authority.
+export async function inspectPlannerReferences(settings: {vault:string; project:string},
+  knowledgeDirectory: string, references: unknown) {
+  if (!Array.isArray(references) || references.length > 50 || references.some(id => typeof id !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(id))) throw Error("Planner references invalid");
+  const script = ["../../../scripts/negi_task_authoring.py", "../../../../scripts/negi_task_authoring.py"]
+    .map(path => fileURLToPath(new URL(path, import.meta.url))).find(existsSync);
+  if (!script) throw Error("Registered compiler unavailable");
+  const info = await lstat(script); if (!info.isFile() || info.isSymbolicLink()) throw Error("Registered compiler invalid");
+  const proofRef = await taskKnowledgeProofRef(knowledgeDirectory);
+  const result = await exec("python", ["-B", script, "--vault", settings.vault, "inspect", "--project", settings.project,
+    "--task-class", "code", "--knowledge-proof-ref", proofRef, ...references.flatMap(id => ["--reference", id])],
+    { windowsHide: true, timeout: 20_000, maxBuffer: 300_000, env: { ...withoutControlPlaneEnv(), PYTHONIOENCODING: "utf-8" } });
+  const inspected = JSON.parse(result.stdout);
+  if (!Array.isArray(inspected?.sources) || typeof inspected.context !== "string")
+    throw Error("Planner references unavailable");
+  return inspected as {sources: Array<{id:string;version:number;sha256:string;kind:string;path:string}>;context:string};
+}
+
 /** Project-scoped read tools under the selected source lease. No result
  * injection, legacy draft writer, Task dispatcher or browser paths are accepted. */
 export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledgeDirectory: string): RegisteredTaskTools {
@@ -74,16 +93,8 @@ export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledge
           if (call.tool === "negi_list_projects" && Object.keys(args).length === 0) value = { projects: [{ ...publicProject, execution }] };
           else if (call.tool === "negi_read_project" && Object.keys(args).every(key => ["profile_id", "reference_ids"].includes(key)) && args.profile_id === project.executionId) {
             const references = args.reference_ids ?? [];
-            if (!Array.isArray(references) || references.length > 50 || references.some(id => typeof id !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(id))) throw Error("Planner references invalid");
-            const script = ["../../../scripts/negi_task_authoring.py", "../../../../scripts/negi_task_authoring.py"]
-              .map(path => fileURLToPath(new URL(path, import.meta.url))).find(existsSync);
-            if (!script) throw Error("Registered compiler unavailable");
-            const info = await lstat(script); if (!info.isFile() || info.isSymbolicLink()) throw Error("Registered compiler invalid");
-            const proofRef = await taskKnowledgeProofRef(knowledgeDirectory);
-            const result = await exec("python", ["-B", script, "--vault", settings.vault, "inspect", "--project", settings.project,
-              "--task-class", "code", "--knowledge-proof-ref", proofRef, ...references.flatMap(id => ["--reference", id])],
-              { windowsHide: true, timeout: 20_000, maxBuffer: 300_000, env: { ...withoutControlPlaneEnv(), PYTHONIOENCODING: "utf-8" } });
-            value = { ...publicProject, ...JSON.parse(result.stdout), execution };
+            const inspected = await inspectPlannerReferences(settings,knowledgeDirectory,references);
+            value = { ...publicProject, ...inspected, execution };
           } else throw Error("Planner tool scope unavailable");
           const text = JSON.stringify(value); if (Buffer.byteLength(text) > 64_000) throw Error("Planner result exceeds bound");
           return { success: true, text };

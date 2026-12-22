@@ -2,7 +2,7 @@ import {signedPlanJob} from "./helpers/signedPlanJob.ts";
 import {observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation} from "../src/server/orchestration/officialPlanEvidence.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {typedInvocationFixture} from "./helpers/providerInvocationFixture.ts";
 import {task3NativePolicyFixture} from "./helpers/task3NativePolicyFixture.ts";
 import {createExecutionSettings} from "../src/server/orchestration/executionSettings.ts";
@@ -11,12 +11,12 @@ import {createTypedExecutionProfile} from "../src/server/orchestration/providerE
 import {officialPlanPayload} from "../src/server/orchestration/officialTask3Plan.ts";
 import {inspectOfficialPlanningRequest,prepareOfficialPlanInput,compareOfficialRequestDraft} from "../src/server/orchestration/task3OfficialPlanning.ts";
 import type {ProjectConfiguration} from "../src/server/orchestration/projectConfiguration.ts";
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdir,mkdtemp,rm,writeFile,unlink,realpath} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {Task3PlanningRequests,type Task3PlanningIntent} from "../src/server/orchestration/task3PlanningRequests.ts";
 
-function fixture() {
+function fixture(root="") {
   const worker=task3NativePolicyFixture(), {workflow,policy}=worker.assignment;
   const {catalog}=typedInvocationFixture();
   const profile=createTypedExecutionProfile({id:"planning",version:1,adapterId:catalog.adapterId,
@@ -35,7 +35,7 @@ function fixture() {
   const intent:Task3PlanningIntent={schema:"negi-task3-planning-intent/2",requestId,previousRequestId:null,
     choice:{configurationHash:hash,projectId,source},text:"private request"};
   const observed={intent:structuredClone(intent),receiptSha256:"5".repeat(64)};
-  const scope={allowedPaths:["walk.mjs"],maxAttempts:1,timeLimitMinutes:10};
+  const scope={vault:join(root,"vault"),project:"walk",allowedPaths:["walk.mjs"],maxAttempts:1,timeLimitMinutes:10};
   const current={hash,projects:[{id:projectId,executionId:"cfg-walk",preview:{settings:scope}}]} as ProjectConfiguration;
   const calls:string[]=[];
   const configuration:Parameters<typeof inspectOfficialPlanningRequest>[0]={
@@ -50,7 +50,7 @@ function fixture() {
     async observeIntentForRead(){calls.push("verify");return observed;},
   };
   const run=(project=projectId)=>inspectOfficialPlanningRequest(configuration,requests,project,requestId);
-  return {run,observed,scope,current,calls,configuration,intent,settings,requests};
+  return {run,observed,scope,current,calls,configuration:{...configuration,setup:{root}},intent,settings,requests};
 }
 
 test("inspection binds both guarded reads, original input, planner, scope and workflow without exposing text",async()=>{
@@ -89,17 +89,41 @@ test("Windows signed request can be inspected twice without another claim",{skip
   } finally {await rm(root,{force:true,recursive:true});}
 });
 
-test("registered request and host fields are fixed before dispatch and compared again after readback",async()=>{
-  const f=fixture();
+test("registered request and host fields are fixed before dispatch and compared again after readback",async t=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),"negi-vault-")));
+  t.after(()=>rm(root,{force:true,recursive:true}));
+  const f=fixture(root);
+  const folder=join(f.scope.vault,"10_Projects"), spec=join(folder,"spec.md");
+  await mkdir(folder,{recursive:true});
+  await mkdir(join(f.scope.vault,"80_Tasks"));
+  await mkdir(join(root,"knowledge"));
+  const key=join(root,"knowledge","server-signing-key");
+  await writeFile(key,randomBytes(32));
+  const source=`---
+id: NT-SPEC-WALK
+kind: Spec
+project: walk
+scope: project
+status: active
+version: 1
+updated: 2026-12-22
+sensitivity: local
+source_refs:
+  - user:walk
+required: true
+---
+Private vault body
+`;
+  await writeFile(spec,source);
   const {requestId,choice:{projectId}}=f.intent;
   const facts={title:"Walk",objective:"Implement mood",inScope:["mood"],outOfScope:["dependencies"],
     invariants:["keep verification"],acceptance:["boundaries"],escalation:["conflict"],
-    references:[{id:"walk",version:1,sha256:"4".repeat(64)}]};
+    references:[{id:"NT-SPEC-WALK",version:1,sha256:createHash("sha256").update(source).digest("hex")}]};
   const args=[f.configuration,f.requests,projectId,requestId] as const;
   const input=await prepareOfficialPlanInput(...args,facts,"temporary");
   const {text,digest,fixed,execution}=officialPlanPayload(input);
   assert.equal(JSON.parse(text).request.text,f.intent.text);
-  assert.doesNotMatch(text,/account-|catalogHash|temporary/);
+  assert.doesNotMatch(text,/account-|catalogHash|temporary|Private vault body|10_Projects|server-signing-key/);
   assert.equal(input.profile_id,"cfg-walk");
   assert.deepEqual(input.task.allowedPaths,["walk.mjs"]);
   const preview={schema:"negi-official-plan-preview/1",diagnosticOnly:true,model:input.model,effort:input.effort,
@@ -127,5 +151,25 @@ test("registered request and host fields are fixed before dispatch and compared 
   await assert.rejects(compare(),/dispatch differs/);
   f.observed.receiptSha256="5".repeat(64);
   facts.references[0]!.version++;
-  await assert.rejects(compare(),/dispatch differs/);
+  await assert.rejects(compare(),/specification references changed/);
+  facts.references[0]!.version--;
+  await writeFile(spec,source+"changed");
+  await assert.rejects(compare(),/specification references changed/);
+  await writeFile(spec,source);
+  const other=join(folder,"required.md");
+  await writeFile(other,source.replace("NT-SPEC-WALK","NT-SPEC-OTHER"));
+  await assert.rejects(compare(),/specification references changed/);
+  const dependency=source.replace("NT-SPEC-WALK","NT-SPEC-OTHER").replace("required: true","required: false");
+  const linked=source.replace("required: true","required: true\ndepends_on:\n  - NT-SPEC-OTHER");
+  await writeFile(other,dependency);
+  await writeFile(spec,linked);
+  facts.references[0]!.sha256=createHash("sha256").update(linked).digest("hex");
+  await assert.rejects(prepareOfficialPlanInput(...args,facts,""),/specification references changed/);
+  facts.references.push({id:"NT-SPEC-OTHER",version:1,sha256:createHash("sha256").update(dependency).digest("hex")});
+  assert.equal((await prepareOfficialPlanInput(...args,facts,"")).task.references.length,2);
+  await unlink(other);
+  await assert.rejects(compare(),/specification inspection unavailable/);
+  await writeFile(other,dependency);
+  await unlink(key);
+  await assert.rejects(compare(),/specification inspection unavailable/);
 });

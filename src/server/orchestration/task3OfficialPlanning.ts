@@ -1,6 +1,9 @@
 // Offline migration check only. Reading a signed intent is never authority to
 // repeat a turn, sign a proposal or start an execution.
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { inspectPlannerReferences } from "./task3PlannerTools.ts";
+import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalProjectConfiguration } from "./projectConfiguration.ts";
 import { planningRequestId, type Task3PlanningRequests } from "./task3PlanningRequests.ts";
@@ -14,6 +17,7 @@ function check(value: unknown, reason: string): asserts value {
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 type Configuration = Pick<LocalProjectConfiguration,"withSavedExecutionSettings">;
+type VaultConfiguration = Configuration & {setup:{root:string}};
 type Requests = Pick<Task3PlanningRequests,"read"|"observeIntentForRead"|"withStorage">;
 export type OfficialPlanFacts = Omit<OfficialPlanInput["task"],"allowedPaths"|"maxAttempts"|"timeLimitMinutes">;
 
@@ -21,6 +25,7 @@ async function readSource(
   configuration: Configuration,
   requests: Requests,
   projectId: string, requestId: string,
+  verify?: {facts: OfficialPlanFacts; knowledgeDirectory:string},
 ) {
   check(planningRequestId.test(requestId), "invalid request");
   const intent = await requests.read(requestId);
@@ -47,6 +52,20 @@ async function readSource(
       check(execution, "registered workflow required");
       const { allowedPaths, maxAttempts, timeLimitMinutes } = project.preview.settings;
       const scope = { profile_id:project.executionId, allowedPaths, maxAttempts, timeLimitMinutes };
+      if (verify) {
+        const { facts, knowledgeDirectory } = verify;
+        const parsed = readTaskPlannerProposal({profile_id:project.executionId,
+          task:{...facts,allowedPaths,maxAttempts,timeLimitMinutes,implementationPlan:["pending"]}});
+        const expected = parsed.task.references;
+        // Do not forward the vault body, local paths or signing key location.
+        // Keep the model input bound to the exact approved list, including
+        // mandatory and transitive sources omitted by a stale caller.
+        const inspected = await inspectPlannerReferences(project.preview.settings,knowledgeDirectory,expected.map(r=>r.id))
+          .catch(()=>{throw Error("Official planner: specification inspection unavailable");});
+        const actual = inspected.sources.map(({id,version,sha256})=>({id,version,sha256}));
+        const ordered = (rows: typeof actual) => [...rows].sort((a,b)=>a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
+        check(isDeepStrictEqual(ordered(actual),ordered(expected)), "specification references changed");
+      }
       const binding = { schema:"negi-official-planning-inspection/1", requestId, projectId,
         receiptSha256:observed.receiptSha256, configurationHash:current.hash, settingsHash:execution.settingsHash,
         profileHash:profile.hash, model:profile.model, effort:profile.parameters.effort, inputSha256:sha(original),
@@ -62,14 +81,15 @@ export async function inspectOfficialPlanningRequest(configuration: Configuratio
   return (await readSource(configuration,requests,projectId,requestId)).inspection;
 }
 
-// Internal host only. Facts still require vault validation before any future
-// formal publication. No CLI, credential or transport is opened by these reads.
-export async function prepareOfficialPlanInput(configuration: Configuration, requests: Requests,
+// Host-only preparation. Recheck the registered vault at every preparation
+// and comparison. These reads never contact the model or grant publication.
+export async function prepareOfficialPlanInput(configuration: VaultConfiguration, requests: Requests,
   projectId: string, requestId: string, facts: OfficialPlanFacts, cwd: string): Promise<OfficialPlanInput> {
   const copy = structuredClone(facts);
   check(!["implementationPlan","allowedPaths","maxAttempts","timeLimitMinutes"].some(k=>Object.hasOwn(copy,k)),
     "host fields cannot be supplied");
-  const { inspection, scope, workflow, text } = await readSource(configuration,requests,projectId,requestId);
+  const { inspection, scope, workflow, text } = await readSource(configuration,requests,projectId,requestId,
+    {facts:copy,knowledgeDirectory:join(configuration.setup.root,"knowledge")});
   const { profile_id, ...limits } = scope;
   const input = { profile_id, cwd, workflow, model:inspection.model, effort:inspection.effort,
     task:{...copy,...limits}, request:{text,inspectionDigest:inspection.digest} };
@@ -77,7 +97,7 @@ export async function prepareOfficialPlanInput(configuration: Configuration, req
   return input;
 }
 
-export async function compareOfficialRequestDraft(configuration: Configuration, requests: Requests,
+export async function compareOfficialRequestDraft(configuration: VaultConfiguration, requests: Requests,
   projectId: string, requestId: string, facts: OfficialPlanFacts, marker: unknown, preview: unknown) {
   const saved = structuredClone({marker,preview});
   // cwd is local to the ephemeral CLI session and never included in the prompt.
