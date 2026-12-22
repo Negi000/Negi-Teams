@@ -125,15 +125,21 @@ export class Task3ExecutionHost {
     try { return await pending; } finally { this.resultJob = null; }
   }
 
-  private read(id: string) {
-    return this.readWithJournal(id, saved => saved);
+  private readForStart(id: string) {
+    return this.readWithJournal(id, saved => saved, undefined, true);
   }
 
   private readWithJournal<T>(id: string, project: (view: Task3WorkflowView, journal: Task3WorkflowJournal | null) => T | Promise<T>,
-    display?: Task3RegistrationDisplay) {
+    display?: Task3RegistrationDisplay, forStart = false) {
     check(!this.closed, "Task3 execution host closed");
-    const reader = new Task3WorkflowService(this.authority, null, () => {}, this.admission());
-    return this.trackRead((async () => { try { return await reader.statusWithJournal(id, project, display); } finally { await reader.close(); } })());
+    const admission = this.admission();
+    const reader = new Task3WorkflowService(this.authority, null, () => {}, admission);
+    return this.trackRead((async () => {
+      try {
+        if (forStart) admission.assertStartConfigured();
+        return await reader.statusWithJournal(id, project, display);
+      } finally { await reader.close(); }
+    })());
   }
 
   private trackRead<T>(read: Promise<T>): Promise<T> {
@@ -372,7 +378,7 @@ export class Task3ExecutionHost {
   async start(id: string, expectedHash: string, consume?: () => void): Promise<Task3ExecutionView> {
     const connection = this.connection;
     check(connection && !this.startHold() && this.attention !== id, "Task3 execution unavailable");
-    const saved = await this.read(id);
+    const saved = await this.readForStart(id);
     check(!this.startHold() && this.attention !== id && saved.configSha256 === expectedHash &&
       (saved.phase === "ready" || saved.phase === "waiting-for-capacity"), "original Task3 execution changed or unavailable");
     const job: Job = { id, configSha256: expectedHash, stopSha256: randomBytes(32).toString("hex"), stopRequested: false,

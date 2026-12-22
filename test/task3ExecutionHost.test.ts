@@ -22,8 +22,11 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
   const otherId = randomUUID(), liveSetting = process.env.NEGI_TASK3_LIVE_OUTPUT;
   const account: ManagedSubscriptionTaskAccount = { schema: "negi-managed-subscription-task-account/1" };
   let proceed: () => void = () => {};
-  let available = true, accountReady = true;
+  let available = true, accountReady = true, configured = false;
   const host = new Task3ExecutionHost({} as Task3ExecutionAuthority, () => ({
+    assertStartConfigured() {
+      if (!configured) throw Error("missing journal");
+    },
     readStatus: async requestId => ({ phase: "ready", runId: "task-" + requestId, configSha256, steps: [],
       executionAccepted: false, verificationAccepted: false, humanAccepted: false }),
     acquire: async () => assert.fail("stopped attempt acquired a slot"),
@@ -61,6 +64,10 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
     process.env.NEGI_TASK3_LIVE_OUTPUT = "1";
     assert.deepEqual(host.liveOutput(id), { id, status: "inactive" });
     let approvals=0;
+    await assert.rejects(host.start(id, configSha256, () => { approvals++; }), /missing journal/);
+    assert.equal(approvals, 0);
+    assert.equal(host.currentOperation(), null);
+    configured = true;
     const paused=await host.start(id,configSha256,()=>{ approvals++; });
     assert.throws(()=>host.pause(id,configSha256));
     assert.equal(host.pause(id,paused.stopSha256!).pausing,true);
@@ -435,4 +442,11 @@ test("normal Task3 host recovers a retained native result without borrowing the 
     assert.equal(review.phase, "review");
     assert.equal(review.review?.files[0]?.after, "Recovered result\n");
   } finally { await Promise.allSettled([host.close(), reopened.close()]); await fixture.close(); }
+});
+
+test("an unindexed scheduler cannot start a registered Task3 step", async () => {
+  const shared = new FileScheduler(join(process.cwd(), "unopened-scheduler.jsonl"));
+  const admission = new Task3StepScheduler({} as Task3ExecutionAuthority, shared);
+  try { assert.throws(() => admission.assertStartConfigured(), /indexed scheduler journal/); }
+  finally { await admission.close(); }
 });

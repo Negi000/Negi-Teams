@@ -166,6 +166,7 @@ test("Task3 page/login return retain only one exact UUID and GET never previews 
 test("Task3 exposes saved status without a configured Codex connection and holds execution operations", async () => {
   let reads = 0;
   const host = new Task3ExecutionHost({} as Task3ExecutionAuthority, () => ({
+    assertStartConfigured() { assert.fail("read-only host attempted start"); },
     async readStatus() { reads++; return { phase: "ready", runId: "task-" + id, configSha256: digest, steps: [],
       executionAccepted: false, verificationAccepted: false, humanAccepted: false }; },
     async acquire() { assert.fail("read-only host acquired a shared slot"); },

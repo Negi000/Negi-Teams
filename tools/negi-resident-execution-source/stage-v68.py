@@ -7,6 +7,7 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 PATCHES = {
+    "manager-v68.patch": ["codex-rs/login/src/auth/manager.rs"],
     "storage-v68.patch": [
         "codex-rs/login/src/auth/storage.rs",
         "codex-rs/login/src/auth/storage_commit.rs",

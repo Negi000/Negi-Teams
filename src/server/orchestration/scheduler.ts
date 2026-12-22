@@ -1001,6 +1001,13 @@ export class FileScheduler {
     this.assertPath(); return subscribeSchedulerExternalChanges(this.registeredPath, listener);
   }
 
+  /** Check wiring before consuming formal approval. Append and claim still
+   * authenticate the ledger and the original work independently. */
+  assertTask3Writer(): void {
+    reject(Boolean(this.journal && this.task3Registration.stepVerifier),
+      "Task3 execution requires the indexed scheduler journal and step verifier");
+  }
+
   async read(): Promise<{ state: SchedulerSnapshot | null; events: SchedulerEvent[] }> {
     this.assertOutsideRead();
     const read = async () => { const value = await this.readChecked(undefined, true); return { state: value.state, events: value.events }; };

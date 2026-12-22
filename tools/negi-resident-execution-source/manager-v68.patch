@@ -1,0 +1,572 @@
+--- a/codex-rs/login/src/auth/manager.rs
++++ b/codex-rs/login/src/auth/manager.rs
+@@ -277,4 +277,18 @@
+ }
+ 
++fn metadata_only_refresh_error() -> RefreshTokenError {
++    RefreshTokenError::Permanent(RefreshTokenFailedError::new(
++        RefreshTokenFailedReason::Other,
++        "metadata-only host does not refresh authentication",
++    ))
++}
++
++fn resident_refresh_error() -> RefreshTokenError {
++    RefreshTokenError::Permanent(RefreshTokenFailedError::new(
++        RefreshTokenFailedReason::Other,
++        "resident host does not refresh authentication",
++    ))
++}
++
+ /// Error returned when constructing an [`AuthManager`] from resolved configuration.
+ #[derive(Debug, Error)]
+@@ -399,4 +413,27 @@
+     ) -> std::io::Result<Self> {
+         let auth_mode = auth_dot_json.resolved_mode();
++        if let Some(policy) = crate::negi_subscription::resident_credential_policy() {
++            if matches!(
++                policy,
++                crate::negi_subscription::ResidentCredentialPolicy::Disabled
++            ) {
++                return Err(crate::negi_subscription::resident_auth_read_error(
++                    "load credentials",
++                ));
++            }
++            if !crate::negi_subscription::resident_auth_mode_allowed(auth_mode) {
++                return Err(std::io::Error::new(
++                    std::io::ErrorKind::PermissionDenied,
++                    "resident host only permits cached ChatGPT file credentials",
++                ));
++            }
++        }
++        if crate::negi_subscription::enabled()
++            && !matches!(auth_mode, AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens)
++        {
++            return Err(std::io::Error::other(
++                "isolated host requires ChatGPT subscription credentials",
++            ));
++        }
+         if auth_mode == AuthMode::ApiKey {
+             let Some(api_key) = auth_dot_json.openai_api_key.as_deref() else {
+@@ -556,4 +593,5 @@
+         auth_route_config: &AuthRouteConfig,
+     ) -> std::io::Result<Self> {
++        crate::negi_subscription::reject_resident_auth_mutation()?;
+         let agent_identity_authapi_base_url = agent_identity_authapi_base_url(chatgpt_base_url)?;
+         Self::from_agent_identity_jwt_with_authapi_base_url(
+@@ -572,4 +610,5 @@
+         auth_route_config: &AuthRouteConfig,
+     ) -> std::io::Result<Self> {
++        crate::negi_subscription::reject_resident_auth_mutation()?;
+         let base_url = chatgpt_base_url
+             .unwrap_or(ChatGptEnvironment::default().chatgpt_base_url())
+@@ -591,4 +630,5 @@
+         auth_route_config: &AuthRouteConfig,
+     ) -> std::io::Result<Self> {
++        crate::negi_subscription::reject_resident_auth_mutation()?;
+         Ok(Self::PersonalAccessToken(
+             PersonalAccessTokenAuth::load(access_token, auth_route_config).await?,
+@@ -953,4 +993,5 @@
+         chatgpt_plan_type: Option<&str>,
+     ) -> std::io::Result<Self> {
++        crate::negi_subscription::reject_resident_auth_mutation()?;
+         let auth_dot_json = AuthDotJson::from_external_access_token(
+             access_token,
+@@ -1041,4 +1082,5 @@
+     record: AgentIdentityAuthRecord,
+ ) -> std::io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let _commit = storage.lock_for_write()?;
+     let mut guard = auth_dot_json
+@@ -1101,4 +1143,5 @@
+     keyring_backend_kind: AuthKeyringBackendKind,
+ ) -> std::io::Result<bool> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     logout_store(
+         codex_home,
+@@ -1115,4 +1158,5 @@
+     grants: Option<&mut Vec<AuthDotJson>>,
+ ) -> std::io::Result<bool> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     if auth_credentials_store_mode == AuthCredentialsStoreMode::File && !codex_home.try_exists()? {
+         return Ok(false);
+@@ -1133,4 +1177,5 @@
+     auth_route_config: &AuthRouteConfig,
+ ) -> std::io::Result<bool> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let mut grants = Vec::new();
+     let result = logout_all_stores(
+@@ -1159,4 +1204,5 @@
+     keyring_backend_kind: AuthKeyringBackendKind,
+ ) -> std::io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let auth_dot_json = AuthDotJson {
+         auth_mode: Some(AuthMode::ApiKey),
+@@ -1188,4 +1234,5 @@
+     auth_route_config: &AuthRouteConfig,
+ ) -> std::io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let auth_dot_json = match classify_codex_access_token(access_token) {
+         CodexAccessToken::PersonalAccessToken(access_token) => {
+@@ -1272,4 +1319,5 @@
+     chatgpt_plan_type: Option<&str>,
+ ) -> std::io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let auth_dot_json = AuthDotJson::from_external_access_token(
+         access_token,
+@@ -1292,4 +1340,5 @@
+     keyring_backend_kind: AuthKeyringBackendKind,
+ ) -> std::io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     save_auth_with_policy(
+         codex_home,
+@@ -1308,4 +1357,5 @@
+     saved_accounts: SavedAccountPolicy,
+ ) -> std::io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let mut storage = create_auth_storage(
+         codex_home.to_path_buf(),
+@@ -1452,4 +1502,12 @@
+     mode: AuthMode,
+ ) -> bool {
++    if !crate::negi_subscription::resident_auth_mode_allowed(mode) {
++        return false;
++    }
++    if crate::negi_subscription::enabled()
++        && !matches!(mode, AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens)
++    {
++        return false;
++    }
+     let method = if mode.uses_codex_backend() {
+         ForcedLoginMethod::Chatgpt
+@@ -1506,4 +1564,9 @@
+ /// Enforces configured login restrictions using auth-owned HTTP settings.
+ pub async fn enforce_login_restrictions(config: &AuthConfig) -> std::io::Result<()> {
++    if crate::negi_subscription::resident_credential_policy().is_some() {
++        return Err(crate::negi_subscription::resident_auth_mutation_error(
++            "enforce login restrictions by changing",
++        ));
++    }
+     let agent_identity_authapi_base_url =
+         agent_identity_authapi_base_url(config.chatgpt_base_url.as_deref()).ok();
+@@ -1519,4 +1582,9 @@
+     agent_identity_authapi_base_url: Option<&str>,
+ ) -> std::io::Result<()> {
++    if crate::negi_subscription::resident_credential_policy().is_some() {
++        return Err(crate::negi_subscription::resident_auth_mutation_error(
++            "enforce login restrictions by changing",
++        ));
++    }
+     // Managed-only restrictions are enforced by AuthManager.
+     if config.forced_login_method.is_none() && config.forced_chatgpt_workspace_id.is_none() {
+@@ -1661,4 +1729,5 @@
+     mut grants: Option<&mut Vec<AuthDotJson>>,
+ ) -> std::io::Result<bool> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     if auth_credentials_store_mode == AuthCredentialsStoreMode::Ephemeral {
+         return logout_store(
+@@ -1699,6 +1768,13 @@
+ ) -> std::io::Result<Option<CodexAuth>> {
+     let mode_allowed = |mode| allowed_auth_modes.is_none_or(|modes| modes.contains(&mode));
++    let resident_file_only = match crate::negi_subscription::resident_credential_policy() {
++        Some(crate::negi_subscription::ResidentCredentialPolicy::Disabled) => return Ok(None),
++        Some(crate::negi_subscription::ResidentCredentialPolicy::ReadOnlyFile) => true,
++        None => crate::negi_subscription::task_source_home().is_some(),
++    };
++
+     // API key via env var takes precedence over any other auth method.
+-    if enable_codex_api_key_env
++    if !resident_file_only
++        && enable_codex_api_key_env
+         && mode_allowed(AuthMode::ApiKey)
+         && auth_mode_is_allowed(allowed_login_methods, AuthMode::ApiKey)
+@@ -1710,36 +1786,39 @@
+     // External ChatGPT auth tokens live in the in-memory (ephemeral) store. Always check this
+     // first so external auth takes precedence over any persisted credentials.
+-    let ephemeral_storage = create_auth_storage(
+-        codex_home.to_path_buf(),
+-        AuthCredentialsStoreMode::Ephemeral,
+-        AuthKeyringBackendKind::default(),
+-    );
+-    if let Some(auth_dot_json) = load_stored_auth(ephemeral_storage).await?
+-        && auth_mode_is_allowed(allowed_login_methods, auth_dot_json.resolved_mode())
+-    {
+-        if !mode_allowed(auth_dot_json.resolved_mode()) {
+-            return Ok(None);
+-        }
+-        if let Some(agent_identity) = auth_dot_json.agent_identity.as_ref() {
+-            ensure_agent_identity_workspace_allowed(forced_chatgpt_workspace_id, agent_identity)?;
+-        }
+-        let auth = CodexAuth::from_auth_dot_json(
+-            codex_home,
+-            auth_dot_json,
++    if !resident_file_only {
++        let ephemeral_storage = create_auth_storage(
++            codex_home.to_path_buf(),
+             AuthCredentialsStoreMode::Ephemeral,
+-            chatgpt_base_url,
+-            keyring_backend_kind,
+-            agent_identity_authapi_base_url,
+-            auth_route_config,
+-            cached_auth,
+-        )
+-        .await?;
+-        if let CodexAuth::PersonalAccessToken(auth) = &auth {
+-            ensure_auth_workspace_allowed(forced_chatgpt_workspace_id, auth.account_id())?;
++            AuthKeyringBackendKind::default(),
++        );
++        if let Some(auth_dot_json) = load_stored_auth(ephemeral_storage).await?
++            && auth_mode_is_allowed(allowed_login_methods, auth_dot_json.resolved_mode())
++        {
++            if !mode_allowed(auth_dot_json.resolved_mode()) {
++                return Ok(None);
++            }
++            if let Some(agent_identity) = auth_dot_json.agent_identity.as_ref() {
++                ensure_agent_identity_workspace_allowed(forced_chatgpt_workspace_id, agent_identity)?;
++            }
++            let auth = CodexAuth::from_auth_dot_json(
++                codex_home,
++                auth_dot_json,
++                AuthCredentialsStoreMode::Ephemeral,
++                chatgpt_base_url,
++                keyring_backend_kind,
++                agent_identity_authapi_base_url,
++                auth_route_config,
++                cached_auth,
++            )
++            .await?;
++            if let CodexAuth::PersonalAccessToken(auth) = &auth {
++                ensure_auth_workspace_allowed(forced_chatgpt_workspace_id, auth.account_id())?;
++            }
++            return Ok(Some(auth));
+         }
+-        return Ok(Some(auth));
+     }
+ 
+     if auth_mode_is_allowed(allowed_login_methods, AuthMode::AgentIdentity)
++        && !resident_file_only
+         && let Some(access_token) = read_codex_access_token_from_env()
+     {
+@@ -1845,4 +1924,5 @@
+     refresh_token: Option<String>,
+ ) -> std::io::Result<AuthDotJson> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let (updated, active) = persist_rotation(
+         storage,
+@@ -1870,4 +1950,5 @@
+     response: RefreshResponse,
+ ) -> std::io::Result<(AuthDotJson, bool)> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let matches = |auth: &AuthDotJson| {
+         auth.resolved_mode() == AuthMode::Chatgpt
+@@ -1938,4 +2019,9 @@
+     refresh_reason: RefreshReason,
+ ) -> Result<RefreshResponse, RefreshTokenError> {
++    crate::negi_subscription::reject_resident_auth_mutation()
++        .map_err(RefreshTokenError::Transient)?;
++    if crate::negi_subscription::read_only_credentials() {
++        return Err(metadata_only_refresh_error());
++    }
+     let oauth = OAuthClient::new(
+         client,
+@@ -2023,4 +2109,7 @@
+ 
+ pub fn oauth_client_id() -> String {
++    if crate::negi_subscription::enabled() {
++        return CLIENT_ID.to_string();
++    }
+     std::env::var(CLIENT_ID_OVERRIDE_ENV_VAR)
+         .ok()
+@@ -2030,4 +2119,7 @@
+ 
+ fn refresh_token_endpoint(provenance: Option<&AccountOAuthProvenance>) -> String {
++    if crate::negi_subscription::enabled() {
++        return REFRESH_TOKEN_URL.to_string();
++    }
+     std::env::var(REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR).unwrap_or_else(|_| {
+         provenance
+@@ -2221,7 +2313,13 @@
+             UnauthorizedRecoveryMode::Managed
+         };
+-        let step = match mode {
+-            UnauthorizedRecoveryMode::Managed => UnauthorizedRecoveryStep::Reload,
+-            UnauthorizedRecoveryMode::External => UnauthorizedRecoveryStep::ExternalRefresh,
++        let step = if crate::negi_subscription::resident_credential_policy().is_some()
++            || crate::negi_subscription::read_only_credentials()
++        {
++            UnauthorizedRecoveryStep::Done
++        } else {
++            match mode {
++                UnauthorizedRecoveryMode::Managed => UnauthorizedRecoveryStep::Reload,
++                UnauthorizedRecoveryMode::External => UnauthorizedRecoveryStep::ExternalRefresh,
++            }
+         };
+         Self {
+@@ -2234,4 +2332,9 @@
+ 
+     pub fn has_next(&self) -> bool {
++        if crate::negi_subscription::resident_credential_policy().is_some()
++            || crate::negi_subscription::read_only_credentials()
++        {
++            return false;
++        }
+         if self.manager.has_refreshable_external_auth() {
+             return !matches!(self.step, UnauthorizedRecoveryStep::Done);
+@@ -2255,4 +2358,10 @@
+ 
+     pub fn unavailable_reason(&self) -> &'static str {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return "resident_credentials_read_only";
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return "metadata_only";
++        }
+         if self.manager.has_refreshable_external_auth() {
+             return if matches!(self.step, UnauthorizedRecoveryStep::Done) {
+@@ -2775,4 +2884,10 @@
+     /// Current cached auth (clone) without attempting a refresh.
+     pub fn auth_cached(&self) -> Option<CodexAuth> {
++        if matches!(
++            crate::negi_subscription::resident_credential_policy(),
++            Some(crate::negi_subscription::ResidentCredentialPolicy::Disabled)
++        ) {
++            return None;
++        }
+         self.inner
+             .read()
+@@ -2843,4 +2958,7 @@
+     /// Whether cached auth needs a proactive refresh.
+     pub fn needs_proactive_refresh(&self) -> bool {
++        if crate::negi_subscription::read_only_credentials() {
++            return false;
++        }
+         self.auth_cached()
+             .is_some_and(|auth| Self::proactive_refresh_reason(&auth).is_some())
+@@ -2852,4 +2970,7 @@
+     #[instrument(level = "trace", skip_all)]
+     pub async fn auth(&self) -> Option<CodexAuth> {
++        if crate::negi_subscription::read_only_credentials() {
++            return self.auth_cached();
++        }
+         if self.has_external_auth() {
+             self.reload_inner().await.ok()?;
+@@ -2880,4 +3001,12 @@
+         session_source: SessionSource,
+     ) -> std::io::Result<Option<AgentIdentityAuth>> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(crate::negi_subscription::resident_auth_read_error(
++                "materialize Agent Identity",
++            ));
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return Ok(None);
++        }
+         let Some(auth) = self.auth().await else {
+             return Ok(None);
+@@ -2943,4 +3072,7 @@
+         self: &Arc<Self>,
+     ) -> std::io::Result<Option<AccountOAuthGrantLease>> {
++        if crate::negi_subscription::read_only_credentials() {
++            return Ok(None);
++        }
+         let permit = Arc::clone(&self.refresh_lock)
+             .acquire_owned()
+@@ -2958,4 +3090,7 @@
+         self: &Arc<Self>,
+     ) -> std::io::Result<Option<AccountOAuthGrant>> {
++        if crate::negi_subscription::read_only_credentials() {
++            return Ok(None);
++        }
+         let login_generation = self.auth_change_state_tx.borrow().login_generation;
+         let Some(tokens) = self.read_account_grant_tokens().await? else {
+@@ -3075,4 +3210,7 @@
+ 
+     async fn reload_inner(&self) -> Result<bool, RefreshTokenError> {
++        if crate::negi_subscription::read_only_credentials() {
++            return Ok(false);
++        }
+         tracing::info!("Reloading auth");
+         loop {
+@@ -3108,4 +3246,7 @@
+     /// Callers must reject cached headers on error.
+     pub async fn reload_with_cached_auth(&self) -> std::io::Result<bool> {
++        if crate::negi_subscription::read_only_credentials() {
++            return Ok(false);
++        }
+         let _refresh_guard = self
+             .refresh_lock
+@@ -3133,4 +3274,7 @@
+         expected_account_id: Option<&str>,
+     ) -> std::io::Result<ReloadOutcome> {
++        if crate::negi_subscription::read_only_credentials() {
++            return Ok(ReloadOutcome::Skipped);
++        }
+         let expected_account_id = match expected_account_id {
+             Some(account_id) => account_id,
+@@ -3356,4 +3500,10 @@
+         mut new_auth: Option<CodexAuth>,
+     ) -> bool {
++        if matches!(
++            crate::negi_subscription::resident_credential_policy(),
++            Some(crate::negi_subscription::ResidentCredentialPolicy::Disabled)
++        ) {
++            new_auth = None;
++        }
+         let previous = guard.auth.as_ref();
+         let changed = !AuthManager::auths_equal(previous, new_auth.as_ref());
+@@ -3410,4 +3560,9 @@
+         external_auth: Arc<dyn ExternalAuth>,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(permanent_external_auth_error(
++                "resident host rejects external authentication",
++            ));
++        }
+         if self.workload_identity_selected {
+             return Err(permanent_external_auth_error(
+@@ -3435,4 +3590,16 @@
+         external_auth: Arc<dyn ExternalAuth>,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(permanent_external_auth_error(
++                "resident host rejects external authentication",
++            ));
++        }
++        if crate::negi_subscription::enabled()
++            || crate::negi_subscription::task_source_home().is_some()
++        {
++            return Err(permanent_external_auth_error(
++                "isolated host rejects external authentication",
++            ));
++        }
+         let auth = self.resolve_external_auth(external_auth.as_ref()).await?;
+         let mut external_auth_slot = self.external_auth.write().map_err(|_| {
+@@ -3448,4 +3615,7 @@
+ 
+     pub fn clear_external_auth(&self) {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return;
++        }
+         if self.workload_identity_selected {
+             return;
+@@ -3642,5 +3812,11 @@
+         network_policy_ownership: NetworkPolicyOwnership,
+     ) -> Result<Arc<Self>, AuthManagerInitializationError> {
+-        let external_auth = WorkloadIdentityExternalAuth::from_process_config(&auth_config)?;
++        let external_auth = if crate::negi_subscription::enabled()
++            || crate::negi_subscription::task_source_home().is_some()
++        {
++            None
++        } else {
++            WorkloadIdentityExternalAuth::from_process_config(&auth_config)?
++        };
+         let mut manager =
+             Self::new_from_auth_config(auth_config, enable_codex_api_key_env, allowed_auth_modes)
+@@ -3711,4 +3887,10 @@
+         expected_auth: Option<&CodexAuth>,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(resident_refresh_error());
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return Err(metadata_only_refresh_error());
++        }
+         let _refresh_guard = self.refresh_lock.acquire().await.map_err(|_| {
+             RefreshTokenError::Permanent(RefreshTokenFailedError::new(
+@@ -3766,4 +3948,10 @@
+         reason: RefreshReason,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(resident_refresh_error());
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return Err(metadata_only_refresh_error());
++        }
+         let _refresh_guard = self.refresh_lock.acquire().await.map_err(|_| {
+             RefreshTokenError::Permanent(RefreshTokenFailedError::new(
+@@ -3779,4 +3967,10 @@
+         reason: RefreshReason,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(resident_refresh_error());
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return Err(metadata_only_refresh_error());
++        }
+         tracing::info!("Refreshing token");
+ 
+@@ -3884,4 +4078,15 @@
+ 
+     fn ensure_logout_allowed(&self) -> std::io::Result<()> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(crate::negi_subscription::resident_auth_mutation_error(
++                "log out of",
++            ));
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::PermissionDenied,
++                "metadata-only host cannot change authentication",
++            ));
++        }
+         if self.workload_identity_selected {
+             return Err(std::io::Error::new(
+@@ -3956,4 +4161,9 @@
+ 
+     fn commit_external_auth(&self, auth: CodexAuth) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(permanent_external_auth_error(
++                "resident host rejects external authentication",
++            ));
++        }
+         if auth.is_external_chatgpt_tokens() {
+             let auth_dot_json = auth.get_current_auth_json().ok_or_else(|| {
+@@ -4008,4 +4218,10 @@
+         reason: RefreshReason,
+     ) -> Result<(), RefreshTokenError> {
++        if crate::negi_subscription::resident_credential_policy().is_some() {
++            return Err(resident_refresh_error());
++        }
++        if crate::negi_subscription::read_only_credentials() {
++            return Err(metadata_only_refresh_error());
++        }
+         let previous_unsettled = self
+             .unsettled_chatgpt_refresh
+@@ -4086,2 +4302,38 @@
+ #[path = "source_tests.rs"]
+ mod source_tests;
++
++#[cfg(test)]
++mod isolated_reload_tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn disabled_resident_blocks_reload_and_refresh_after_manager_creation() -> anyhow::Result<()> {
++        const CHILD: &str = "NEGI_TEST_RESIDENT_RELOAD_CHILD";
++        if std::env::var_os(CHILD).is_none() {
++            let name = std::thread::current().name().expect("named test").to_owned();
++            let output = std::process::Command::new(std::env::current_exe()?)
++                .args(["--exact", &name])
++                .env(CHILD, "1")
++                .output()?;
++            assert!(output.status.success());
++            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
++            return Ok(());
++        }
++
++        let expected = CodexAuth::from_api_key("test-only");
++        let manager = AuthManager::from_auth_for_testing(expected.clone());
++        crate::negi_subscription::install_resident_master_credentials(
++            crate::negi_subscription::ResidentCredentialPolicy::Disabled,
++            None,
++        )?;
++        assert!(manager.auth().await.is_none());
++        assert!(!manager.reload().await);
++        assert!(!manager.reload_with_cached_auth().await?);
++        assert!(manager.account_oauth_grant().await?.is_none());
++        assert!(manager.lease_account_oauth_grant().await?.is_none());
++        assert!(manager.refresh_token_if_unchanged(&expected).await.is_err());
++        assert!(manager.refresh_token_from_authority().await.is_err());
++        assert!(manager.auth_cached().is_none());
++        Ok(())
++    }
++}

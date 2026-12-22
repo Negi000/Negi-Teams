@@ -16,6 +16,7 @@ export interface Task3WorkflowDispatch {
  * Capacity is claimed before the durable step request. A terminal workflow
  * receipt, rather than Promise settlement, permits releasing the shared slot. */
 export interface Task3WorkflowAdmission {
+  assertStartConfigured(): void;
   acquire(config: TypedTaskExecutionConfig, stepId: string): Promise<Task3WorkflowStepAdmission | null>;
   readStatus(id: string, readView: (registration: Task3Registration) => Promise<Task3WorkflowView>, display?: Task3RegistrationDisplay): Promise<Task3WorkflowView>;
   status(config: TypedTaskExecutionConfig, view: Task3WorkflowView): Promise<Task3WorkflowView>;

@@ -129,6 +129,10 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
     this.scheduler = shared.usingTask3Step(verify, readScope, { independentTasks: true });
     if (!prior) registrations.set(authority, { path: shared.path, verify, readScope });
   }
+  assertStartConfigured(): void {
+    check(!this.closed && !this.failure, "shared Task3 admission unavailable");
+    this.scheduler.assertTask3Writer();
+  }
   private track<T>(operation: () => Promise<T>): Promise<T> {
     check(!this.closed && !this.failure, "shared Task3 admission unavailable");
     return this.observe(operation);
