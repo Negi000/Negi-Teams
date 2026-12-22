@@ -304,6 +304,11 @@ export class Task3PlanningService {
     }
     return this.serialize(input.requestId, () => this.admit(input, source, approved));
   }
+  async originalRequest(projectId:string, requestId:string) {
+    const intent=await this.requests.read(requestId);
+    check(intent && intent.choice.projectId===projectId, "original planning request unavailable");
+    return intent.text;
+  }
   authorityId() { return this.requests.authorityId(); }
 
   closeMissing(requestId: string, projectId: string, authority: string) {

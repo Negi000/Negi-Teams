@@ -47,6 +47,11 @@ function allowedPath(path: string) {
   return path.length > 0 && !/[\\:\x00-\x1f*?\[\]]/.test(path) && !path.startsWith("/") &&
     path.split("/").every(part => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
 }
+export function assertTask3EditScope(roots: readonly string[], changed: readonly string[]) {
+  check(roots.length > 0 && roots.every(allowedPath) &&
+    changed.every(path => allowedPath(path) && roots.some(root => path === root || path.startsWith(root + "/"))),
+    "changes outside approved scope; preserve and inspect");
+}
 type Pins = Awaited<ReturnType<typeof captureTask3GitWorktree>>;
 interface IntentFields {
   id: string; configSha256: string; assignmentHash: string;
@@ -211,7 +216,7 @@ export class Task3WorktreeAuthority {
     // Use its paths for the scope check before closing the ownership proofs.
     const delta = includeDelta ? await task3WorktreeDelta(source.config.checkout, entries, kind) : undefined;
     const changed = delta ? delta.map(file => file.path) : await task3WorktreeChanges(source.config.checkout, entries, kind);
-    check(changed.every(path => source.source.scope.allowedPaths.some(root => path === root || path.startsWith(root + "/"))), "changes outside approved scope; preserve and inspect");
+    assertTask3EditScope(source.source.scope.allowedPaths, changed);
     if (kind === "linked") await assertTask3GitWorktreePinsUnchanged(source.repository, source.config.checkout, source.config.assignment.baseSha, pins);
     else await assertTask3StandaloneGitPinsUnchanged(source.repository, source.config.checkout, source.config.assignment.baseSha, pins as Task3StandaloneGitPins);
     check((await bytes(this.intentPath(id))).equals(original) &&

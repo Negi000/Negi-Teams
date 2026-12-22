@@ -1,3 +1,4 @@
+import type { DevelopmentExecution } from "./developmentExecution.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
 import { task3OverviewQuery } from "../../shared/task3Planning.ts";
@@ -44,10 +45,10 @@ async function body(req: IncomingMessage, hash: boolean) {
  * and displayed decision digest, never paths, policy, profiles or receipts. */
 export function createTask3AuthoringHttp(service: Service | null, auth: AuthConfig,
   execution: (Pick<Task3ExecutionHost, "status" | typeof resultActions[keyof typeof resultActions]> &
-    Partial<Pick<Task3ExecutionHost, "activity" | "liveOutput" | "readOnly" | "currentOperation" |
+    Partial<Pick<Task3ExecutionHost, "pause" | "activity" | "liveOutput" | "readOnly" | "currentOperation" |
       "previewApplicationRecovery" | "confirmApplicationRecovery">>) | null = null,
   dotsReviews = false, fileBridge = false, observeDecision?: Task3DecisionObserver,
-  planningOverview?: Task3PlanningService["overview"]) {
+  planningOverview?: Task3PlanningService["overview"], development?: DevelopmentExecution) {
   const activity = new Map<string, { writing: boolean; generation: number; readers: number }>();
   // Only navigation and the time of its last observation survive a request.
   // A historical status never supplies the current view or a write decision.
@@ -199,7 +200,7 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       }
       return true;
     }
-    const target = /^\/api\/task-plans\/v3\/([^/]+)\/(status|detail|operation|prepare-preview|prepare-confirm|approval-preview|confirm|register|execution|activity|live-output|trial-evidence|start|stop|reconcile|verify|accept|apply-preview|apply|undo-preview|undo|application-recovery-preview|application-recovery-confirm)$/.exec(url.pathname);
+    const target = /^\/api\/task-plans\/v3\/([^/]+)\/(status|detail|operation|prepare-preview|prepare-confirm|approval-preview|confirm|register|execution|activity|live-output|trial-evidence|start-preview|pause|start|stop|reconcile|verify|accept|apply-preview|apply|undo-preview|undo|application-recovery-preview|application-recovery-confirm)$/.exec(url.pathname);
     if (!target || !UUID.test(target[1]!) || url.search && target[2] !== "activity") { json(res, 404, { error: "契約案がありません。" }); return true; }
     const operation = target[2]!, draftId = target[1]!;
     if (operation === "operation") {
@@ -263,7 +264,7 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       catch { json(res, 409, { error: "署名済みの実行記録を確認できません。時間をおいて再取得してください。" }); }
       return true;
     }
-    if (operation === "execution" || Object.hasOwn(resultActions, operation)) {
+    if (operation === "execution" || operation === "start-preview" || operation === "pause" || Object.hasOwn(resultActions, operation)) {
       if (req.method !== (operation === "execution" ? "GET" : "POST")) {
         json(res, 405, { error: "この操作は対応していません。" }); return true;
       }
@@ -274,8 +275,22 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
         if (operation === "execution") {
           json(res, 200, withDecision(await execution.status(draftId)));
         } else {
-          const method = resultActions[operation as keyof typeof resultActions];
-          json(res, method === "start" || method === "stop" || method === "verify" ? 202 : 200, await execution[method](draftId, await body(req, true)));
+          const expected = await body(req, true);
+          if (operation === "pause") {
+            if (!execution.pause) throw Error("Pause unavailable");
+            json(res,202,execution.pause(draftId,expected));
+          } else if (operation === "start-preview") {
+            const saved = await execution.status(draftId, undefined, false);
+            if (saved.id !== draftId || !saved.canStart || saved.configSha256 !== expected)
+              throw Error("Task is not startable");
+            json(res,200,development ? await development.preview(await service.status(draftId),expected) : {formal:false});
+          } else if (operation === "start" && development) {
+            const approval = await development.authorize(await service.status(draftId),expected);
+            json(res,202,await execution.start(draftId,approval.config,approval.consume));
+          } else {
+            const method = resultActions[operation as keyof typeof resultActions];
+            json(res, method === "start" || method === "stop" || method === "verify" ? 202 : 200, await execution[method](draftId, expected));
+          }
         }
       } catch (error) {
         json(res, error instanceof RequestError ? error.status : 409, { error: "元のTaskと実行状態を照合してください。" });

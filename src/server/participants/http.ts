@@ -1,10 +1,12 @@
+import type { Task3ExecutionHost } from "../orchestration/task3ExecutionHost.ts";
 import type { Task3PlanningService } from "../orchestration/task3PlanningService.ts";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { Participants, Fault } from "./store.ts";
 
 // This socket deliberately has no PTY, control API, WebSocket or static file routes.
-export function startParticipants(folder: string, port: number, planner?: Pick<Task3PlanningService,"authorityId"|"status">) {
+export function startParticipants(folder: string, port: number, planner?: Pick<Task3PlanningService,"authorityId"|"status">,
+  execution?: Pick<Task3ExecutionHost,"status">) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid EBI_PARTICIPANTS_PORT");
   const store = new Participants(join(folder, "participants.sqlite"));
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
@@ -37,6 +39,12 @@ export function startParticipants(folder: string, port: number, planner?: Pick<T
         await store.refreshDevelopment(authority, String(result.taskId), id => planner.status(id));
         // Recheck the grant after async I/O.
         result = store.handle(token, value);
+      }
+      if (planner && execution && result.op==="developmentStatus" && result.phase==="completed") {
+        const progress=await store.executionProgress(String(result.taskId),await planner.authorityId(),
+          id=>execution.status(id,undefined,false));
+        result=store.handle(token,value);
+        if(progress) Object.assign(result,{progress});
       }
       res.end(JSON.stringify(result));
     } catch (e) {

@@ -60,7 +60,17 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
     assert.deepEqual(host.liveOutput(id), { id, status: "disabled" });
     process.env.NEGI_TASK3_LIVE_OUTPUT = "1";
     assert.deepEqual(host.liveOutput(id), { id, status: "inactive" });
+    let approvals=0;
+    const paused=await host.start(id,configSha256,()=>{ approvals++; });
+    assert.throws(()=>host.pause(id,configSha256));
+    assert.equal(host.pause(id,paused.stopSha256!).pausing,true);
+    assert.equal((await host.status(id)).canStart,false);
+    await assert.rejects(host.start(id,configSha256,()=>{ approvals++; }));
+    assert.equal(approvals,1);
+    await release();
+    await assert.rejects(host.start(id,configSha256,()=>{throw Error("expired");}), /expired/);
     const first = await host.start(id, configSha256);
+    assert.throws(()=>host.pause(id,paused.stopSha256!));
     assert.equal(first.phase, "running"); assert.ok(first.stopSha256);
     assert.equal(first.elapsedSeconds, 0);
     const other = await host.status(otherId);

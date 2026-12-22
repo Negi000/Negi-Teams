@@ -21,7 +21,7 @@ async function load(){
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing}=await res.json();
+    const {rows,catalog,authority,missing,drafts}=await res.json();
     note.textContent=rows.length+' 件';
     for(const r of rows){
       const box=add(main,'article','');
@@ -43,6 +43,12 @@ async function load(){
           }catch{alert('受付の終了を確認できません。再照合してください。');}
           await load();
         };
+      }
+      for(const id of drafts[r.planningId]||[]){
+        const link=add(box,'a','実行設定・承認・停止・再開を確認　'+id);
+        link.href='/task-plans/v3?id='+encodeURIComponent(id);
+        link.style.overflowWrap='anywhere';
+        add(box,'br','');
       }
       if(r.state!=='pending')continue;
       const choices=catalog?.projects.find(p=>p.id===r.project)?.choices.filter(c=>!c.handoffRequired);

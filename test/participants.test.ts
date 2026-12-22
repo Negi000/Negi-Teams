@@ -830,3 +830,140 @@ test("planning lookup is scoped by authority and task; missing records do not tr
   assert.throws(() => db.claimDevelopment(next, "walk", 1, "host", "model"), fault(409));
   assert.equal(db.listDevelopment()[0].state, "revoked");
 });
+
+test("formal start binds the original receipt, isolated policy, signed config and one-use generation", async (t) => {
+  const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
+  const { DevelopmentExecution } = await import("../src/server/orchestration/developmentExecution.ts");
+  const { createTask3AuthoringHttp } = await import("../src/server/orchestration/task3AuthoringHttp.ts");
+  const { db, join, send } = fixture(t);
+  const key = join("navi");
+  const task = String(send(key, "submitDevelopment", "formal", formal).taskId);
+  const request = db.claimDevelopment(task, "walk", 1, "host", "choice");
+  db.recordDevelopment("host", { ...request, phase: "completed" });
+  let now = 1000,
+    launches = 0;
+  const id = randomUUID(),
+    other = randomUUID(),
+    config = "a".repeat(64);
+  const receipt = { projectId: "walk", requestId: request.requestId };
+  const planner = {
+    authorityId: async () => "host",
+    originalRequest: async () => request.text,
+    status: async () => ({
+      ...receipt,
+      phase: "completed" as const,
+      draftIds: [id, other],
+      text: "private",
+      executionStarted: false as const,
+      noAutomaticRetry: true as const,
+    }),
+  };
+  const gate = new DevelopmentExecution(
+    () => db,
+    planner,
+    () => now,
+  );
+  const view = {
+    id,
+    registered: true,
+    phase: "registered",
+    planningReceipt: receipt,
+    approvalSha256: "b".repeat(64),
+    configSha256: config,
+    policy: { network: "denied", filesystem: "workspace-write" },
+    scope: { allowedPaths: ["docs"] },
+    roles: [
+      {
+        provider: "openai",
+        adapter: "codex-app-server / negi-codex-task3.1",
+        access: "workspace-write",
+        model: "fixture",
+      },
+    ],
+    limits: { timeLimitMinutes: 10 },
+  } as unknown as import("../src/server/orchestration/task3Authoring.ts").Task3AuthoringView;
+  const missing = new DevelopmentExecution(() => undefined, planner);
+  await assert.rejects(missing.preview(view, config));
+  await assert.rejects(gate.preview({ ...view, id: randomUUID() }, config));
+  await assert.rejects(gate.preview({ ...view, policy: { ...view.policy!, network: "allowed" } }, config));
+  await assert.rejects(
+    new DevelopmentExecution(() => db, {
+      ...planner,
+      originalRequest: async () => request.text + "changed",
+    }).preview(view, config),
+  );
+  let canStart = false;
+  const execution = {
+    async status() { return {id,configSha256:config,canStart}; },
+    async start(draft: string, hash: string, consume?: () => void) {
+      assert.equal(hash, config);
+      assert.equal(draft, id);
+      assert.ok(consume);
+      consume();
+      launches++;
+      return { id, phase: "running" };
+    },
+  };
+  const handler = createTask3AuthoringHttp(
+    { status: async () => view } as any,
+    { token: "owner" },
+    execution as any,
+    false,
+    false,
+    undefined,
+    undefined,
+    gate,
+  );
+  const server = createServer((req, res) => void handler(req, res, new URL(req.url!, "http://localhost")));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = "http://127.0.0.1:" + address.port;
+  const post = (op: string, expectedHash = config, cookie = "ebi_auth=owner") =>
+    fetch(origin + "/api/task-plans/v3/" + id + "/" + op, {
+      method: "POST",
+      headers: { origin, cookie, "content-type": "application/json" },
+      body: JSON.stringify({ expectedHash }),
+    });
+  const preview = async () => {
+    const response = await post("start-preview");
+    assert.equal(response.status, 200);
+    const result = (await response.json()) as any;
+    assert.equal(result.summary.taskId, task);
+    assert.equal(result.summary.executionBudgetMicros, 0);
+    return result.token;
+  };
+  assert.equal((await post("start-preview", config, key)).status, 401);
+  assert.equal((await post("start")).status, 409);
+  assert.equal((await post("start-preview")).status,409);
+  canStart = true;
+  const expired = await preview();
+  now += 300000;
+  assert.equal((await post("start", expired)).status, 409);
+  const first = await preview(),
+    second = await preview();
+  await assert.rejects(new DevelopmentExecution(()=>db,planner,()=>now).authorize(view,first));
+  await assert.rejects(gate.authorize({ ...view, approvalSha256: "f".repeat(64) }, first));
+  assert.equal(launches, 0);
+  const results = await Promise.all([post("start", first), post("start", second)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [202, 409]);
+  assert.equal((await post("start", first)).status, 409);
+  assert.equal(launches, 1);
+  await assert.rejects(gate.preview({ ...view, id: other }, config));
+  const status = async () => ({
+    id,
+    configSha256: config,
+    phase: "running",
+    pausing: true,
+    stopSha256: "secret",
+  });
+  assert.equal(await db.executionProgress(task, "host", status), "pausing");
+  assert.equal(await db.executionProgress(task, "other", status), undefined);
+  await assert.rejects(db.executionProgress(task, "host", async () => ({ ...(await status()), id: other })));
+  assert.equal((await post("start", await preview())).status, 202);
+  assert.equal(db.executionSource(request.requestId)?.generation, 2);
+});

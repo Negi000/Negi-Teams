@@ -93,6 +93,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
 <div id="t3-result-progress" class="t3-result-progress" hidden><p id="t3-result-progress-copy" role="status"></p><p id="t3-result-progress-time" class="t3-connection"></p></div>
 <div class="md-actions t3-actions t3-status-actions">
   <button id="t3-refresh" class="md-tonal" type="button">状態を更新</button>
+  <button id="t3-pause" class="md-tonal" type="button" hidden>工程の区切りで一時停止</button>
   <button id="t3-stop" class="md-tonal" type="button" hidden>停止を要求</button>
   <a id="t3-login" class="md-tonal" href="/login?returnTo=${encodeURIComponent("/task-plans/v3?id=" + initialId)}" hidden>ログインし直す</a>
 </div>
@@ -384,6 +385,9 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     refresh.disabled=busy||Boolean(reading)||!id||connection==="login";
     stop.hidden=attention||phase!=="registered"||execution?.phase!=="running"||!hashPresent(execution.stopSha256);
     const retryStop=stopIdentity(execution)==="same";
+    $("pause").hidden=stop.hidden||mobile||Boolean(pendingStop);
+    $("pause").disabled=writeDisabled||Boolean(execution?.pausing);
+    $("pause").textContent=execution?.pausing?"一時停止を予約済み":"工程の区切りで一時停止";
     stop.disabled=writeDisabled||Boolean(pendingStop&&!retryStop);
     stop.textContent=retryStop&&connection==="online"?"停止を再度要求":"停止を要求";
     if(attention||!view){
@@ -427,6 +431,8 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
         !["turn-acknowledged","result-observed"].includes(execution.nativeProgress?.phase)){
         executionNotice.textContent="実行を受け付け、準備を進めています。";
       }
+      if(execution?.pausing)executionNotice.textContent="現在の工程の終了と保存を待っています。次の工程は開始しません。";
+      if(execution?.resumable&&execution.canStart)executionNotice.textContent="完了した工程を保持しています。次の未実行工程から再開できます。";
       const advisory=execution?.decisionShadow;
       const categories={owner_review:"確認が必要",working:"処理中・待機中",settled:"処理済み"};
       if(advisory?.status==="held"){
@@ -442,7 +448,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
         executionNotice.textContent+=" "+nativeProgressLabels[progress.phase];
         if(progress.processExitConfirmed===true)executionNotice.textContent+=" 元のWindowsプロセスの終了を確認しました。";
       }
-      if(execution?.canStart)makeButton("実行を開始",startExecution,true).disabled=disabled;
+      if(execution?.canStart)makeButton(execution.resumable?"次の工程から再開":"実行を開始",startExecution,true).disabled=disabled;
       else if(!mobile&&execution?.phase==="ready"&&(!startHold||startHold.startsWith("connection-"))){const link=document.createElement("a");link.href="/codex-connection";link.className="md-tonal";link.textContent="Codex接続を確認";actions.append(link);}
       if(execution?.canVerify)makeButton("固定検証を実行",()=>postExecution("verify",view.configSha256,202),true).disabled=disabled;
       if(execution?.phase==="needs-reconciliation"&&hashPresent(execution.recoverySha256))
@@ -845,6 +851,25 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     if(stopping)trackStop({configSha256:view.configSha256,stopSha256:expectedHash,
       observationId:hashPresent(execution?.stopObservationId)?execution.stopObservationId:null});
     try{
+      if(action==="start"&&view.planningReceipt&&!mobile){
+        const review=await sendJson("start-preview",{expectedHash});
+        if(review.status!==200||typeof review.value?.formal!=="boolean")throw Error("unavailable");
+        if(review.value.formal){
+          const s=review.value.summary;
+          if(!hashPresent(review.value.token)||s.draftId!==id||s.config!==expectedHash||s.approval!==view.approvalSha256||
+              s.planningId!==view.planningReceipt.requestId||s.project!==view.planningReceipt.projectId||
+              s.executionBudgetMicros!==0||s.operation!=="isolated-worktree")throw Error("unavailable");
+          const question=[execution.resumable?"次の未実行工程から再開しますか？":"この正式依頼の隔離実行を承認しますか？",
+            s.project+" 第"+s.revision+"版 ／ "+s.taskId,
+            "隔離作業領域　"+s.draftId,"許可パス　"+s.paths.join("、"),
+            "権限　"+s.policy.filesystem+" ／ 外部ネットワーク禁止",
+            "Codex サブスク使用 ／ 追加API予算 0 ／ 制限 "+s.limits.timeLimitMinutes+"分",
+            "開始確認の期限　"+new Date(review.value.expires).toLocaleTimeString(),
+            "目的　"+s.goal,"対象外　"+s.later,"受入条件　"+s.success];
+          if(!window.confirm(question.join("\n")))return;
+          expectedHash=review.value.token;
+        }
+      }
       const {status,value}=await sendJson(action,{...fields,expectedHash});
       if(status!==statusCode||!validExecution(value,view)||stopping&&value.phase!=="stopping")throw Error("unavailable");
       if(stopping)trackStop(null);
@@ -893,6 +918,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     $("live-body").hidden=false;setLiveOutput("自宅PCから出力を取得しています。");
     void readLiveOutput();
   });
+  $("pause").addEventListener("click",()=>{if(execution?.phase==="running"&&!execution.pausing)void postExecution("pause",execution.stopSha256,202);});
   $("stop").addEventListener("click",()=>{if(execution?.phase==="running")void postExecution("stop",execution.stopSha256,202);});
   renderView();void readStatus();
 })();

@@ -164,3 +164,20 @@ test("linked checkout remains the explicit legacy format", async () => {
     assert.deepEqual(await task3WorktreeChanges(f.checkout, f.entries), []);
   } finally { await f.close(); }
 });
+
+test("formal trial isolates edits; the scope check rejects sibling paths before review", async () => {
+  const { assertTask3EditScope } = await import("../src/server/orchestration/task3WorktreeAuthority.ts");
+  const f = await fixture();
+  try {
+    await createTask3StandaloneGit(f.options);
+    const changes = () => task3WorktreeChanges(f.checkout, f.entries, "self-contained-shallow");
+    await writeFile(join(f.checkout, "docs", "日本語.txt"), "trial\n");
+    assertTask3EditScope(["docs"], await changes());
+    await writeFile(join(f.checkout, "docs-private.txt"), "outside");
+    const paths = await changes();
+    assert.throws(() => assertTask3EditScope(["docs"], paths), /outside approved scope/);
+    assert.throws(() => assertTask3EditScope(["docs"], ["docs/../README.md"]));
+    assert.equal(git(f.repository, ["status", "--short"]), f.before);
+    assert.equal(await readFile(join(f.repository, "docs", "日本語.txt"), "utf8"), "raw utf8\n");
+  } finally { await f.close(); }
+});

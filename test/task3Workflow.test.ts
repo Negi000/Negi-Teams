@@ -422,3 +422,30 @@ test("preflight and changing availability create no claim; a gated stop durably 
     await f.close();
   }
 });
+
+test("pause settles one signed step and reopening resumes only the two waiting steps",
+  {skip:process.platform !== "win32",timeout:300_000},async()=>{
+    const f=await registeredTask3WorkflowFixture("three-roles");
+    const seen:string[]=[];
+    const first=new Task3WorkflowService(f.authority,runtime({execute:async request=>{
+      seen.push(request.stepId);
+      first.requestPause();
+      return outcome(request);
+    }}),()=>{});
+    const second=new Task3WorkflowService(f.authority,runtime({execute:async request=>{
+      seen.push(request.stepId);
+      return outcome(request);
+    }}),()=>{});
+    try {
+      const paused=await first.run(f.id);
+      assert.equal(paused.phase,"ready");
+      assert.deepEqual(paused.steps.map(step=>step.status),["completed","waiting","waiting"]);
+      await first.close();
+      const done=await second.run(f.id);
+      assert.equal(done.phase,"awaiting-verification");
+      assert.deepEqual(seen,done.steps.map(step=>step.id));
+    } finally {
+      await Promise.allSettled([first.close(),second.close()]);
+      await f.close();
+    }
+  });

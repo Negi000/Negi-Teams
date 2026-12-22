@@ -89,16 +89,21 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       try {
         const authority = await service?.authorityId?.();
         if (req.method === "GET") {
-          const missing: string[] = [];
+          const missing: string[] = [], drafts: Record<string,string[]> = {};
           if (authority && service) {
             for (const row of store.listDevelopment()) {
-              if (row.state !== "planning") continue;
-              const state = await store.refreshDevelopment(authority,String(row.taskId),id => service.status(id))
-                .catch(() => undefined);
-              if (state === "missing" && service.closeMissing) missing.push(String(row.planningId));
+              if (row.phase !== "completed" && row.state !== "planning") continue;
+              const id = String(row.planningId), source = store.executionSource(id);
+              if (source?.authority !== authority) continue;
+              const status = await service.status(id).catch(() => undefined);
+              if (status === null && row.state === "planning" && service.closeMissing) missing.push(id);
+              if (!status || status.requestId !== id || status.projectId !== row.project) continue;
+              if (row.state === "planning") store.recordDevelopment(authority, status);
+              if (status.phase === "completed")
+                drafts[id] = status.draftIds.filter(d => !source.draftId || source.draftId === d);
             }
           }
-          json(res,200,{rows:store.listDevelopment(),missing,authority,catalog:await service?.catalog().catch(() => null) ?? null});
+          json(res,200,{rows:store.listDevelopment(),missing,drafts,authority,catalog:await service?.catalog().catch(() => null) ?? null});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});

@@ -38,6 +38,8 @@ export interface Task3ExecutionView {
   canApply?: boolean;
   nativeProgress?: Task3WorkflowView["nativeProgress"];
   liveStage?: Task3LiveStage;
+  pausing?: true;
+  resumable?: true;
   stopSha256?: string;
   stopObservationId?: string;
   recovery?: Task3WorkflowView["recovery"];
@@ -50,6 +52,7 @@ interface Job {
   id: string;
   configSha256: string;
   stopSha256: string;
+  pauseRequested?: boolean;
   stopRequested: boolean;
   runner: Task3WorkflowService | null;
   pending: Promise<boolean> | null;
@@ -148,7 +151,7 @@ export class Task3ExecutionHost {
     const nativeProgress = job.runner?.nativeProgress();
     const liveStage = job.stage.phase === "draining-runtime" ? job.stage : job.runner?.liveStage() ?? job.stage;
     // Correlation for tab recovery only. The stop operation requires the original credential.
-    return { ...view, liveStage, elapsedSeconds: elapsedSeconds(job.started), ...(job.stopRequested ? {} : { stopSha256: job.stopSha256,
+    return { ...view, liveStage, ...(job.pauseRequested && !job.stopRequested ? {pausing:true as const} : {}), elapsedSeconds: elapsedSeconds(job.started), ...(job.stopRequested ? {} : { stopSha256: job.stopSha256,
       stopObservationId: createHash("sha256").update("negi-task3-stop-observation/1\0").update(job.stopSha256).digest("hex") }),
       ...(nativeProgress ? { nativeProgress } : {}) };
   }
@@ -216,7 +219,7 @@ export class Task3ExecutionHost {
     const attention = startable && this.attention === id;
     const startHold = startable && !attention ? this.startHold() : undefined;
     const view = this.view(id, saved.configSha256, attention ? "attention" : saved.phase, startable && !attention && !startHold);
-    return { ...view, ...(startHold ? { startHold } : {}), ...(saved.nativeProgress ? { nativeProgress: saved.nativeProgress } : {}),
+    return { ...view, ...(startable && saved.steps.some(step=>step.status==="completed") ? {resumable:true as const} : {}), ...(startHold ? { startHold } : {}), ...(saved.nativeProgress ? { nativeProgress: saved.nativeProgress } : {}),
       ...(saved.recovery ? { recovery: saved.recovery } : {}),
       ...(saved.recoverySha256 && this.availableToReview() ? { recoverySha256: saved.recoverySha256 } : {}) };
   }
@@ -366,7 +369,7 @@ export class Task3ExecutionHost {
     return this.status(id);
   }
 
-  async start(id: string, expectedHash: string): Promise<Task3ExecutionView> {
+  async start(id: string, expectedHash: string, consume?: () => void): Promise<Task3ExecutionView> {
     const connection = this.connection;
     check(connection && !this.startHold() && this.attention !== id, "Task3 execution unavailable");
     const saved = await this.read(id);
@@ -374,10 +377,12 @@ export class Task3ExecutionHost {
       (saved.phase === "ready" || saved.phase === "waiting-for-capacity"), "original Task3 execution changed or unavailable");
     const job: Job = { id, configSha256: expectedHash, stopSha256: randomBytes(32).toString("hex"), stopRequested: false,
       runner: null, pending: null, started: performance.now(), stage: task3LiveStage("checking-account") };
+    // Last synchronous check before taking the host slot, after re-reading the signed registration.
+    consume?.();
     this.active = job;
     try {
       job.pending = connection.withSelectedAccount(async (account, signal) => {
-        if (this.closed || job.stopRequested || signal.aborted) return true;
+        if (this.closed || job.stopRequested || job.pauseRequested || signal.aborted) return true;
         const worktrees = new Task3WorktreeAuthority(this.authority, "self-contained-shallow");
         const runner = new Task3WorkflowService(this.authority, this.runtime(worktrees, account), () => {
           check(!this.closed && !job.stopRequested && !signal.aborted && this.available(), "Task3 execution held");
@@ -406,6 +411,15 @@ export class Task3ExecutionHost {
       this.attention = id;
       if (this.active === job) this.active = null;
     });
+    return this.activeView(job);
+  }
+
+  pause(id:string, expectedHash:string):Task3ExecutionView {
+    const job=this.active;
+    check(!this.closed && job?.id===id && job.stopSha256===expectedHash && !job.stopRequested,
+      "original active Task3 execution differs");
+    job.pauseRequested=true;
+    job.runner?.requestPause();
     return this.activeView(job);
   }
 

@@ -1,6 +1,7 @@
 // .env を最初に読み込む（他 import が module-level で process.env を読む前に適用）。
 import { dotenvKeys, loadedEnvKeys } from "./env.ts";
 import { coreConfigurationPath, coreDefaultWorkspace, coreOutputPath, coreStateDirectory } from "./coreStatePaths.ts";
+import { DevelopmentExecution } from "./orchestration/developmentExecution.ts";
 import { StartupTrace } from "./startupTrace.ts";
 import { createServer, type IncomingMessage } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
@@ -397,7 +398,8 @@ const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, auth
 const planningOverview = task3Startup?.planningService;
 const task3AuthoringApi=createTask3AuthoringHttp(task3Startup?.authoring??null,authConfig,task3Execution,
   dotsReviewResults!==null,fileBridge!==null,createTask3DecisionObserver(process.env.NEGI_DECISIONS_MODE),
-  planningOverview?.overview.bind(planningOverview));
+  planningOverview?.overview.bind(planningOverview),
+  planningOverview ? new DevelopmentExecution(() => participants?.participantStore, planningOverview) : undefined);
 const fileBridgeApi = createFileBridgeHttp(fileBridge, authConfig,
   fileBridgeRoot && fileBridge ? manifest => readDriveTransferReceipts(fileBridgeRoot, manifest) : undefined,
   fileBridgeRoot && fileBridge ? new FileBridgeMuseResults(fileBridgeRoot) : undefined,
@@ -1224,7 +1226,7 @@ const httpServer = createServer(async (req, res) => {
   if (await task3PlanningApi(req, res, url)) return;
   // Task3 validates its own provider and signed assignment; legacy model readiness is separate.
   const taskMutationHeld = /^\/api\/task-plans\/v3(?:\/|$)/.test(url.pathname) ? task3StorageHeld() : executionHeld();
-  if(taskMutationHeld&&req.method==="POST"&&!url.pathname.endsWith("/stop")&&(/^\/api\/tasks(?:\/|$)/.test(url.pathname)||/^\/api\/task-plans(?:\/|$)/.test(url.pathname)||/^\/api\/integrations(?:\/|$)/.test(url.pathname))){
+  if(taskMutationHeld&&req.method==="POST"&&!url.pathname.endsWith("/stop")&&!/^\/api\/task-plans\/v3\/[^/]+\/pause$/.test(url.pathname)&&(/^\/api\/tasks(?:\/|$)/.test(url.pathname)||/^\/api\/task-plans(?:\/|$)/.test(url.pathname)||/^\/api\/integrations(?:\/|$)/.test(url.pathname))){
     res.writeHead(503,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify({error:"担当モデルの接続・利用条件を確認できないため、新しい作業を保留しています。プロジェクト設定を確認してください。"}));return;
   }
   if (await reviewApi(req, res, url)) return;
@@ -2366,7 +2368,7 @@ const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegi
 // ===== 起動 / 終了処理 =====
 const participants = process.env.EBI_PARTICIPANTS_DIR
   ? (await import("./participants/http.ts")).startParticipants(
-      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790), task3Startup?.planningService ?? undefined)
+      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790), task3Startup?.planningService ?? undefined, task3Execution ?? undefined)
   : undefined;
 httpServer.listen(PORT, HOST, () => {
   if(shuttingDown)return;

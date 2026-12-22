@@ -37,6 +37,9 @@ export class Task3WorkflowService {
   private unresolvedId: string | null = null;
   private dispatching: Task3PendingStep | null = null;
   private stopRequested = false;
+  private pauseRequested = false;
+  // Do not abort a claimed step. Its admission and signed result must settle first.
+  requestPause() { this.pauseRequested = true; }
   private stage: Task3LiveStage | null = null;
   private current: { id: string; promise: Promise<Task3WorkflowView>; stop: AbortController } | null = null;
   private readonly journals = new Map<string, Task3WorkflowJournal>();
@@ -135,6 +138,10 @@ export class Task3WorkflowService {
       this.writable(); check(!signal.aborted, "workflow stopped");
       this.unresolvedId = id;
       const before = await journal.status(), next = before.steps.find(step => step.status === "waiting");
+      if (this.pauseRequested && before.phase === "ready") {
+        this.unresolvedId = null;
+        return before;
+      }
       if (before.phase !== "ready" || !next || this.stopRequested) return before;
       this.stage = task3LiveStage("checking-capacity", next.id);
       const admitted = this.admission ? await this.admission.acquire(config, next.id) : undefined;
@@ -168,7 +175,7 @@ export class Task3WorkflowService {
         await runtime.afterTerminal?.(lease.request);
         if (admitted) await admitted.finish();
         this.unresolvedId = null;
-        if (view.phase !== "ready" || this.stopRequested || signal.aborted || this.closed) return view;
+        if (view.phase !== "ready" || this.pauseRequested || this.stopRequested || signal.aborted || this.closed) return view;
       } catch (error) {
         if (admitted) await admitted.unknown();
         throw error;
