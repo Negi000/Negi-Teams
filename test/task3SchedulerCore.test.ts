@@ -209,6 +209,9 @@ test("Task3 event binding, strict fields, verifier, journal and unknown retentio
   const noJournal = new FileScheduler(path).usingTask3(async () => true);
   await assert.rejects(noJournal.append(submit), /verifier and journal/);
   const noVerifier = new FileScheduler(path, { journal });
+  assert.throws(() => noVerifier.assertTask3Writer(), /step verifier/);
+  const stepWriter = new FileScheduler(path, { journal }).usingTask3Step(async () => true);
+  assert.doesNotThrow(() => stepWriter.assertTask3Writer());
   await assert.rejects(noVerifier.append(submit), /verifier and journal/);
   const scheduler = trustedScheduler(path, async review => {
     (review.event as { key: string }).key = "mutated-copy";
