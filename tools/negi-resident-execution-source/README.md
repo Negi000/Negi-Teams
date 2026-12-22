@@ -160,7 +160,7 @@ The script checks 133 changed Rust and TOML paths plus the upstream provider
 auth tests and storage commit module. It writes
 a sparse delta to a new directory, keeps conflicts separate and exits 2 for
 unresolved merges. Inspect report.json and manually review even clean merges.
-The staged delta has 76 candidates and 135 conflicts in 59 other files.
+The staged delta has 78 candidates and 131 conflicts in 57 other files.
 This inventory excludes lockfile, packaging, deletion and build-system review.
 
 The catalog patch covers both picker and background entry points. Metadata-only
@@ -183,9 +183,15 @@ on the common refresh paths, including conditional refresh, cached reload and
 saved-account grant leases. It skips environment and ephemeral precedence for
 pinned sources. A fresh-process test disables resident credentials after manager
 creation and checks that grant, reload and refresh paths remain unavailable.
+
+The workspace routing patch retains the verified-account gate and checks
+the effective account-check endpoint before attaching credentials. Resident
+discovery uses a client without redirects and skips runtime auth and 401
+recovery. The upstream path retains runtime auth and refresh error reporting.
+The candidate includes policy and URL tests alongside the upstream cases.
 Provider routing and cross-crate integration remain unresolved. The Rust
 changes have not been built or tested. Tree-sitter parsed the patched
-storage and manager files. The existing debug attribute in app-server/src/main.rs also
+storage, manager and workspace routing files. The existing debug attribute in app-server/src/main.rs also
 produced a parser diagnostic on the unmodified 0.179.0 source.
 Two independent staging runs produced identical reports.
 

@@ -7,6 +7,10 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 PATCHES = {
+    "routing-v68.patch": [
+        "codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs",
+        "codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs",
+    ],
     "manager-v68.patch": ["codex-rs/login/src/auth/manager.rs"],
     "storage-v68.patch": [
         "codex-rs/login/src/auth/storage.rs",

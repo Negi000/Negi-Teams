@@ -1,0 +1,277 @@
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+@@ -199,15 +199,17 @@
+     ) -> Pin<Box<dyn Future<Output = io::Result<Option<WorkspaceRouting>>> + Send + '_>> {
+         Box::pin(async move {
++            let resident = codex_core::negi_isolation::resident_execution()
++                && codex_login::negi_subscription::resident_credential_policy()
++                    == Some(codex_login::negi_subscription::ResidentCredentialPolicy::ReadOnlyFile);
+             self.read_account(Some(&request))
+                 .await
+                 .map(|account| account.workspace_routing)
+                 .map_err(|error| match error {
+-                    AccountReadError::InvalidAccount(error) => io::Error::other(error),
+                     AccountReadError::Routing(WorkspaceRoutingError::RefreshTokenRejected(
+                         error,
+                     )) => io::Error::new(io::ErrorKind::PermissionDenied, error),
+-                    AccountReadError::Routing(error) => io::Error::new(
+-                        if error == WorkspaceRoutingError::DiscoveryUnauthorized {
+-                            io::ErrorKind::PermissionDenied
++                    AccountReadError::InvalidAccount(error) => io::Error::new(
++                        if resident {
++                            io::ErrorKind::InvalidData
+                         } else {
+                             io::ErrorKind::Other
+@@ -215,4 +217,21 @@
+                         error,
+                     ),
++                    AccountReadError::Routing(error) => {
++                        let kind = match &error {
++                            WorkspaceRoutingError::DiscoveryUnauthorized => {
++                                io::ErrorKind::PermissionDenied
++                            }
++                            // Preserve retries for transport, loading and cancellation failures.
++                            WorkspaceRoutingError::DiscoveryFailed
++                            | WorkspaceRoutingError::DiscoveryTimeout
++                            | WorkspaceRoutingError::RequirementsLoad(_)
++                            | WorkspaceRoutingError::RequirementsReload(_)
++                            | WorkspaceRoutingError::DiscoveryCancelled
++                            | WorkspaceRoutingError::Shutdown => io::ErrorKind::Other,
++                            _ if resident => io::ErrorKind::InvalidData,
++                            _ => io::ErrorKind::Other,
++                        };
++                        io::Error::new(kind, error)
++                    }
+                 })
+         })
+@@ -237,4 +256,7 @@
+ 
+     pub(crate) fn notify_workspace_routing_to_connection(&self, connection_id: ConnectionId) {
++        if codex_core::negi_isolation::quiet_startup() {
++            return;
++        }
+         let processor = self.clone();
+         let auth_changes = self.auth_manager.auth_change_state_receiver();
+@@ -317,4 +339,28 @@
+         request: Option<&WorkspaceRoutingRequest>,
+     ) -> Result<AccountRead, AccountReadError> {
++        let resident_discovery = resident_discovery_allowed(
++            codex_core::negi_isolation::resident_execution(),
++            codex_login::negi_subscription::resident_credential_policy(),
++            codex_core::negi_resident_turn::account_verified(),
++            request.is_some(),
++        );
++        if codex_core::negi_isolation::quiet_startup() && !resident_discovery {
++            if request.is_some() {
++                return Err(WorkspaceRoutingError::RequirementsLoad("discovery disabled".into()).into());
++            }
++            let provider = create_model_provider(
++                self.config.model_provider.clone(),
++                Some(self.auth_manager.clone()),
++            );
++            let account_state = provider
++                .account_state()
++                .map_err(AccountReadError::InvalidAccount)?;
++            return Ok(AccountRead {
++                account_state,
++                user_id: None,
++                workspace_name: None,
++                workspace_routing: None,
++            });
++        }
+         let mut auth_changes = self.auth_manager.auth_change_state_receiver();
+         let auth_state = *auth_changes.borrow_and_update();
+@@ -363,4 +409,17 @@
+                 }
+             };
++            if resident_discovery {
++                validate_resident_discovery_url(&config.chatgpt_base_url)?;
++                if let Some(url) = configured_discovery_url(&config.config_layer_stack) {
++                    validate_resident_discovery_url(url)?;
++                }
++                if let Some(required) = &config
++                    .config_layer_stack
++                    .requirements_toml()
++                    .chatgpt_base_url
++                {
++                    validate_resident_discovery_url(required)?;
++                }
++            }
+             let auth = self.auth_manager.auth_cached();
+             let provider = create_model_provider(
+@@ -471,29 +530,46 @@
+                         break 'resolve cached;
+                     }
+-                    let runtime = self
+-                        .thread_manager
+-                        .runtime_auth_for_config(config)
+-                        .map_err(|_| WorkspaceRoutingError::DiscoveryFailed)?;
++                    let runtime = if resident_discovery {
++                        None
++                    } else {
++                        self.thread_manager
++                            .runtime_auth_for_config(config)
++                            .map_err(|_| WorkspaceRoutingError::DiscoveryFailed)?
++                    };
+                     let mut recovery = self.auth_manager.unauthorized_recovery();
+                     let mut discovery_auth = auth.clone();
+                     let mut discovery_generation = auth_state.generation;
+                     let response = loop {
+-                        let client = BackendClient::from_auth_with_runtime(
+-                            codex_cloud_config::account_check_base_url(
+-                                &config.config_layer_stack,
+-                                discovery_auth.is_fedramp_account(),
+-                            ),
+-                            &discovery_auth,
+-                            config.http_client_factory(),
+-                            runtime.as_ref(),
+-                            /*headers*/ &Default::default(),
+-                        )
+-                        .await
+-                        .map_err(|_| WorkspaceRoutingError::DiscoveryFailed)?;
++                        let base_url = codex_cloud_config::account_check_base_url(
++                            &config.config_layer_stack,
++                            discovery_auth.is_fedramp_account(),
++                        );
++                        let client = if resident_discovery {
++                            validate_resident_discovery_url(base_url)?;
++                            BackendClient::new_without_redirects(
++                                base_url,
++                                config.http_client_factory(),
++                            )
++                            .with_user_agent(codex_login::default_client::get_codex_user_agent())
++                            .with_auth_provider(
++                                codex_model_provider::auth_provider_from_auth(&discovery_auth),
++                            )
++                            .map_err(|_| WorkspaceRoutingError::DiscoveryFailed)?
++                        } else {
++                            BackendClient::from_auth_with_runtime(
++                                base_url,
++                                &discovery_auth,
++                                config.http_client_factory(),
++                                runtime.as_ref(),
++                                /*headers*/ &Default::default(),
++                            )
++                            .await
++                            .map_err(|_| WorkspaceRoutingError::DiscoveryFailed)?
++                        };
+                         match client.get_accounts_check().await {
+                             Ok(response) => break response,
+                             Err(error) => {
+                                 let unauthorized = error.is_unauthorized();
+-                                if unauthorized && recovery.has_next() {
++                                if unauthorized && !resident_discovery && recovery.has_next() {
+                                     let result = recovery.next().await;
+                                     let refreshed = *current_auth_changes.borrow();
+@@ -611,4 +687,10 @@
+                 .map(|workspace| (Some(workspace.routing), workspace.name))
+                 .unwrap_or_default();
++            if resident_discovery {
++                let routing = workspace_routing
++                    .as_ref()
++                    .ok_or(WorkspaceRoutingError::MissingWorkspace)?;
++                validate_resident_discovery_url(&routing.backend_origin)?;
++            }
+             Ok(AccountRead {
+                 account_state,
+@@ -635,4 +717,35 @@
+         result
+     }
++}
++
++fn resident_discovery_allowed(
++    resident_execution: bool,
++    policy: Option<codex_login::negi_subscription::ResidentCredentialPolicy>,
++    account_verified: bool,
++    has_request: bool,
++) -> bool {
++    resident_execution
++        && policy == Some(codex_login::negi_subscription::ResidentCredentialPolicy::ReadOnlyFile)
++        && account_verified
++        && has_request
++}
++
++fn validate_resident_discovery_url(value: &str) -> Result<(), WorkspaceRoutingError> {
++    let url = Url::parse(value).map_err(|_| WorkspaceRoutingError::InvalidBackendUrl)?;
++    if value.trim() != value
++        || url.scheme() != "https"
++        || !url
++            .host_str()
++            .is_some_and(codex_http_client::is_allowed_chatgpt_host)
++        || !url.username().is_empty()
++        || url.password().is_some()
++        || url.port_or_known_default() != Some(443)
++        || !matches!(url.path(), "/" | "/backend-api" | "/backend-api/")
++        || url.query().is_some()
++        || url.fragment().is_some()
++    {
++        return Err(WorkspaceRoutingError::InvalidBackendOrigin);
++    }
++    Ok(())
+ }
+ 
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
+@@ -11,4 +11,62 @@
+ use std::sync::atomic::Ordering;
+ use test_case::test_case;
++
++#[test]
++fn resident_discovery_requires_verified_read_only_execution_and_explicit_request() {
++    use codex_login::negi_subscription::ResidentCredentialPolicy::{Disabled, ReadOnlyFile};
++    assert!(resident_discovery_allowed(
++        true,
++        Some(ReadOnlyFile),
++        true,
++        true
++    ));
++    assert!(!resident_discovery_allowed(
++        false,
++        Some(ReadOnlyFile),
++        true,
++        true
++    ));
++    assert!(!resident_discovery_allowed(true, None, true, true));
++    assert!(!resident_discovery_allowed(
++        true,
++        Some(Disabled),
++        true,
++        true
++    ));
++    assert!(!resident_discovery_allowed(
++        true,
++        Some(ReadOnlyFile),
++        false,
++        true
++    ));
++    assert!(!resident_discovery_allowed(
++        true,
++        Some(ReadOnlyFile),
++        true,
++        false
++    ));
++}
++
++#[test_case("https://chatgpt.com"; "default_origin")]
++#[test_case("https://chat.openai.com/backend-api/"; "legacy_first_party_base")]
++#[test_case("https://us.chatgpt.com:443/backend-api"; "regional_first_party_base")]
++fn resident_discovery_accepts_only_first_party_bases(value: &str) {
++    validate_resident_discovery_url(value).unwrap();
++}
++
++#[test_case("https://chatgpt.com@proxy.invalid"; "authority_override")]
++#[test_case("https://proxy.invalid@chatgpt.com"; "unexpected_username")]
++#[test_case("http://chatgpt.com"; "plain_http")]
++#[test_case("https://chatgpt.com:444"; "custom_port")]
++#[test_case("https://user@chatgpt.com"; "url_credentials")]
++#[test_case("https://chatgpt.com/backend-api/?token=value"; "query")]
++#[test_case("https://chatgpt.com/#fragment"; "fragment")]
++#[test_case("https://chatgpt.com/another-endpoint"; "custom_path")]
++#[test_case("https://proxy.invalid/backend-api/"; "custom_provider")]
++#[test_case("https://chatgpt.com.proxy.invalid/"; "host_suffix_attack")]
++#[test_case(" https://chatgpt.com"; "whitespace")]
++fn resident_discovery_rejects_unapproved_targets_before_credentials(value: &str) {
++    assert!(validate_resident_discovery_url(value).is_err());
++}
+ 
+ #[test_case(CloudConfigBundleLoadErrorCode::RequestFailed, "cloud config: request failed"; "request")]
