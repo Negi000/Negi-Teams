@@ -6,7 +6,8 @@ import {task3NativePolicyFixture} from "./helpers/task3NativePolicyFixture.ts";
 import {createExecutionSettings} from "../src/server/orchestration/executionSettings.ts";
 import {createRoleDefinition,createExecutionRoleBinding} from "../src/server/orchestration/executionAssignment.ts";
 import {createTypedExecutionProfile} from "../src/server/orchestration/providerExecutionContract.ts";
-import {inspectOfficialPlanningRequest} from "../src/server/orchestration/task3OfficialPlanning.ts";
+import {officialPlanPayload} from "../src/server/orchestration/officialTask3Plan.ts";
+import {inspectOfficialPlanningRequest,prepareOfficialPlanInput,compareOfficialRequestDraft} from "../src/server/orchestration/task3OfficialPlanning.ts";
 import type {ProjectConfiguration} from "../src/server/orchestration/projectConfiguration.ts";
 import {mkdtemp,rm} from "node:fs/promises";
 import {join} from "node:path";
@@ -41,12 +42,13 @@ function fixture() {
       return operation({settings,source},current);
     }
   };
-  const run=(project=projectId)=>inspectOfficialPlanningRequest(configuration,{
+  const requests:Parameters<typeof inspectOfficialPlanningRequest>[1]={
     async read(){calls.push("read");return intent;},
     async withStorage(operation){calls.push("storage");return operation();},
     async observeIntentForRead(){calls.push("verify");return observed;},
-  },project,requestId);
-  return {run,observed,scope,current,calls,configuration,intent,settings};
+  };
+  const run=(project=projectId)=>inspectOfficialPlanningRequest(configuration,requests,project,requestId);
+  return {run,observed,scope,current,calls,configuration,intent,settings,requests};
 }
 
 test("inspection binds both guarded reads, original input, planner, scope and workflow without exposing text",async()=>{
@@ -83,4 +85,38 @@ test("Windows signed request can be inspected twice without another claim",{skip
     assert.deepEqual(await inspect(),first);
     assert.equal(await requests.claim(intent),false);
   } finally {await rm(root,{force:true,recursive:true});}
+});
+
+test("registered request and host fields are fixed before dispatch and compared again after readback",async()=>{
+  const f=fixture();
+  const {requestId,choice:{projectId}}=f.intent;
+  const facts={title:"Walk",objective:"Implement mood",inScope:["mood"],outOfScope:["dependencies"],
+    invariants:["keep verification"],acceptance:["boundaries"],escalation:["conflict"],
+    references:[{id:"walk",version:1,sha256:"4".repeat(64)}]};
+  const args=[f.configuration,f.requests,projectId,requestId] as const;
+  const input=await prepareOfficialPlanInput(...args,facts,"temporary");
+  const {text,digest,fixed,execution}=officialPlanPayload(input);
+  assert.equal(JSON.parse(text).request.text,f.intent.text);
+  assert.doesNotMatch(text,/account-|catalogHash|temporary/);
+  assert.equal(input.profile_id,"cfg-walk");
+  assert.deepEqual(input.task.allowedPaths,["walk.mjs"]);
+  const preview={schema:"negi-official-plan-preview/1",diagnosticOnly:true,model:input.model,effort:input.effort,
+    workflowSource:{projectId,settingsHash:execution!.settingsHash},digest,threadId:"thread",turnId:"turn",
+    proposal:{...fixed,task:{...fixed.task,implementationPlan:["[edit-document] implement"]}}};
+  const compare=(raw:unknown=preview)=>compareOfficialRequestDraft(...args,facts,{digest},raw);
+  assert.equal((await compare()).inspectionOnly,true);
+  await assert.rejects(compare({...preview,diagnosticOnly:false}),/preview differs/);
+  await assert.rejects(compare({...preview,model:"other"}),/preview differs/);
+  const changed=structuredClone(preview);
+  changed.proposal.task.allowedPaths=["*"];
+  await assert.rejects(compare(changed),/preview differs/);
+  changed.proposal.task.implementationPlan=["[unknown] read"];
+  await assert.rejects(compare(changed),/workflow differs/);
+  const forged={...facts,maxAttempts:3};
+  await assert.rejects(prepareOfficialPlanInput(...args,forged,""),/host fields/);
+  f.observed.receiptSha256="6".repeat(64);
+  await assert.rejects(compare(),/dispatch differs/);
+  f.observed.receiptSha256="5".repeat(64);
+  facts.references[0]!.version++;
+  await assert.rejects(compare(),/dispatch differs/);
 });

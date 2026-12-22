@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { resolve } from "node:path";
 import { confirmedExecutionModel } from "../master/appServerClient.ts";
 import type { AppServerTransport } from "../master/appServerTransport.ts";
@@ -13,6 +14,7 @@ export type OfficialPlanInput = {
   model: string; effort: string; cwd: string;
   // The host supplies all scope, reference and budget fields.
   profile_id: string;
+  request?: { text: string; inspectionDigest: string };
   task: Omit<Proposal["task"], "implementationPlan">;
 } & WorkflowInput;
 
@@ -38,6 +40,49 @@ function requirePlan(value: unknown, reason: string): asserts value {
 function object(value: unknown) {
   requirePlan(value && typeof value === "object" && !Array.isArray(value), "invalid response");
   return value as Record<string, unknown>;
+}
+
+// One serialization for dispatch and offline comparison. A digest only binds
+// the bytes; it does not prove a model ran or authorize publication.
+export function officialPlanPayload(input: OfficialPlanInput) {
+  const snapshot = structuredClone(input);
+  const { model, effort, cwd, request, profile_id, task } = snapshot;
+  const { steps, execution } = officialPlanWorkflow(snapshot);
+  requirePlan(Array.isArray(steps), "missing workflow");
+  requirePlan(steps.length && steps.length <= 20 && new Set(steps).size === steps.length &&
+    steps.every(id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,60}$/.test(id)), "invalid workflow");
+  if (request !== undefined) {
+    requirePlan(request && execution && typeof request.text === "string" && request.text.trim() &&
+      Buffer.byteLength(request.text) <= 20000 && !request.text.includes("\0") &&
+      typeof request.inspectionDigest === "string" && /^[a-f0-9]{64}$/.test(request.inspectionDigest) &&
+      Object.keys(request).sort().join() === "inspectionDigest,text", "invalid request");
+  }
+  const fixed = readTaskPlannerProposal({profile_id,task:{...task,implementationPlan:["pending"]}});
+  const { implementationPlan: _pending, ...scope } = fixed.task;
+  const text = JSON.stringify({ task: scope, steps, execution, request, guidance:"Follow the registered order. Fixed verification is host-only after the last step." });
+  const digest = createHash("sha256").update(JSON.stringify({profile_id,model,effort,text})).digest("hex");
+  return { model, effort, cwd, profile_id, steps, execution, fixed, text, digest };
+}
+
+export function compareOfficialPlan(input: OfficialPlanInput, marker: unknown, raw: unknown) {
+  const { model, effort, steps, execution, fixed, digest } = officialPlanPayload(input);
+  const preview = object(raw);
+  requirePlan(object(marker).digest === digest && preview.digest === digest, "dispatch differs");
+  const proposal = readTaskPlannerProposal(preview.proposal);
+  const { implementationPlan } = proposal.task;
+  requirePlan(implementationPlan.length === steps.length && implementationPlan.every((line,index) => {
+    const prefix = "[" + steps[index] + "] ";
+    return line.startsWith(prefix) && line.slice(prefix.length).trim() && !/[\r\n]/.test(line);
+  }), "workflow differs");
+  const { threadId, turnId } = preview;
+  requirePlan(typeof threadId === "string" && threadId && typeof turnId === "string" && turnId, "turn missing");
+  const expected = {
+    ...(execution ? {workflowSource:{projectId:execution.projectId,settingsHash:execution.settingsHash}} : {}),
+    schema:"negi-official-plan-preview/1",diagnosticOnly:true,model,effort,digest,threadId,turnId,
+    proposal:{profile_id:fixed.profile_id,task:{...fixed.task,implementationPlan}},
+  };
+  requirePlan(isDeepStrictEqual(preview,expected), "preview differs");
+  return { digest, previewSha256:createHash("sha256").update(JSON.stringify(expected)).digest("hex") };
 }
 
 // A single diagnostic draft, with no Task3 execution or signing capability.
@@ -79,13 +124,7 @@ export class OfficialTask3Plan {
     beforeSend: (digest: string) => Promise<void>, timeoutMs = 180000) {
     requirePlan(!this.started, "already attempted");
     this.started = true;
-    const snapshot = structuredClone(input);
-    const { model, effort, cwd, profile_id, task } = snapshot;
-    const { steps, execution } = officialPlanWorkflow(snapshot);
-    requirePlan(Array.isArray(steps), "missing workflow");
-    requirePlan(steps.length && steps.length <= 20 && new Set(steps).size === steps.length &&
-      steps.every(id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,60}$/.test(id)), "invalid workflow");
-    const fixed = readTaskPlannerProposal({profile_id,task:{...task,implementationPlan:["pending"]}});
+    const { model, effort, cwd, profile_id, steps, execution, fixed, text, digest } = officialPlanPayload(input);
     const account = object(await rpc.request("account/read", {refreshToken:false}));
     requirePlan(object(account.account).type === "chatgpt" && account.requiresOpenaiAuth === true, "subscription");
     let cursor: string | null = null;
@@ -121,9 +160,6 @@ export class OfficialTask3Plan {
     this.thread = id;
     const outputSchema = {type:"object",additionalProperties:false,required:steps,
       properties:Object.fromEntries(steps.map(step => [step,{type:"string"}]))};
-    const { implementationPlan: _pending, ...scope } = fixed.task;
-    const text = JSON.stringify({ task: scope, steps, execution, guidance:"Follow the registered order. Fixed verification is host-only after the last step." });
-    const digest = createHash("sha256").update(JSON.stringify({profile_id,model,effort,text})).digest("hex");
     await beforeSend(digest);
     requirePlan(!this.invalid && !this.terminal && !this.reply, "closed before dispatch");
     const ack = object(await rpc.request("turn/start",{threadId:id,model,effort,outputSchema,

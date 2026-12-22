@@ -6,16 +6,20 @@ import type { LocalProjectConfiguration } from "./projectConfiguration.ts";
 import { planningRequestId, type Task3PlanningRequests } from "./task3PlanningRequests.ts";
 import { task3PlannerInput } from "./task3PlannerSourceEvidence.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
-import { officialPlanWorkflow } from "./officialTask3Plan.ts";
+import { officialPlanWorkflow, officialPlanPayload, compareOfficialPlan, type OfficialPlanInput } from "./officialTask3Plan.ts";
 
 function check(value: unknown, reason: string): asserts value {
   if (!value) throw Error("Official planning inspection: " + reason);
 }
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-export async function inspectOfficialPlanningRequest(
-  configuration: Pick<LocalProjectConfiguration,"withSavedExecutionSettings">,
-  requests: Pick<Task3PlanningRequests,"read"|"observeIntentForRead"|"withStorage">,
+type Configuration = Pick<LocalProjectConfiguration,"withSavedExecutionSettings">;
+type Requests = Pick<Task3PlanningRequests,"read"|"observeIntentForRead"|"withStorage">;
+export type OfficialPlanFacts = Omit<OfficialPlanInput["task"],"allowedPaths"|"maxAttempts"|"timeLimitMinutes">;
+
+async function readSource(
+  configuration: Configuration,
+  requests: Requests,
   projectId: string, requestId: string,
 ) {
   check(planningRequestId.test(requestId), "invalid request");
@@ -47,7 +51,36 @@ export async function inspectOfficialPlanningRequest(
         receiptSha256:observed.receiptSha256, configurationHash:current.hash, settingsHash:execution.settingsHash,
         profileHash:profile.hash, model:profile.model, effort:profile.parameters.effort, inputSha256:sha(original),
         scopeSha256:sha(JSON.stringify(scope)), executionSha256:sha(JSON.stringify(execution)) };
-      return { ...binding, digest:sha(JSON.stringify(binding)), steps:execution.steps.map(s=>s.id),
+      const inspection = { ...binding, digest:sha(JSON.stringify(binding)), steps:execution.steps.map(s=>s.id),
         inspectionOnly:true as const };
+      return { inspection, scope, workflow:{projectId,settings:saved.settings}, text:intent.text };
     }));
+}
+
+export async function inspectOfficialPlanningRequest(configuration: Configuration, requests: Requests,
+  projectId: string, requestId: string) {
+  return (await readSource(configuration,requests,projectId,requestId)).inspection;
+}
+
+// Internal host only. Facts still require vault validation before any future
+// formal publication. No CLI, credential or transport is opened by these reads.
+export async function prepareOfficialPlanInput(configuration: Configuration, requests: Requests,
+  projectId: string, requestId: string, facts: OfficialPlanFacts, cwd: string): Promise<OfficialPlanInput> {
+  const copy = structuredClone(facts);
+  check(!["implementationPlan","allowedPaths","maxAttempts","timeLimitMinutes"].some(k=>Object.hasOwn(copy,k)),
+    "host fields cannot be supplied");
+  const { inspection, scope, workflow, text } = await readSource(configuration,requests,projectId,requestId);
+  const { profile_id, ...limits } = scope;
+  const input = { profile_id, cwd, workflow, model:inspection.model, effort:inspection.effort,
+    task:{...copy,...limits}, request:{text,inspectionDigest:inspection.digest} };
+  officialPlanPayload(input);
+  return input;
+}
+
+export async function compareOfficialRequestDraft(configuration: Configuration, requests: Requests,
+  projectId: string, requestId: string, facts: OfficialPlanFacts, marker: unknown, preview: unknown) {
+  const saved = structuredClone({marker,preview});
+  // cwd is local to the ephemeral CLI session and never included in the prompt.
+  const input = await prepareOfficialPlanInput(configuration,requests,projectId,requestId,facts,"");
+  return { ...compareOfficialPlan(input,saved.marker,saved.preview), inspectionOnly:true as const };
 }

@@ -7,7 +7,7 @@ import { WindowsProcessTree, readProcessTreeExitEvidence } from "../src/server/m
 import { cliEnvironment, codexConnectionArgs, codexInitialize, matchesCodexVersion, probeOfficialCli } from "../src/server/backends/officialCli.ts";
 import { configuredCodexConnection } from "../src/server/orchestration/codexSubscription.ts";
 import { readSavedManagedSubscriptionSelection, assertSavedManagedSubscriptionSelection } from "../src/server/orchestration/codexAccountEnrollment.ts";
-import { OfficialTask3Plan, officialPlanWorkflow } from "../src/server/orchestration/officialTask3Plan.ts";
+import { OfficialTask3Plan, officialPlanPayload, compareOfficialPlan } from "../src/server/orchestration/officialTask3Plan.ts";
 
 const [flag,file,out,...extra] = process.argv.slice(2);
 const root = process.env.NEGI_CODEX_CONNECTION_ROOT;
@@ -15,7 +15,8 @@ if (process.platform !== "win32" || flag !== "--send-once" || !root ||
     !file || !out || !isAbsolute(file) || !isAbsolute(out) || extra.length)
   throw Error("Windows: npm run plan:preview -- --send-once <absolute-input.json> <new-output-directory>");
 const input = JSON.parse(await readFile(file,"utf8"));
-officialPlanWorkflow(input);
+if (Object.hasOwn(input,"request")) throw Error("Signed request input requires the planning service");
+officialPlanPayload(input);
 const saved = await readSavedManagedSubscriptionSelection(root);
 if (!saved) throw Error("Saved subscription required");
 await mkdir(out);
@@ -70,6 +71,10 @@ try {
   });
   const path = join(out,"preview.json");
   await writeFile(path,JSON.stringify(result),{flag:"wx"});
-  if (!isDeepStrictEqual(JSON.parse(await readFile(path,"utf8")),result)) throw Error("Preview readback failed");
+  const replay = JSON.parse(await readFile(path,"utf8"));
+  if (!isDeepStrictEqual(replay,result)) throw Error("Preview readback failed");
+  const marker = JSON.parse(await readFile(join(out,"dispatch.json"),"utf8"));
+  if (marker.version !== probe.version) throw Error("Dispatch CLI changed");
+  compareOfficialPlan({...input,cwd},marker,replay);
   console.log("Saved diagnostic preview. No execution authority.");
 } finally { await sub.stop(); }
