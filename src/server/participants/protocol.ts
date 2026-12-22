@@ -16,6 +16,13 @@ const turn = { ...mutation, agendaId: id };
 const statement = { kind: z.enum(["opinion","objection"]), text: message };
 const micros = seq.max(1_000_000_000);
 export const request = z.discriminatedUnion("op", [
+  z.strictObject({
+    ...mutation, op: z.literal("submitDevelopment"), confirm: z.literal(true),
+    revision: seq.positive(), goal: field, later: field, success: field,
+    operation: z.literal("plan"), executionBudgetMicros: z.literal(0),
+  }),
+  z.strictObject({ ...base, op: z.literal("developmentStatus"), submissionId: id }),
+  z.strictObject({ ...mutation, op: z.literal("cancelDevelopment"), submissionId: id }),
   z.strictObject({ ...base, op: z.literal("meetingList"), before: seq.positive().optional() }),
   z.strictObject({ ...base, op: z.literal("meetingMinutes"), agendaId: id }),
   z.strictObject({ ...turn, op:z.literal("meetingOwnerReply"), questionId:id, choice:z.enum(["accept","reject"]), comment:field.optional() }),

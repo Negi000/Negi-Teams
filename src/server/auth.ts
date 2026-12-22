@@ -181,7 +181,7 @@ export function delay(ms: number): Promise<void> {
  * トークンを入力→POST /login→サーバが Cookie をセット→ "/" へ遷移、の一枚。
  */
 export function loginReturnTo(returnTo: string): string {
-  if (["/reviews", "/tasks", "/knowledge", "/policies", "/setup", "/storage", "/task-plans", "/planning", "/integrations", "/account-identity", "/codex-connection", "/development-progress"].includes(returnTo) ||
+  if (["/reviews", "/tasks", "/knowledge", "/policies", "/setup", "/storage", "/task-plans", "/planning", "/planning/development", "/integrations", "/account-identity", "/codex-connection", "/development-progress"].includes(returnTo) ||
       /^\/tasks\?run=[a-zA-Z0-9._-]{1,128}$/.test(returnTo)) return returnTo;
   if (!returnTo.startsWith("/") || returnTo.startsWith("//") || returnTo.length > 4096) return "/";
   try {

@@ -391,7 +391,7 @@ const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??nu
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined);
+  fileBridge ?? undefined, () => participants?.participantStore);
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;
@@ -2366,7 +2366,7 @@ const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegi
 // ===== 起動 / 終了処理 =====
 const participants = process.env.EBI_PARTICIPANTS_DIR
   ? (await import("./participants/http.ts")).startParticipants(
-      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790))
+      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790), task3Startup?.planningService ?? undefined)
   : undefined;
 httpServer.listen(PORT, HOST, () => {
   if(shuttingDown)return;

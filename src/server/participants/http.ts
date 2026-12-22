@@ -1,9 +1,10 @@
+import type { Task3PlanningService } from "../orchestration/task3PlanningService.ts";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { Participants, Fault } from "./store.ts";
 
 // This socket deliberately has no PTY, control API, WebSocket or static file routes.
-export function startParticipants(folder: string, port: number) {
+export function startParticipants(folder: string, port: number, planner?: Pick<Task3PlanningService,"authorityId"|"status">) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid EBI_PARTICIPANTS_PORT");
   const store = new Participants(join(folder, "participants.sqlite"));
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
@@ -30,7 +31,14 @@ export function startParticipants(folder: string, port: number) {
       } catch {
         throw new Fault(400, "invalid_json");
       }
-      res.end(JSON.stringify(store.handle(token, value)));
+      let result = store.handle(token, value);
+      if (planner && result.op === "developmentStatus" && result.state === "planning") {
+        const authority = await planner.authorityId();
+        await store.refreshDevelopment(authority, String(result.taskId), id => planner.status(id));
+        // Recheck the grant after async I/O.
+        result = store.handle(token, value);
+      }
+      res.end(JSON.stringify(result));
     } catch (e) {
       const f = e instanceof Fault ? e : new Fault(503, "unavailable");
       res.writeHead(f.status, { Connection: "close" });
@@ -41,5 +49,5 @@ export function startParticipants(folder: string, port: number) {
   server.listen(port, "127.0.0.1", () =>
     console.log("[ebi-team] participants v1 listening on 127.0.0.1:" + port),
   );
-  return server;
+  return Object.assign(server, { participantStore: store });
 }

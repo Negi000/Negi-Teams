@@ -676,3 +676,157 @@ test("replacement epochs cannot inherit permission on either side", (t) => {
   const replacement = join("author");
   assert.throws(() => send(replacement, "quotePermit", "take", grant), fault(403));
 });
+
+const formal = {revision:1,confirm:true,operation:"plan",executionBudgetMicros:0,
+  goal:"歩数を表示",later:"位置情報",success:"架空データで検証"};
+test("formal intake binds the grant and immutable revision, retries read live cancellation and expiry", (t) => {
+  const { db, join, send, advance } = fixture(t);
+  const a = join("a"),
+    b = join("b"),
+    reader = join("reader", "read");
+  assert.throws(() => send(reader, "submitDevelopment", "one", formal), fault(403));
+  for (const invalid of [
+    { confirm: false },
+    { executionBudgetMicros: 1 },
+    { operation: "execute" },
+    { path: "/tmp" },
+  ])
+    assert.throws(() => send(a, "submitDevelopment", "one", { ...formal, ...invalid }), fault(400));
+  const first = send(a, "submitDevelopment", "one", formal);
+  assert.deepEqual(send(a, "submitDevelopment", "one", formal), first);
+  assert.throws(() => send(a, "submitDevelopment", "one", { ...formal, goal: "other" }), fault(409));
+  assert.throws(() => send(b, "cancelDevelopment", "cancel", { submissionId: "one" }), fault(404));
+  assert.equal(send(a, "cancelDevelopment", "cancel", { submissionId: "one" }).state, "cancelled");
+  assert.equal(send(a, "submitDevelopment", "one", formal).state, "cancelled");
+  assert.throws(() => db.claimDevelopment(String(first.taskId), "walk", 1, "host", "choice"), fault(409));
+  const second = send(a, "submitDevelopment", "two", formal);
+  advance(1_000_000);
+  assert.throws(() => db.claimDevelopment(String(second.taskId), "walk", 1, "host", "choice"), fault(409));
+  assert.equal(db.listDevelopment()[0].state, "expired");
+});
+
+test("only the authenticated host can hand off once, even when the planner response is lost", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createTask3PlanningHttp } = await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const { db, join, send } = fixture(t),
+    token = join("navi");
+  const { taskId } = send(token, "submitDevelopment", "one", formal);
+  const selectionId = "a".repeat(64),
+    pin = { taskId, revision: 1, project: "walk", selectionId };
+  let count = 0,
+    received = "";
+  const handler = createTask3PlanningHttp(
+    {
+      authorityId: async () => "host",
+      catalog: async () => ({
+        available: true,
+        unavailableReason: null,
+        projects: [
+          {
+            id: "walk",
+            title: "Walk",
+            latestRequestId: null,
+            choices: [
+              {
+                id: selectionId,
+                version: 1,
+                role: "planner",
+                model: "fake",
+                effort: "low",
+                handoffRequired: false,
+              },
+            ],
+          },
+        ],
+      }),
+      submit: async (input: any) => {
+        count++;
+        received = input.requestId;
+        assert.equal(input.projectId, "walk");
+        assert.ok(input.text.includes(formal.goal));
+        throw Error("lost");
+      },
+      status: async (id) =>
+        id === received
+          ? {
+              requestId: id,
+              projectId: "walk",
+              phase: "completed",
+              executionStarted: false,
+              noAutomaticRetry: true,
+              text: "private",
+              draftIds: [],
+            }
+          : null,
+    },
+    { token: "operator" },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => db,
+  );
+  const server = createServer((req, res) => void handler(req, res, new URL(req.url!, "http://localhost")));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = "http://127.0.0.1:" + address.port,
+    url = origin + "/api/planning/development";
+  const headers = {
+    origin,
+    cookie: "ebi_auth=operator",
+    "content-type": "application/json",
+    "x-negi-planning-authority": "host",
+  };
+  const post = (data = {}, extra = {}) =>
+    fetch(url, {
+      method: "POST",
+      headers: { ...headers, ...extra },
+      body: JSON.stringify({ ...pin, ...data }),
+    });
+  assert.equal((await post({}, { cookie: "" })).status, 401);
+  assert.equal((await post({}, { origin: "https://elsewhere.example" })).status, 403);
+  assert.equal((await post({}, { "x-negi-planning-authority": "other" })).status, 409);
+  for (const invalid of [
+    { project: "other" },
+    { revision: 2 },
+    { goal: "override" },
+    { selectionId: "b".repeat(64) },
+  ])
+    assert.equal((await post(invalid)).status, 409);
+  assert.equal(count, 0);
+  await Promise.all([post(), post()]);
+  assert.equal(count, 1);
+  assert.equal(db.listDevelopment()[0].planningId, received);
+  assert.equal(send(token, "cancelDevelopment", "cancel", { submissionId: "one" }).state, "planning");
+  assert.equal((await fetch(url, { headers })).status, 200);
+  const status = send(token, "developmentStatus", undefined, { submissionId: "one" });
+  assert.equal(status.state, "closed");
+  assert.equal(status.phase, "completed");
+  assert.doesNotMatch(JSON.stringify(status), /private|planningId|selectionId|goal/);
+  assert.equal(count, 1);
+});
+
+test("planning lookup is scoped by authority and task; missing records do not trigger retries", async (t) => {
+  const { db, join, send } = fixture(t);
+  const token = join("navi");
+  const task = String(send(token, "submitDevelopment", "one", formal).taskId);
+  const pin = db.claimDevelopment(task, "walk", 1, "host", "model");
+  assert.equal(await db.refreshDevelopment("other", task, async () => assert.fail()), undefined);
+  assert.equal(await db.refreshDevelopment("host", task, async () => null), "missing");
+  await assert.rejects(
+    db.refreshDevelopment("host", task, async () => ({ ...pin, projectId: "wrong", phase: "completed" })),
+    fault(409),
+  );
+  assert.throws(() => db.claimDevelopment(task, "walk", 1, "host", "model"), fault(409));
+  await db.refreshDevelopment("host", task, async () => ({ ...pin, phase: "not-sent" }));
+  db.recordDevelopment("host", { ...pin, phase: "running" });
+  assert.equal(send(token, "submitDevelopment", "one", formal).phase, "not-sent");
+  const next = String(send(token, "submitDevelopment", "two", formal).taskId);
+  db.revoke("walk", "navi");
+  assert.throws(() => db.claimDevelopment(next, "walk", 1, "host", "model"), fault(409));
+  assert.equal(db.listDevelopment()[0].state, "revoked");
+});

@@ -1,3 +1,6 @@
+import type { Participants } from "../participants/store.ts";
+import { developmentPage } from "./developmentPage.ts";
+import { z } from "zod";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
 import { Task3PlanningRejected, type Task3PlanningService } from "./task3PlanningService.ts";
@@ -33,7 +36,8 @@ function sameOrigin(req: IncomingMessage) {
  * paths, provider settings, proof bytes and launch commands stay host-owned. */
 export function createTask3PlanningHttp(service: Service | null, auth: AuthConfig, progress?: (draftId: string) => Promise<Task3MobileProgressDetail>,
   readFollowUp?: (taskId: string, reviewSha256: string) => Promise<Task3FollowUpContext>,
-  readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">) {
+  readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
+  participantStore?: () => Participants | undefined) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -59,7 +63,8 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       prefix: `元の計画受付 ${pin.requestId} を参照する新しい依頼です。\n\n` };
   }
   return async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {
-    const page = url.pathname === "/planning", root = "/api/planning";
+    const development = url.pathname === "/planning/development";
+    const page = development || url.pathname === "/planning", root = "/api/planning";
     if (!page && url.pathname !== root && !url.pathname.startsWith(root + "/")) return false;
     const followUp = page && url.search ? task3FollowUpQuery(url.searchParams) : null;
     const bridgePin = page && url.search ? task3BridgeInputQuery(url.searchParams) : null;
@@ -73,6 +78,47 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       return true;
     }
     if (url.search && !followUp && !bridgePin && !reuse) { json(res, 404, { error: "画面または依頼がありません。" }); return true; }
+    if (development && !url.search && req.method === "GET") {
+      res.writeHead(200, {"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Frame-Options":"DENY"});
+      res.end(developmentPage);
+      return true;
+    }
+    if (url.pathname === root + "/development") {
+      const store = participantStore?.();
+      if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
+      try {
+        const authority = await service?.authorityId?.();
+        if (req.method === "GET") {
+          const missing: string[] = [];
+          if (authority && service) {
+            for (const row of store.listDevelopment()) {
+              if (row.state !== "planning") continue;
+              const state = await store.refreshDevelopment(authority,String(row.taskId),id => service.status(id))
+                .catch(() => undefined);
+              if (state === "missing" && service.closeMissing) missing.push(String(row.planningId));
+            }
+          }
+          json(res,200,{rows:store.listDevelopment(),missing,authority,catalog:await service?.catalog().catch(() => null) ?? null});
+        } else if (req.method !== "POST") json(res,405,{});
+        else if (!sameOrigin(req)) json(res,403,{});
+        else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});
+        else {
+          const pin = z.strictObject({taskId:z.string().uuid(),project:z.string().regex(task3PlanningProjectId),
+            revision:z.number().int().positive(),selectionId:z.string().regex(/^[0-9a-f]{64}$/)}).parse(await body(req));
+          const catalog = await service.catalog();
+          if (!catalog.available || !catalog.projects.some(p => p.id === pin.project && p.choices.some(c => c.id === pin.selectionId && !c.handoffRequired)))
+            throw Error("planner unavailable");
+          // Persist the unique handoff before crossing the asynchronous planner boundary.
+          const request = store.claimDevelopment(pin.taskId,pin.project,pin.revision,authority,pin.selectionId);
+          const result = await service.submit(request);
+          if (result.requestId !== request.requestId || result.projectId !== request.projectId)
+            throw Error("receipt changed");
+          store.recordDevelopment(authority,result);
+          json(res,200,{requestId:request.requestId});
+        }
+      } catch { json(res,409,{error:"受付状態を更新してください。自動再送はしません。"}); }
+      return true;
+    }
     if (page) {
       if (req.method !== "GET") json(res, 405, { error: "この操作は対応していません。" });
       else {
