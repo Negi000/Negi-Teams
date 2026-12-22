@@ -156,11 +156,11 @@ The V67 file inventory digest was
 python3 /path/to/stage-v68.py --base base --resident source-a2 --upstream upstream --output review-v68
 ```
 
-The script checks 133 changed Rust and TOML paths plus the upstream provider
-auth tests and storage commit module. It writes
+The script checks 133 changed Rust and TOML paths plus five inputs for
+provider tests, request setup, the catalog endpoint and storage commits. It writes
 a sparse delta to a new directory, keeps conflicts separate and exits 2 for
 unresolved merges. Inspect report.json and manually review even clean merges.
-The staged delta has 85 candidates and 117 conflicts in 50 other files.
+The staged delta has 90 candidates and 104 conflicts in 48 other files.
 This inventory excludes lockfile, packaging, deletion and build-system review.
 
 The catalog patch covers both picker and background entry points. Metadata-only
@@ -197,9 +197,19 @@ The dispatch patch keeps the RPC and task checks before activation on both
 typed and JSON paths. The HTTP patch carries the synthetic TLS fixture
 and transport marker through resolved routes, explicit roots and fallback
 builders. The normal client retains the upstream sensitive-header policy.
-Provider routing and cross-crate integration remain unresolved. The Rust
-changes have not been built or tested. Tree-sitter parsed the patched
-storage, manager and workspace routing files. The existing debug attribute in app-server/src/main.rs also
+
+The provider patch ports credential selection to 0.179.0 request setup.
+ReadOnlyFile binds cached credentials to request headers before runtime
+authentication or token lookup. The workspace branch uses the selected
+login, validates the resolved origin and rejects redirects. The catalog
+checks cached login state and rejects redirects for read-only credentials.
+The core client retains the turn checks at all three workspace entry points.
+Four routing tests move into provider_tests.rs. A fifth covers request
+selection, alternate destinations, runtime identity and account mismatch.
+Reverse application restored all five upstream files byte for byte.
+
+Cross-crate integration remains unresolved. The Rust changes have not been
+built or tested. Tree-sitter parsed all five files from the provider patch. The existing debug attribute in app-server/src/main.rs also
 produced a parser diagnostic on the unmodified 0.179.0 source.
 Two independent staging runs produced identical reports.
 

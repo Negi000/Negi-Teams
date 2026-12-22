@@ -673,5 +673,20 @@
     "base": null,
     "resident": null,
     "upstream": "d90ba6c0fb21f36a289c04b0139ef8f69457a6ba644b83d258b5dd1215785f59"
+  },
+  "codex-rs/model-provider/src/provider_tests.rs": {
+    "base": null,
+    "resident": null,
+    "upstream": "4a80075ec8acbc7a2af1fe3ba6a38b6b5688d10d3f1cf07822e3f92483b2fa78"
+  },
+  "codex-rs/model-provider/src/request_setup.rs": {
+    "base": null,
+    "resident": null,
+    "upstream": "340dd43a3eb95a7032c6cca4c4d816b7c2e86e03b03114fc55fb8fabc71b6d2b"
+  },
+  "codex-rs/model-provider/src/models_endpoint.rs": {
+    "base": "5c75c00677dc412a83cade77528fe1cbaba00c13a3f138957c59a9d3a5aa9581",
+    "resident": "5c75c00677dc412a83cade77528fe1cbaba00c13a3f138957c59a9d3a5aa9581",
+    "upstream": "60baa857bd5cba3c862cdaca5655aabf38ee07f815fd2f159004242187b0b267"
   }
 }
