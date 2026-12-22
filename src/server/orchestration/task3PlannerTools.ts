@@ -31,21 +31,26 @@ export function plannerExecutionSteps(assignment: Parameters<typeof projectTask3
   });
 }
 
-/** Project-scoped read tools under the selected source lease. No result
- * injection, legacy draft writer, Task dispatcher or browser paths are accepted. */
-export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledgeDirectory: string): RegisteredTaskTools {
-  const project = context.pin.project, settings = project.preview.settings;
-  const publicProject = { id: project.executionId, title: settings.title, project: settings.project,
-    allowedPaths: settings.allowedPaths, maxAttempts: settings.maxAttempts, timeLimitMinutes: settings.timeLimitMinutes };
-  const { workflow, policy, roleDefinitions, sources } = resolveExecutionSettings(context.pin.saved.settings, context.pin.choice.projectId);
+export function registeredPlannerSteps(settings: Parameters<typeof resolveExecutionSettings>[0], projectId: string) {
+  const { settingsHash, workflow, policy, roleDefinitions, sources } = resolveExecutionSettings(settings, projectId);
   const bindings = [...sources.project, ...sources.global];
   const roles = roleDefinitions.map(definition => {
     const binding = bindings.find(b => b.role.id === definition.id);
     if (!binding) throw Error("Registered role binding missing");
     return { definition, binding };
   });
+  return { settingsHash, workflow, policy, steps: plannerExecutionSteps({ workflow, policy, roles }) };
+}
+
+/** Project-scoped read tools under the selected source lease. No result
+ * injection, legacy draft writer, Task dispatcher or browser paths are accepted. */
+export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledgeDirectory: string): RegisteredTaskTools {
+  const project = context.pin.project, settings = project.preview.settings;
+  const publicProject = { id: project.executionId, title: settings.title, project: settings.project,
+    allowedPaths: settings.allowedPaths, maxAttempts: settings.maxAttempts, timeLimitMinutes: settings.timeLimitMinutes };
+  const { steps, policy } = registeredPlannerSteps(context.pin.saved.settings, context.pin.choice.projectId);
   const execution = {
-    steps: plannerExecutionSteps({ workflow, policy, roles }),
+    steps,
     configuredTools: policy.tools,
     network: policy.network,
     hostChecks: policy.verificationRequirements,

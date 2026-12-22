@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OfficialTask3Plan } from "../src/server/orchestration/officialTask3Plan.ts";
+import { createExecutionSettings } from "../src/server/orchestration/executionSettings.ts";
+import { task3NativePolicyFixture } from "./helpers/task3NativePolicyFixture.ts";
+import { OfficialTask3Plan, type OfficialPlanInput } from "../src/server/orchestration/officialTask3Plan.ts";
 
 const input = {
   model:"gpt-6.3-astra",effort:"medium",cwd:process.cwd(),profile_id:"walk",steps:["inspect","edit"],
@@ -8,7 +10,7 @@ const input = {
     invariants:["preserve verifier"],acceptance:["pass boundaries"],escalation:["scope conflict"],
     references:[{id:"walk",version:1,sha256:"4".repeat(64)}],maxAttempts:1,timeLimitMinutes:10},
 };
-function setup(fault = "") {
+function setup(fault = "", request: OfficialPlanInput = input) {
   const p = new OfficialTask3Plan(), calls:string[] = [];
   const rpc = { async request(method:string, args:any):Promise<any> {
     calls.push(method);
@@ -22,14 +24,22 @@ function setup(fault = "") {
         isolatedDynamicTools:fault!=="isolation", sandbox:{type:"readOnly",networkAccess:fault==="network"}};
     }
     assert.equal(method,"turn/start");
-    assert.deepEqual(args.outputSchema.required,input.steps);
+    assert.deepEqual(args.outputSchema.required,request.steps ?? ["edit-document"]);
+    if (request.workflow) {
+      const text = args.input[0].text, { execution } = JSON.parse(text);
+      assert.equal(execution.settingsHash,request.workflow.settings.hash);
+      assert.equal(execution.steps[0].filesystem,"read-only");
+      assert.ok(!execution.steps[0].effectiveTools.includes("apply_patch"));
+      assert.deepEqual(execution.hostChecks,["fixed-check"]);
+      assert.doesNotMatch(text,/accountRef|instructions|catalogHash|bindings/);
+    }
     if (fault==="lost") throw Error("missing ack");
-    const text=JSON.stringify(fault==="extra"?{inspect:"read", edit:"write", allowedPaths:["*"]}:{edit:"write",inspect:"read"});
+    const text=JSON.stringify(request.workflow?{"edit-document":"inspect"}:fault==="extra"?{inspect:"read", edit:"write", allowedPaths:["*"]}:{edit:"write",inspect:"read"});
     p.observe("item/completed",{threadId:"t",turnId:fault==="other"?"foreign":"turn",item:{type:fault==="tool"?"commandExecution":"agentMessage",text}});
     if (fault!=="timeout") p.observe("turn/completed",{threadId:"t",turn:{id:"turn",status:"completed"}});
     return {turn:{id:"turn"}};
   }};
-  return {calls,run:()=>p.run(rpc,input,async digest=>{
+  return {calls,run:()=>p.run(rpc,request,async digest=>{
     assert.match(digest,/^[a-f0-9]{64}$/); calls.push("marker");
     if (fault==="marker") throw Error("marker exists");
   },30)};
@@ -52,3 +62,24 @@ for (const fault of ["tool","other","extra","lost","timeout"]) {
     assert.equal(f.calls.filter(m=>m==="turn/start").length,1);
   });
 }
+
+test("registered workflow pins the draft and rejects conflicting or changed settings before RPC",async()=>{
+  const { role, assignment, profile, catalog } = task3NativePolicyFixture({access:"read-only"});
+  const { workflow, policy } = assignment, binding = assignment.roles[0]!.binding;
+  const ref = ({id,version,hash}:{id:string;version:number;hash:string}) => ({id,version,hash});
+  const settings = createExecutionSettings({version:1,previousSettingsHash:null,roles:[role],profiles:[profile],
+    bindings:[binding],workflows:[workflow],policies:[policy],catalogs:[catalog],selectedBindings:[ref(binding)],
+    selections:[{scope:{kind:"global"},planner:ref(role),workflow:ref(workflow),policy:ref(policy)}]});
+  const {steps,...base}=input;
+  const request={...base,workflow:{projectId:"walk",settings}};
+  const result=await setup("",request).run();
+  assert.deepEqual(result.workflowSource,{projectId:"walk",settingsHash:settings.hash});
+  assert.deepEqual(result.proposal.task.implementationPlan,["[edit-document] inspect"]);
+  const conflict=setup("",{...request,steps} as unknown as OfficialPlanInput);
+  await assert.rejects(conflict.run(),/ambiguous/);
+  assert.deepEqual(conflict.calls,[]);
+  settings.hash="0".repeat(64);
+  const changed=setup("",request);
+  await assert.rejects(changed.run(),/hash differs/);
+  assert.deepEqual(changed.calls,[]);
+});

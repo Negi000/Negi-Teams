@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { confirmedExecutionModel } from "../master/appServerClient.ts";
 import type { AppServerTransport } from "../master/appServerTransport.ts";
 import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
+import type { ExecutionSettings } from "./executionSettings.ts";
+import { registeredPlannerSteps } from "./task3PlannerTools.ts";
 
 type Proposal = ReturnType<typeof readTaskPlannerProposal>;
 export type OfficialPlanInput = {
@@ -10,8 +12,23 @@ export type OfficialPlanInput = {
   // The host supplies all scope, reference and budget fields.
   profile_id: string;
   task: Omit<Proposal["task"], "implementationPlan">;
-  steps: string[];
-};
+} & ({ steps: string[]; workflow?: never } |
+  { workflow: { projectId: string; settings: ExecutionSettings }; steps?: never });
+
+// A diagnostic can target a new planner model while retaining the execution
+// roles of an existing T3 snapshot. Never forward the snapshot or its catalog.
+export function officialPlanWorkflow(input: OfficialPlanInput) {
+  if (!Object.hasOwn(input,"workflow")) return { steps: input.steps, execution: undefined };
+  requirePlan(input.workflow && !Object.hasOwn(input,"steps"), "ambiguous workflow");
+  const { projectId, settings } = input.workflow;
+  requirePlan(typeof projectId === "string", "invalid project");
+  const { workflow, policy, settingsHash, steps: rows } = registeredPlannerSteps(settings,projectId);
+  requirePlan(rows.every(row => Array.isArray(row.effectiveTools)), "unconfirmed tool policy");
+  return { steps: rows.map(row => row.id), execution: {
+    projectId, settingsHash, workflowHash: workflow.hash, policyHash: policy.hash,
+    steps: rows, network: policy.network, hostChecks: policy.verificationRequirements,
+  } };
+}
 
 function requirePlan(value: unknown, reason: string): asserts value {
   if (!value) throw Error("Official planner: " + reason);
@@ -61,7 +78,10 @@ export class OfficialTask3Plan {
     beforeSend: (digest: string) => Promise<void>, timeoutMs = 180000) {
     requirePlan(!this.started, "already attempted");
     this.started = true;
-    const { model, effort, cwd, steps, profile_id, task } = structuredClone(input);
+    const snapshot = structuredClone(input);
+    const { model, effort, cwd, profile_id, task } = snapshot;
+    const { steps, execution } = officialPlanWorkflow(snapshot);
+    requirePlan(Array.isArray(steps), "missing workflow");
     requirePlan(steps.length && steps.length <= 20 && new Set(steps).size === steps.length &&
       steps.every(id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,60}$/.test(id)), "invalid workflow");
     const fixed = readTaskPlannerProposal({profile_id,task:{...task,implementationPlan:["pending"]}});
@@ -101,7 +121,7 @@ export class OfficialTask3Plan {
     const outputSchema = {type:"object",additionalProperties:false,required:steps,
       properties:Object.fromEntries(steps.map(step => [step,{type:"string"}]))};
     const { implementationPlan: _pending, ...scope } = fixed.task;
-    const text = JSON.stringify({ task: scope, steps, guidance:"Follow the registered order. Fixed verification is host-only after the last step." });
+    const text = JSON.stringify({ task: scope, steps, execution, guidance:"Follow the registered order. Fixed verification is host-only after the last step." });
     const digest = createHash("sha256").update(JSON.stringify({profile_id,model,effort,text})).digest("hex");
     await beforeSend(digest);
     requirePlan(!this.invalid && !this.terminal && !this.reply, "closed before dispatch");
@@ -121,6 +141,7 @@ export class OfficialTask3Plan {
       return "[" + step + "] " + action.trim();
     });
     const proposal = readTaskPlannerProposal({profile_id,task:{...fixed.task,implementationPlan}});
-    return {schema:"negi-official-plan-preview/1",diagnosticOnly:true,model,effort,digest,threadId:id,turnId:turn,proposal};
+    return {...(execution ? {workflowSource:{projectId:execution.projectId,settingsHash:execution.settingsHash}} : {}),
+      schema:"negi-official-plan-preview/1",diagnosticOnly:true,model,effort,digest,threadId:id,turnId:turn,proposal};
   }
 }

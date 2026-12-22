@@ -6,7 +6,8 @@ import { AppServerTransport } from "../src/server/master/appServerTransport.ts";
 import { WindowsProcessTree, readProcessTreeExitEvidence } from "../src/server/master/windowsProcessTree.ts";
 import { cliEnvironment, codexConnectionArgs, codexInitialize, matchesCodexVersion, probeOfficialCli } from "../src/server/backends/officialCli.ts";
 import { configuredCodexConnection } from "../src/server/orchestration/codexSubscription.ts";
-import { OfficialTask3Plan } from "../src/server/orchestration/officialTask3Plan.ts";
+import { readSavedManagedSubscriptionSelection, assertSavedManagedSubscriptionSelection } from "../src/server/orchestration/codexAccountEnrollment.ts";
+import { OfficialTask3Plan, officialPlanWorkflow } from "../src/server/orchestration/officialTask3Plan.ts";
 
 const [flag,file,out,...extra] = process.argv.slice(2);
 const root = process.env.NEGI_CODEX_CONNECTION_ROOT;
@@ -14,6 +15,9 @@ if (process.platform !== "win32" || flag !== "--send-once" || !root ||
     !file || !out || !isAbsolute(file) || !isAbsolute(out) || extra.length)
   throw Error("Windows: npm run plan:preview -- --send-once <absolute-input.json> <new-output-directory>");
 const input = JSON.parse(await readFile(file,"utf8"));
+officialPlanWorkflow(input);
+const saved = await readSavedManagedSubscriptionSelection(root);
+if (!saved) throw Error("Saved subscription required");
 await mkdir(out);
 if (resolve(out) !== await realpath(out)) throw Error("Output alias");
 const cwd = join(out,"empty"), trustedRoot = join(out,"job");
@@ -23,6 +27,7 @@ try {
   const state = await sub.restoreSavedAccount();
   if (!state.selectedAccount?.ready || !state.setupExecutable || !state.models.some(m =>
     m.model === input.model && m.efforts.includes(input.effort))) throw Error("Selected subscription or model unavailable");
+  await assertSavedManagedSubscriptionSelection(saved,root);
   const executable = state.setupExecutable;
   const probe = await probeOfficialCli("codex",executable);
   if (!probe.ok || (state.cliSelection && state.cliSelection.version !== probe.version)) throw Error("CLI not verified");
@@ -43,6 +48,8 @@ try {
       if (!matchesCodexVersion(hello?.userAgent,probe.version)) throw Error("CLI changed");
       rpc.notify("initialized",{});
       return await plan.run(rpc,{...input,cwd},async digest=>{
+        await assertSavedManagedSubscriptionSelection(saved,root);
+        signal.throwIfAborted();
         const marker = await open(join(out,"dispatch.json"),"wx");
         try {
           await marker.writeFile(JSON.stringify({digest,version:probe.version}));
