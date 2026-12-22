@@ -2,7 +2,7 @@ import { spawn, execFile, type ChildProcessWithoutNullStreams } from "node:child
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve, dirname, delimiter } from "node:path";
 import { promisify } from "node:util";
-import { AppServerTransport, AppServerRemoteError } from "../master/appServerTransport.ts";
+import { AppServerTransport, AppServerRemoteError, AppServerTimeoutError } from "../master/appServerTransport.ts";
 import { confirmedExecutionModel, type CodexModelCapability } from "../master/appServerClient.ts";
 import { TASK3_RUNTIME_PROFILE, verifyTask3RuntimePackage } from "../master/task3RuntimePackage.ts";
 import { enrollManagedSubscriptionAccount, readManagedAccountEnrollment, assertManagedEnrollmentAvailable, ManagedAccountEnrollmentError,
@@ -30,6 +30,8 @@ export type SubscriptionStatus = {
 export interface ManagedSubscriptionSource { readonly schema: "negi-managed-subscription-source/1" }
 export interface ManagedSubscriptionTaskAccount { readonly schema: "negi-managed-subscription-task-account/1" }
 type NativeConnection = { transport: Pick<AppServerTransport, "request" | "notify" | "close">; stop: () => Promise<void> };
+// Keep CLI output, account data and OS paths out of the status response.
+const startupFailure = new WeakMap<NativeConnection, () => string | undefined>();
 const nativeRoots = new WeakMap<object, string>();
 const managedSources = new WeakMap<object, { root: string; signal: AbortSignal; assertActive(): void; savedSelection?: SavedManagedSubscriptionSelection }>();
 const managedTaskAccounts = new WeakMap<object, { enrollment: ManagedAccountEnrollment; signal: AbortSignal; assertActive(): void }>();
@@ -298,22 +300,38 @@ export class CodexSubscriptionConnection {
       this.clearLogin(); this.connection = null;
       if (!this.closed) { this.state.phase = "error"; this.state.account = null; this.state.models = []; }
     } };
+    if (this.state.diagnostic?.stage.startsWith("cli/")) delete this.state.diagnostic;
     const opening = this.options.openTransport ? this.options.openTransport(handlers) : this.openNative(handlers, existingOnly);
     this.opening = opening;
     let owned: NativeConnection | null = null;
+    let stage = "cli/open";
     try {
       const connection = owned = await opening;
       if (this.closed) { await connection.stop(); throw Error("Connection closed during startup"); }
       this.connection = connection;
+      stage = "cli/initialize";
       const init = row(await connection.transport.request("initialize", {
         clientInfo: { name: "negi_teams_connection", title: "Negi-Teams", version: "0.1.0" },
         capabilities: { experimentalApi: false },
       }));
       if (this.closed) throw Error("Connection closed during initialization");
+      stage = "cli/response";
       if (typeof init.userAgent !== "string") throw Error("Unsupported initialize response");
       connection.transport.notify("initialized", {});
       return connection;
-    } catch (error) { this.connection = null; if (owned) await owned.stop(); throw error; }
+    } catch (error) {
+      this.connection = null;
+      if (owned) await owned.stop();
+      if (!this.closed) {
+        const detail = error instanceof AppServerRemoteError ? "remote-rejected" :
+          error instanceof AppServerTimeoutError ? "timeout" :
+          stage === "cli/open" ? "open-failed" : stage === "cli/response" ? "invalid-response" :
+          startupFailure.get(owned!)?.() ?? "transport-closed";
+        this.state.diagnostic = { stage, detail,
+          ...(error instanceof AppServerRemoteError && Number.isSafeInteger(error.code) ? { remoteCode: error.code } : {}) };
+      }
+      throw error;
+    }
     finally { if (this.opening === opening) this.opening = null; }
   }
   private async inspectAccount(existingOnly = false): Promise<void> {
@@ -491,7 +509,20 @@ export class CodexSubscriptionConnection {
     const child: ChildProcessWithoutNullStreams = spawn(this.options.executable, args,
       { cwd: join(root, "smoke"), env, windowsHide: true, stdio: "pipe" });
     const exited = new Promise<void>(yes => { child.once("exit", () => yes()); child.once("error", () => yes()); });
-    child.stderr.on("data", () => {}); // Drain; OAuth/identity-bearing raw diagnostics are not logged.
+    let failure: string | undefined;
+    const classify = (chunk: Buffer) => {
+      if (failure) return;
+      const text = chunk.toString("utf8");
+      if (/unknown feature|unrecognized feature/i.test(text)) failure = "unsupported-feature";
+      else if (/unexpected argument|unrecognized option/i.test(text)) failure = "unsupported-argument";
+      else if (/failed to (load|parse) config|error (loading|parsing) config/i.test(text)) failure = "configuration";
+      else if (/access is denied|permission denied|os error 5\b/i.test(text)) failure = "access-denied";
+    };
+    child.stderr.on("data", classify); // Classify locally, never persist or forward raw stderr.
+    child.once("error", error => {
+      const code = (error as NodeJS.ErrnoException).code;
+      failure = code === "ENOENT" ? "not-found" : code === "EACCES" || code === "EPERM" ? "access-denied" : "spawn-error";
+    });
     const transport = new AppServerTransport(child.stdout, child.stdin, { timeoutMs: 20_000, maxLineBytes: 2 * 1024 * 1024,
       onNotification: handlers.notification, onClose: handlers.closed,
       onServerRequest: id => transport.rejectServerRequest(id, -32601, "Connection checks do not approve tools") });
@@ -501,6 +532,7 @@ export class CodexSubscriptionConnection {
       const timer = setTimeout(() => child.kill(), 3000);
       try { await exited; } finally { clearTimeout(timer); }
     } };
+    startupFailure.set(connection, () => failure ?? (child.exitCode !== null ? "exit-" + child.exitCode : undefined));
     nativeRoots.set(connection, resolve(root)); return connection;
   }
 }

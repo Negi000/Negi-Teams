@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CodexSubscriptionConnection } from "../src/server/orchestration/codexSubscription.ts";
@@ -145,4 +147,48 @@ test("busy requests are rejected and stop cannot be undone by a late check", asy
   await assert.rejects(f.service.login()); await f.service.stop();
   resolve({ account: null, requiresOpenaiAuth: true });
   await assert.rejects(checking); assert.equal(f.service.status().phase, "closed"); assert.equal(f.stopped(), 1);
+});
+
+test("CLI initialization rejection reports only the stage and code and clears on a new check", async t => {
+  let reject = true;
+  const f = fixture({ initialize: () => {
+    if (reject) throw new AppServerRemoteError(-32602, "private-login-url");
+    return { userAgent: "fixture" };
+  } });
+  t.after(() => f.service.stop());
+  await assert.rejects(f.service.check());
+  assert.deepEqual(f.service.status().diagnostic, { stage: "cli/initialize", detail: "remote-rejected", remoteCode: -32602 });
+  assert(!JSON.stringify(f.service.status()).includes("private-login-url"));
+  assert.deepEqual(f.calls.map(c => c.method), ["initialize"]);
+  reject = false;
+  assert.equal((await f.service.check()).diagnostic, undefined);
+});
+
+test("malformed initialization is distinct from a closed CLI transport", async t => {
+  for (const detail of ["invalid-response", "transport-closed"]) {
+    const f = fixture({ initialize: () => {
+      if (detail === "transport-closed") throw Error("private-diagnostic");
+      return { email: "private-diagnostic" };
+    } });
+    t.after(() => f.service.stop());
+    await assert.rejects(f.service.check());
+    assert.deepEqual(f.service.status().diagnostic, { stage: detail === "invalid-response" ? "cli/response" : "cli/initialize", detail });
+    assert(!JSON.stringify(f.service.status()).includes("private-diagnostic"));
+    assert.equal(f.stopped(), 1);
+  }
+});
+
+test("native CLI startup classifies stderr without returning its content", { skip: process.platform === "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "negi-cli-error-"));
+  const executable = join(root, "cli");
+  const service = new CodexSubscriptionConnection({ executable, dataRoot: join(root, "connection") });
+  try {
+    await writeFile(executable, "#!/bin/sh\necho 'error: unexpected argument private-login-url' >&2\nexit 2\n", { mode: 0o700 });
+    await assert.rejects(service.check());
+    assert.deepEqual(service.status().diagnostic, { stage: "cli/initialize", detail: "unsupported-argument" });
+    assert(!JSON.stringify(service.status()).includes("private-login-url"));
+  } finally {
+    await service.stop();
+    await rm(root, { recursive: true, force: true });
+  }
 });
