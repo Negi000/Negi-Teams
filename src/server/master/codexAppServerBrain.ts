@@ -118,6 +118,12 @@ function usageOf(observation: CodexTurnObservation): MasterUsage | null {
       ? contextTokens / contextSize * 100 : null };
 }
 
+export class ModelCatalogMismatch extends Error {
+  constructor(readonly reason: "model" | "effort" | "text") {
+    super("requested " + reason + " unavailable in account catalog");
+  }
+}
+
 export class CodexAppServerBrain implements MasterBrain {
   readonly id = "codex" as const;
   get capabilities(): MasterBrainCapabilities {
@@ -387,9 +393,12 @@ export class CodexAppServerBrain implements MasterBrain {
           throw Error("Codex account changed during catalog observation");
         try { this.options.onCatalogObservation(structuredClone(catalog), accountRef,process.client.executionModelObservation?.()??null); } catch { /* Read-only observer. */ }
       }
-      if (![{model:options.model,effort:this.options.effort},...(this.options.requiredModels??[])].every(role=>catalog.some((model) => model.model === role.model &&
-          model.efforts.includes(role.effort) && model.inputModalities.includes("text")))) {
-        throw new Error("requested model, effort or text input unavailable in account catalog");
+      for (const role of [{ model: options.model, effort: this.options.effort }, ...(this.options.requiredModels ?? [])]) {
+        const candidates = catalog.filter(row => row.model === role.model);
+        if (!candidates.length) throw new ModelCatalogMismatch("model");
+        const matching = candidates.filter(row => row.efforts.includes(role.effort));
+        if (!matching.length) throw new ModelCatalogMismatch("effort");
+        if (!matching.some(row => row.inputModalities.includes("text"))) throw new ModelCatalogMismatch("text");
       }
       this.options.admitModelCatalog?.(structuredClone(catalog), accountRef);
       await this.observeStartup("master-storage-before-thread", async () => this.options.admission?.assertStorageCompatible?.());

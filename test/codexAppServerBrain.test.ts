@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CodexAppServerBrain } from "../src/server/master/codexAppServerBrain.ts";
+import { CodexAppServerBrain, ModelCatalogMismatch } from "../src/server/master/codexAppServerBrain.ts";
 import type { MasterBrainStartOptions, MasterEvent } from "../src/server/master/brain.ts";
 import { MasterSession, type MasterSessionHandlers,
   type MasterUsageSnapshot } from "../src/server/master/session.ts";
@@ -140,11 +140,26 @@ test("read-only catalog observation remains available when a required model disa
       subscriptionOnly:true,accountReference:async()=>"account-"+"a".repeat(64),requiredModels:[{model:"removed-worker",effort:"medium"}],
       onCatalogObservation:(models,account)=>{read++;assert.equal(account,"account-"+"a".repeat(64));assert.equal(models[0].model,"synthetic-astra");models.length=0;throw Error("read-only display observer failed")},
       admitModelCatalog:()=>{admitted++},onModelCatalog:()=>{completed++}});
-    try{await assert.rejects(brain.start(options),/unavailable/);assert.equal(read,1);assert.equal(admitted,0);assert.equal(completed,0);
+    try{await assert.rejects(brain.start(options), (e: unknown) => e instanceof ModelCatalogMismatch && e.reason === "model");assert.equal(read,1);assert.equal(admitted,0);assert.equal(completed,0);
       const messages=(await readFile(wire,"utf8")).trim().split("\n").map(row=>JSON.parse(row));assert.equal(messages.some(q=>["thread/start","thread/resume","turn/start"].includes(q.method)),false);
     }finally{await brain.stop()}
   });
 });
+for (const reason of ["effort", "text"] as const) {
+  test("catalog observation rejects unavailable " + reason + " before opening a thread", async () => {
+    await scheduledBrainFixture(async ({ root, options, admission }) => {
+      await mkdir(root, { recursive: true });
+      const wire = join(root, "catalog-" + reason + ".jsonl");
+      const script = reason === "text" ? accountMetadataFixture.replace('inputModalities:["text"]', 'inputModalities:["image"]') : accountMetadataFixture;
+      const brain = new CodexAppServerBrain({ executable: process.execPath, args: ["-e", script, "stable", wire],
+        effort: reason === "effort" ? "high" : "medium", turnTimeoutMs: 5000, admission });
+      try {
+        await assert.rejects(brain.start(options), (e: unknown) => e instanceof ModelCatalogMismatch && e.reason === reason);
+        assert.doesNotMatch(await readFile(wire, "utf8"), /thread\/start|thread\/resume|turn\/start/);
+      } finally { await brain.stop(); }
+    });
+  });
+}
 test("read-only catalog observation requires a stable account before publishing verified candidates",async()=>{
   await scheduledBrainFixture(async({root,options,admission})=>{
     await mkdir(root,{recursive:true});const wire=join(root,"changed-observation-account.jsonl");let observed=0;

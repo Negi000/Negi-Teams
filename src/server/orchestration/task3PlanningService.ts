@@ -1,5 +1,6 @@
 // Normal planning intake. A durable user request precedes any model activity;
 // retained intent without authoritative terminal evidence is never resent.
+import { ModelCatalogMismatch } from "../master/codexAppServerBrain.ts";
 import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
@@ -506,10 +507,14 @@ export class Task3PlanningService {
         session = await this.options.createSession(job.intent.choice, account, residentChoice);
         if (!this.writable() || signal.aborted) throw Error("Planning admission closed");
         await session.start();
-      } catch {
+      } catch (error) {
         // Session startup may open or resume a thread, but has no request body.
         // Once send() is attempted, this proof can no longer be issued here.
         await this.finishBeforePlanner(job.intent);
+        if (error instanceof ModelCatalogMismatch) {
+          // Do not expose raw provider errors, account details or the request body.
+          console.warn("[Task3] planner catalog mismatch", job.intent.requestId, error.reason);
+        }
         return;
       }
       if (!this.writable() || signal.aborted) {
