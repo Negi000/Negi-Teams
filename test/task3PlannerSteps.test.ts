@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRoleDefinition, createWorkflowTemplate } from "../src/server/orchestration/executionAssignment.ts";
-import { plannerStepSummary } from "../src/server/orchestration/task3PlannerTools.ts";
+import { task3NativePolicyFixture } from "./helpers/task3NativePolicyFixture.ts";
+import { plannerExecutionSteps, plannerStepSummary } from "../src/server/orchestration/task3PlannerTools.ts";
 
 test("planner sees the registered inspection before editing even when roles were saved in reverse order", () => {
   const shared = { version: 1, requiredInputModalities: ["text"], requiredCapabilities: ["interrupt"] };
@@ -32,4 +33,13 @@ test("planner sees the registered inspection before editing even when roles were
   ]);
   assert.throws(() => plannerStepSummary({ ...workflow, steps: workflow.steps.map(step =>
     step.id === "inspect" ? { ...step, dependsOn: ["edit"] } : step) }, [inspect, edit]), /cyclic/);
+});
+
+test("planner reports the approved tool ceiling and distinguishes no tools from unknown adapters", () => {
+  const tools = (options: Parameters<typeof task3NativePolicyFixture>[0]) =>
+    plannerExecutionSteps(task3NativePolicyFixture(options).config.assignment)[0]!.effectiveTools;
+  assert.deepEqual(tools({ access: "read-only" }), ["exec_command", "view_image", "write_stdin"]);
+  assert.deepEqual(tools({ access: "read-only", policy: { tools: [] } }), []);
+  assert.deepEqual(tools({ policy: { tools: ["apply_patch"] } }), ["apply_patch"]);
+  assert.equal(tools({ adapterVersion: "negi-codex-adapter.1" }), undefined);
 });

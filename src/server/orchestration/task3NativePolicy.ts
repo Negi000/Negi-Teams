@@ -43,7 +43,9 @@ function localWindowsPath(path: string) {
       !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])$/i.test(part.split(".", 1)[0]!), "native checkout path codec unsupported");
   }
 }
-export function projectTask3NativeTools(assignment: TypedTaskExecutionConfig["assignment"], role: TypedTaskExecutionConfig["assignment"]["roles"][number]) {
+type ToolAssignment = TypedTaskExecutionConfig["assignment"];
+type ToolRole = Pick<ToolAssignment["roles"][number], "definition" | "binding">;
+export function projectTask3NativeTools(assignment: Pick<ToolAssignment, "workflow" | "policy"> & { roles: ToolRole[] }, role: ToolRole) {
   const profile = role.binding.profile;
   if (profile.adapterId !== TASK3_NATIVE_CODEC.adapterId || profile.adapterVersion !== TASK3_NATIVE_CODEC.adapterVersion ||
     profile.providerId !== TASK3_NATIVE_CODEC.providerId) return undefined;

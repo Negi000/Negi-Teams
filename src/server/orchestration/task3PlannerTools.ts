@@ -8,6 +8,7 @@ import { task3PlannerToolDefinitions, type RegisteredTaskTools } from "./taskDis
 import { taskKnowledgeProofRef } from "./taskContractStaging.ts";
 import type { Task3PlannerAdapterContext } from "./task3PlannerSession.ts";
 import type { WorkflowTemplateVersion, RoleDefinitionVersion } from "./executionAssignment.ts";
+import { projectTask3NativeTools } from "./task3NativePolicy.ts";
 import { orderedWorkflowSteps } from "./task3Workflow.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 const exec = promisify(execFile);
@@ -21,19 +22,35 @@ export function plannerStepSummary(workflow: WorkflowTemplateVersion, roles: rea
   });
 }
 
+export function plannerExecutionSteps(assignment: Parameters<typeof projectTask3NativeTools>[0]) {
+  const { workflow, roles } = assignment;
+  return plannerStepSummary(workflow, roles.map(role => role.definition)).map(step => {
+    const role = roles.find(r => r.definition.id === step.roleId)!;
+    const effectiveTools = projectTask3NativeTools(assignment, role);
+    return { ...step, effectiveTools };
+  });
+}
+
 /** Project-scoped read tools under the selected source lease. No result
  * injection, legacy draft writer, Task dispatcher or browser paths are accepted. */
 export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledgeDirectory: string): RegisteredTaskTools {
   const project = context.pin.project, settings = project.preview.settings;
   const publicProject = { id: project.executionId, title: settings.title, project: settings.project,
     allowedPaths: settings.allowedPaths, maxAttempts: settings.maxAttempts, timeLimitMinutes: settings.timeLimitMinutes };
-  const { workflow, policy, roleDefinitions } = resolveExecutionSettings(context.pin.saved.settings, context.pin.choice.projectId);
+  const { workflow, policy, roleDefinitions, sources } = resolveExecutionSettings(context.pin.saved.settings, context.pin.choice.projectId);
+  const bindings = [...sources.project, ...sources.global];
+  const roles = roleDefinitions.map(definition => {
+    const binding = bindings.find(b => b.role.id === definition.id);
+    if (!binding) throw Error("Registered role binding missing");
+    return { definition, binding };
+  });
   const execution = {
-    steps: plannerStepSummary(workflow, roleDefinitions),
+    steps: plannerExecutionSteps({ workflow, policy, roles }),
     configuredTools: policy.tools,
     network: policy.network,
     hostChecks: policy.verificationRequirements,
     guidance: "実行計画は依存関係（dependsOn）を満たす順序（position）で示し、各工程の先頭に工程IDを明記してください。" +
+      "effectiveTools は工程ごとの許可上限です。ツール不使用の指示と設定による禁止を区別してください。" +
       "編集より前の確認担当は編集結果を確認できません。未登録の事後レビューや追加工程を割り当てないでください。" +
       "後で実行する各担当には、登録済みの工程、ファイル権限、ツールで行える作業だけを割り当ててください。" +
       "固定検証は作業結果が返った後にホスト側で実行するため、担当の手順や中断条件に、担当自身が固定検証を実行することを含めないでください。" +
