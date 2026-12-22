@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
 import { CodexSubscriptionConnection } from "../src/server/orchestration/codexSubscription.ts";
 import { AppServerRemoteError } from "../src/server/master/appServerTransport.ts";
 
+const dataRoot = "D:\\synthetic-subscription";
 const model = { model: "fixture-model", displayName: "Fixture model", defaultReasoningEffort: "low", isDefault: true,
   supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }] };
 function fixture(overrides: Record<string, (params: unknown) => unknown | Promise<unknown>> = {}, timeout = 100, executable = "unused") {
   const calls: { method: string; params: unknown }[] = [];
   let notice!: (method: string, params: unknown) => void, stopped = 0, opens = 0;
-  const service = new CodexSubscriptionConnection({ executable, dataRoot: "D:\\synthetic-subscription", smokeTimeoutMs: timeout,
+  const service = new CodexSubscriptionConnection({ executable, dataRoot, smokeTimeoutMs: timeout,
     openTransport: async handlers => {
       notice = handlers.notification; opens++;
       return { transport: { request: async (method, params) => {
@@ -18,7 +20,7 @@ function fixture(overrides: Record<string, (params: unknown) => unknown | Promis
         if (method === "account/read") return { account: { type: "chatgpt", planType: "plus", email: "must-not-leak@example.invalid" }, requiresOpenaiAuth: true };
         if (method === "model/list") return { data: [model], nextCursor: null };
         if (method === "thread/start") return { thread: { id: "thread-1" }, model: model.model, modelProvider: "openai",
-          cwd: "D:\\synthetic-subscription\\smoke", approvalPolicy: "never", sandbox: { type: "readOnly" } };
+          cwd: join(dataRoot, "smoke"), approvalPolicy: "never", sandbox: { type: "readOnly" } };
         if (method === "turn/start") {
           // Completion before acknowledgement must remain scoped to its turn.
           notice("turn/completed", { threadId: "unrelated", turn: { id: "turn-1", status: "failed", items: [] } });
@@ -88,10 +90,17 @@ test("one fixed smoke uses exact returned model/effort, read-only ephemeral cwd,
   const start = f.calls.find(c => c.method === "thread/start")!.params as Record<string, unknown>;
   assert.equal(start.model, model.model); assert.equal(start.modelProvider, "openai");
   assert.equal(start.ephemeral, true); assert.equal(start.sandbox, "read-only");
-  assert.equal(start.cwd, "D:\\synthetic-subscription\\smoke");
+  assert.equal(start.cwd, join(dataRoot, "smoke"));
   for (const experimental of ["runtimeWorkspaceRoots", "allowProviderModelFallback", "environments"]) assert(!(experimental in start));
   assert.equal((f.calls.find(c => c.method === "turn/start")!.params as Record<string, unknown>).effort, "low");
   assert.equal(f.calls.filter(c => c.method === "turn/start").length, 1);
+});
+test("a different smoke directory blocks inference even when the model and policy match", async t => {
+  const f = fixture({ "thread/start": () => ({ thread: { id: "thread-1" }, model: model.model, modelProvider: "openai",
+    cwd: join(dataRoot, "other"), approvalPolicy: "never", sandbox: { type: "readOnly" } }) });
+  t.after(() => f.service.stop());
+  assert.equal((await f.service.smoke(model.model)).smoke?.outcome, "failed");
+  assert(!f.calls.some(c => c.method === "turn/start"));
 });
 test("a model/provider/policy mismatch never starts the inference turn", async t => {
   const f = fixture({ "thread/start": () => ({ thread: { id: "thread-1" }, model: "another-model", modelProvider: "openai" }) });
