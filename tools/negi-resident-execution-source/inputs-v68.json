@@ -668,5 +668,10 @@
     "base": null,
     "resident": null,
     "upstream": "b72dd8d66257f6e51a50a81a47721919fa2fc75ec2abbefaee66a7a990e2f9c2"
+  },
+  "codex-rs/login/src/auth/storage_commit.rs": {
+    "base": null,
+    "resident": null,
+    "upstream": "d90ba6c0fb21f36a289c04b0139ef8f69457a6ba644b83d258b5dd1215785f59"
   }
 }

@@ -156,11 +156,11 @@ The V67 file inventory digest was
 python3 /path/to/stage-v68.py --base base --resident source-a2 --upstream upstream --output review-v68
 ```
 
-The script checks 133 changed Rust and TOML paths plus the upstream file
-that now holds provider auth tests. It writes
+The script checks 133 changed Rust and TOML paths plus the upstream provider
+auth tests and storage commit module. It writes
 a sparse delta to a new directory, keeps conflicts separate and exits 2 for
 unresolved merges. Inspect report.json and manually review even clean merges.
-The staged delta has 73 candidates and 169 conflicts in 61 other files.
+The staged delta has 75 candidates and 152 conflicts in 60 other files.
 This inventory excludes lockfile, packaging, deletion and build-system review.
 
 The catalog patch covers both picker and background entry points. Metadata-only
@@ -172,8 +172,16 @@ The auth patch moves five resident tests into the split provider test file,
 leaves upstream refresh tests in place and ports guards on login, callback,
 exchange and persistence. The resident header adapter reads the cached identity
 and inherits the default no-refresh response to HTTP 401. Custom catalog URLs
-and credential files are rejected. The provider routing, manager and storage
-merges remain unresolved. The adapter has not been built or tested in Rust.
+and credential files are rejected. The storage patch rechecks the installed source
+on each committed read, including managers created before policy installation.
+It rejects write locks before any sidecar creation and exposes a single active
+record to saved-session queries. A fresh-process test covers both an existing
+handle and a newly opened handle using temporary synthetic data.
+
+The provider routing and auth manager merges remain unresolved. The Rust
+changes have not been built or tested. Tree-sitter parsed the two patched
+storage files. The existing debug attribute in app-server/src/main.rs also
+produced a parser diagnostic on the unmodified 0.179.0 source.
 Two independent staging runs produced identical reports.
 
 Before registration, resolve the remaining source changes, audit credential

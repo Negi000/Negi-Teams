@@ -1,0 +1,363 @@
+--- a/codex-rs/login/src/auth/storage.rs
++++ b/codex-rs/login/src/auth/storage.rs
+@@ -180,4 +180,5 @@
+ 
+ pub(super) fn delete_file_if_exists(codex_home: &Path) -> std::io::Result<bool> {
++    reject_resident_storage_mutation()?;
+     let auth_file = get_auth_file(codex_home);
+     match std::fs::remove_file(&auth_file) {
+@@ -337,4 +338,9 @@
+     /// Attempt to read and parse the `auth.json` file in the given `CODEX_HOME` directory.
+     fn read_record<T: serde::de::DeserializeOwned>(&self, auth_file: &Path) -> std::io::Result<T> {
++        if crate::negi_subscription::resident_credential_policy().is_some()
++            || crate::negi_subscription::task_source_home().is_some()
++        {
++            return Err(crate::negi_subscription::resident_auth_read_error("unbound file read"));
++        }
+         let mut file = File::open(auth_file)?;
+         let mut contents = String::new();
+@@ -351,4 +357,7 @@
+     #[cfg(test)]
+     pub(super) fn try_read_auth_json(&self, path: &Path) -> std::io::Result<AuthDotJson> {
++        if let Some(result) = isolated_load(AuthCredentialsStoreMode::File) {
++            return result?.ok_or_else(|| crate::negi_subscription::resident_auth_read_error("read"));
++        }
+         self.read_record(path)
+     }
+@@ -365,4 +374,5 @@
+ 
+     fn write(&self, auth_dot_json: &impl Serialize) -> std::io::Result<()> {
++        reject_resident_storage_mutation()?;
+         let auth_file = storage_file::resolve_auth_file(get_auth_file(&self.codex_home))?;
+         let parent = auth_file
+@@ -929,4 +939,176 @@
+ }
+ 
++const MAX_TASK_AUTH_BYTES: u64 = 1024 * 1024;
++
++/// Read-only auth storage for a Task host's pinned source home.
++///
++/// Task credentials are intentionally kept outside the runtime home. Only the
++/// file backend can read the pinned source file; all other modes fail closed so
++/// they cannot consult ephemeral or keyring credentials.
++#[derive(Clone, Debug)]
++struct TaskAuthStorage {
++    mode: AuthCredentialsStoreMode,
++    source_home: PathBuf,
++}
++
++impl TaskAuthStorage {
++    fn new(mode: AuthCredentialsStoreMode, source_home: PathBuf) -> Self {
++        Self { mode, source_home }
++    }
++
++    fn denied(operation: &'static str) -> std::io::Error {
++        std::io::Error::new(
++            std::io::ErrorKind::PermissionDenied,
++            format!("task credential source is read-only; {operation} is denied"),
++        )
++    }
++
++    fn load_source_file(&self) -> std::io::Result<Option<AuthDotJson>> {
++        if let Some(result) = resident_storage_load(AuthCredentialsStoreMode::File) {
++            return result;
++        }
++        let auth_file = get_auth_file(&self.source_home);
++        let metadata = match std::fs::symlink_metadata(&auth_file) {
++            Ok(metadata) => metadata,
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
++            Err(error) => return Err(error),
++        };
++        let file_type = metadata.file_type();
++        if file_type.is_symlink() {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidData,
++                "task credential source must not be a symlink",
++            ));
++        }
++        if !file_type.is_file() {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidData,
++                "task credential source must be a regular file",
++            ));
++        }
++        if metadata.len() > MAX_TASK_AUTH_BYTES {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidData,
++                "task credential source exceeds the 1 MiB limit",
++            ));
++        }
++
++        let file = File::open(&auth_file)?;
++        let mut contents = Vec::new();
++        file.take(MAX_TASK_AUTH_BYTES + 1)
++            .read_to_end(&mut contents)?;
++        if contents.len() as u64 > MAX_TASK_AUTH_BYTES {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidData,
++                "task credential source exceeds the 1 MiB limit",
++            ));
++        }
++
++        serde_json::from_slice(&contents)
++            .map(Some)
++            .map_err(|error| storage_error::with_context("failed to parse task auth source", error))
++    }
++}
++
++impl AuthStorageBackend for TaskAuthStorage {
++    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
++        if let Some(result) = resident_storage_load(self.mode) {
++            return result;
++        }
++        match self.mode {
++            AuthCredentialsStoreMode::File => self.load_source_file(),
++            AuthCredentialsStoreMode::Ephemeral => Ok(None),
++            AuthCredentialsStoreMode::Keyring | AuthCredentialsStoreMode::Auto => {
++                Err(Self::denied("loading keyring or auto credentials"))
++            }
++        }
++    }
++
++    fn save(&self, _auth: &AuthDotJson) -> std::io::Result<()> {
++        reject_resident_storage_mutation()?;
++        Err(Self::denied("saving credentials"))
++    }
++
++    fn delete_for_logout(&self, _grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool> {
++        reject_resident_storage_mutation()?;
++        Err(Self::denied("deleting credentials"))
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++struct ResidentAuthStorage {
++    mode: AuthCredentialsStoreMode,
++}
++
++impl AuthStorageBackend for ResidentAuthStorage {
++    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
++        resident_storage_load(self.mode).unwrap_or_else(|| {
++            Err(std::io::Error::other(
++                "resident credential policy is unavailable",
++            ))
++        })
++    }
++
++    fn save(&self, _auth: &AuthDotJson) -> std::io::Result<()> {
++        Err(crate::negi_subscription::resident_auth_mutation_error(
++            "save",
++        ))
++    }
++
++    fn delete_for_logout(&self, _grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool> {
++        Err(crate::negi_subscription::resident_auth_mutation_error(
++            "delete",
++        ))
++    }
++}
++
++fn load_resident_auth() -> std::io::Result<Option<AuthDotJson>> {
++    let Some(bytes) = crate::negi_subscription::read_resident_credential_bytes()? else {
++        return Ok(None);
++    };
++    serde_json::from_slice(&bytes)
++        .map(Some)
++        .map_err(|error| storage_error::with_context("failed to parse resident auth source", error))
++}
++
++fn resident_storage_load(
++    mode: AuthCredentialsStoreMode,
++) -> Option<std::io::Result<Option<AuthDotJson>>> {
++    let policy = crate::negi_subscription::resident_credential_policy()?;
++    if mode != AuthCredentialsStoreMode::File {
++        return Some(Err(crate::negi_subscription::resident_auth_read_error(
++            "load credentials from a non-file store",
++        )));
++    }
++    match policy {
++        crate::negi_subscription::ResidentCredentialPolicy::Disabled => Some(Ok(None)),
++        crate::negi_subscription::ResidentCredentialPolicy::ReadOnlyFile => {
++            Some(load_resident_auth())
++        }
++    }
++}
++
++// A manager can predate policy installation. Recheck the source at each
++// committed read, including grant and saved-account queries.
++fn isolated_load(mode: AuthCredentialsStoreMode) -> Option<std::io::Result<Option<AuthDotJson>>> {
++    if let Some(result) = resident_storage_load(mode) {
++        return Some(result);
++    }
++    let home = crate::negi_subscription::task_source_home()?;
++    Some(TaskAuthStorage::new(mode, home.to_path_buf()).load())
++}
++
++fn reject_resident_storage_mutation() -> std::io::Result<()> {
++    if crate::negi_subscription::task_source_home().is_some() {
++        return Err(TaskAuthStorage::denied("modify"));
++    }
++    if crate::negi_subscription::resident_credential_policy().is_some() {
++        return Err(crate::negi_subscription::resident_auth_mutation_error(
++            "modify",
++        ));
++    }
++    Ok(())
++}
++
+ pub(super) fn create_auth_storage(
+     codex_home: PathBuf,
+@@ -944,4 +1126,11 @@
+     keyring_backend_kind: AuthKeyringBackendKind,
+ ) -> Arc<CommittedStorage> {
++    if crate::negi_subscription::resident_credential_policy().is_some() {
++        return storage_commit::wrap(Arc::new(ResidentAuthStorage { mode }), codex_home, mode);
++    }
++    if let Some(source) = crate::negi_subscription::task_source_home() {
++        let storage = Arc::new(TaskAuthStorage::new(mode, source.to_path_buf()));
++        return storage_commit::wrap(storage, codex_home, mode);
++    }
+     let commit_home = codex_home.clone();
+     let storage: Arc<dyn AuthStorageBackend> = match mode {
+@@ -987,2 +1176,66 @@
+ #[path = "storage_tests.rs"]
+ mod tests;
++
++#[cfg(test)]
++#[path = "task_storage_tests.rs"]
++mod task_storage_tests;
++
++#[cfg(test)]
++#[path = "storage_resident_tests.rs"]
++mod storage_resident_tests;
++
++#[cfg(test)]
++mod isolated_commit_tests {
++    use super::*;
++
++    #[test]
++    fn task_storage_rechecks_old_handles_before_lock_or_saved_login_access() -> anyhow::Result<()> {
++        // Installation is process-global. Never change the parent test runner.
++        const CHILD: &str = "NEGI_TEST_ISOLATED_STORAGE_CHILD";
++        if std::env::var_os(CHILD).is_none() {
++            let name = std::thread::current().name().expect("named test").to_owned();
++            let output = std::process::Command::new(std::env::current_exe()?)
++                .args(["--exact", &name])
++                .env(CHILD, "1")
++                .output()?;
++            assert!(output.status.success());
++            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
++            return Ok(());
++        }
++
++        let temp = tempfile::tempdir()?;
++        let source = temp.path().join("pinned");
++        let runtime = temp.path().join("runtime");
++        std::fs::create_dir(&source)?;
++        let bytes = br#"{"OPENAI_API_KEY":null}"#;
++        std::fs::write(get_auth_file(&source), bytes)?;
++        let open = || create_auth_storage(
++            runtime.clone(),
++            AuthCredentialsStoreMode::File,
++            AuthKeyringBackendKind::default(),
++        );
++        let prior = open();
++        prior.saved_accounts.set_enabled(true);
++        crate::negi_subscription::install_task_source(source.clone())?;
++        for storage in [prior, open()] {
++            assert!(!storage.saved_accounts_enabled());
++            let record = storage.load()?.expect("pinned record");
++            assert_eq!(storage.load_account_grant()?, Some(record.clone()));
++            let doc = storage.sessions()?.expect("one account");
++            assert_eq!(doc.active.auth, record);
++            assert!(doc.other_sessions.is_empty());
++            assert!(storage.lock().is_err());
++            assert!(storage.lock_for_write().is_err());
++            assert!(storage.save(&record).is_err());
++            assert!(storage.compare_and_save(&record, &record).is_err());
++            assert!(storage.edit_sessions(&mut |_| panic!("edit reached")).is_err());
++            assert!(storage.delete().is_err());
++            assert!(storage.delete_for_logout(Some(&mut Vec::new())).is_err());
++            assert!(storage.inactive_grants_for_logout().is_err());
++        }
++        assert!(!runtime.exists());
++        assert_eq!(std::fs::read(get_auth_file(&source))?, bytes);
++        assert_eq!(std::fs::read_dir(source)?.count(), 1);
++        Ok(())
++    }
++}
+--- a/codex-rs/login/src/auth/storage_commit.rs
++++ b/codex-rs/login/src/auth/storage_commit.rs
+@@ -63,4 +63,5 @@
+ impl CommittedStorage {
+     pub(in crate::auth) fn lock(&self) -> std::io::Result<Option<File>> {
++        reject_resident_storage_mutation()?;
+         if self.mode == AuthCredentialsStoreMode::Ephemeral {
+             return Ok(None);
+@@ -109,4 +110,5 @@
+         &self,
+     ) -> std::io::Result<(std::sync::MutexGuard<'static, ()>, Option<File>)> {
++        reject_resident_storage_mutation()?;
+         self.inner.lock_for_write()
+     }
+@@ -125,4 +127,9 @@
+ 
+     pub(in crate::auth) fn saved_accounts_enabled(&self) -> bool {
++        if crate::negi_subscription::resident_credential_policy().is_some()
++            || crate::negi_subscription::task_source_home().is_some()
++        {
++            return false;
++        }
+         self.mode != AuthCredentialsStoreMode::Ephemeral
+             && self.saved_accounts.decision() == Some(true)
+@@ -130,16 +137,26 @@
+ 
+     pub(in crate::auth) fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
++        if let Some(result) = isolated_load(self.mode) {
++            return result;
++        }
+         self.inner.load_active(self.saved_accounts_enabled())
+     }
+ 
+     pub(in crate::auth) fn load_account_grant(&self) -> std::io::Result<Option<AuthDotJson>> {
++        if let Some(result) = isolated_load(self.mode) {
++            return result;
++        }
+         self.inner.load_account_grant()
+     }
+ 
+     pub(in crate::auth) fn sessions(&self) -> std::io::Result<Option<AuthDocument>> {
++        if let Some(result) = isolated_load(self.mode) {
++            return result.map(|auth| auth.map(AuthDocument::single));
++        }
+         self.inner.load_sessions(self.saved_accounts_enabled())
+     }
+ 
+     pub(in crate::auth) fn inactive_grants_for_logout(&self) -> std::io::Result<Vec<AuthDotJson>> {
++        reject_resident_storage_mutation()?;
+         Ok(self
+             .inner
+@@ -153,4 +170,5 @@
+     // Startup recovery can delete the entire store, including hidden logins.
+     pub(in crate::auth) fn safe_to_auto_logout(&self) -> std::io::Result<bool> {
++        reject_resident_storage_mutation()?;
+         // Retry a transient keyring failure before choosing a recovery action.
+         let document = self
+@@ -239,4 +257,5 @@
+         auth: &AuthDotJson,
+     ) -> std::io::Result<()> {
++        reject_resident_storage_mutation()?;
+         let preserve_sessions = expected.resolved_mode() == AuthMode::Chatgpt
+             && auth.resolved_mode() == AuthMode::Chatgpt
+@@ -265,4 +284,5 @@
+         grants: Option<&mut Vec<AuthDotJson>>,
+     ) -> std::io::Result<bool> {
++        reject_resident_storage_mutation()?;
+         if grants.is_none() {
+             return self.delete();
+@@ -272,4 +292,5 @@
+     }
+     pub(in crate::auth) fn delete(&self) -> std::io::Result<bool> {
++        reject_resident_storage_mutation()?;
+         // A missing file-store directory contains no credentials to delete.
+         // Linearize this no-op before any concurrent creator, without creating
