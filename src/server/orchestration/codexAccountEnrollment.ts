@@ -14,7 +14,7 @@ import { ACCOUNT_RUNTIME_PROFILE, accountRuntimeLocation, assertExternalAccountR
 import { captureCredentialHomeBinding, assertCredentialHomeBindingUnchanged } from "../master/credentialHomeBinding.ts";
 import { WindowsProcessTree, bindWindowsRootConnection, verifyWindowsRootConnection,
   revokeWindowsRootConnection, readProcessTreeExitEvidence } from "../master/windowsProcessTree.ts";
-import { WINDOWS_ATTESTED_SUPERVISOR, windowsLaunchPathIdentity } from "../master/windowsRootAttestation.ts";
+import { WINDOWS_ATTESTED_SUPERVISOR, verifyWindowsSupervisorImage, windowsLaunchPathIdentity } from "../master/windowsRootAttestation.ts";
 import { windowsJobSource } from "../master/windowsJobSource.ts";
 import { AppServerTransport, AppServerRemoteError } from "../master/appServerTransport.ts";
 import { assertAccountInitialization, parseAccountIdentityResponse, isPassiveInitializationNotice } from "../master/accountIdentityResponse.ts";
@@ -192,6 +192,9 @@ export async function enrollManagedSubscriptionAccount(value: ManagedSubscriptio
     stage = "authority";
     const authorityState = await protectedAuthority(managed.root, !!managed.savedSelection), authority = authorityState.authority; alive();
     stage = "package"; const runtimePackage = await verifyAccountRuntimePackage(); alive();
+    // Check before reserving a run so an OS update does not look like a lost child.
+    stage = "supervisor-image"; await verifyWindowsSupervisorImage(); alive();
+    stage = "workspace";
     const runs = join(managed.root, "runs");
     try { await mkdir(runs); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
     await directoryChain(runs); alive();

@@ -88,13 +88,18 @@ export function assertWindowsAttestedArguments(args: unknown): asserts args is s
       Buffer.byteLength(JSON.stringify(args)) > 4096) throw Error("Attested launch arguments invalid");
 }
 
+/** Preflight is diagnostic only. The launch must always recheck the image. */
+export async function verifyWindowsSupervisorImage() {
+  const image = await readFile(WINDOWS_ATTESTED_SUPERVISOR.executable);
+  if (createHash("sha256").update(image).digest("hex") !== WINDOWS_ATTESTED_SUPERVISOR.sha256)
+    throw Error("Fixed Windows supervisor image changed; revalidation required");
+}
+
 /** The fixed OS host executes only this module's compressed in-memory source.
  * Configuration/private key goes exclusively to its owned anonymous stdin. */
 export async function attestedSupervisorCommand(source: string, pipeName: string) {
   if (!/^negi-job-[a-f0-9-]{36}$/.test(pipeName)) throw Error("Supervisor pipe name invalid");
-  const image = await readFile(WINDOWS_ATTESTED_SUPERVISOR.executable);
-  if (createHash("sha256").update(image).digest("hex") !== WINDOWS_ATTESTED_SUPERVISOR.sha256)
-    throw Error("Fixed Windows supervisor image changed; revalidation required");
+  await verifyWindowsSupervisorImage();
   const compressed = gzipSync(Buffer.from(source), { level: 9 }).toString("base64");
   const script = `$ErrorActionPreference='Stop'
 try {
