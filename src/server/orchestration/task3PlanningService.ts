@@ -16,6 +16,7 @@ import type { Task3PlannerSession } from "./task3PlannerSession.ts";
 import type { Task3PlannerChoice, Task3PlannerSourceProvenance } from "./task3PlannerSourceProvenance.ts";
 import { task3PlannerMasterId } from "./task3PlannerOwners.ts";
 import { sameTask3PlannerProject } from "./task3PlannerGeneration.ts";
+import { inspectOfficialPlanningRequest } from "./task3OfficialPlanning.ts";
 import { task3PlannerInput } from "./task3PlannerSourceEvidence.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
@@ -305,6 +306,10 @@ export class Task3PlanningService {
     }
     return this.serialize(input.requestId, () => this.admit(input, source, approved));
   }
+  inspectOfficialRequest(projectId: string, requestId: string) {
+    return inspectOfficialPlanningRequest(this.options.configuration,this.requests,projectId,requestId);
+  }
+
   async originalRequest(projectId:string, requestId:string) {
     const intent=await this.requests.read(requestId);
     check(intent && intent.choice.projectId===projectId, "original planning request unavailable");

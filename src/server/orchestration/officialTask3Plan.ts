@@ -7,17 +7,18 @@ import type { ExecutionSettings } from "./executionSettings.ts";
 import { registeredPlannerSteps } from "./task3PlannerTools.ts";
 
 type Proposal = ReturnType<typeof readTaskPlannerProposal>;
+type WorkflowInput = { steps: string[]; workflow?: never } |
+  { workflow: { projectId: string; settings: ExecutionSettings }; steps?: never };
 export type OfficialPlanInput = {
   model: string; effort: string; cwd: string;
   // The host supplies all scope, reference and budget fields.
   profile_id: string;
   task: Omit<Proposal["task"], "implementationPlan">;
-} & ({ steps: string[]; workflow?: never } |
-  { workflow: { projectId: string; settings: ExecutionSettings }; steps?: never });
+} & WorkflowInput;
 
 // A diagnostic can target a new planner model while retaining the execution
 // roles of an existing T3 snapshot. Never forward the snapshot or its catalog.
-export function officialPlanWorkflow(input: OfficialPlanInput) {
+export function officialPlanWorkflow(input: WorkflowInput) {
   if (!Object.hasOwn(input,"workflow")) return { steps: input.steps, execution: undefined };
   requirePlan(input.workflow && !Object.hasOwn(input,"steps"), "ambiguous workflow");
   const { projectId, settings } = input.workflow;
