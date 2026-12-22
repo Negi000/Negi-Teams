@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve, dirname, delimiter } from "node:path";
 import { promisify } from "node:util";
 import { AppServerTransport, AppServerRemoteError, AppServerTimeoutError } from "../master/appServerTransport.ts";
+import { cliEnvironment, codexConnectionArgs, codexInitialize, matchesCodexVersion, selectCodexConnection } from "../backends/officialCli.ts";
 import { confirmedExecutionModel, type CodexModelCapability } from "../master/appServerClient.ts";
 import { TASK3_RUNTIME_PROFILE, verifyTask3RuntimePackage } from "../master/task3RuntimePackage.ts";
 import { enrollManagedSubscriptionAccount, readManagedAccountEnrollment, assertManagedEnrollmentAvailable, ManagedAccountEnrollmentError,
@@ -25,6 +26,7 @@ export type SubscriptionStatus = {
   diagnostic?: { stage: string; remoteCode?: number; detail: string };
   selectedAccount?: { ready: true; selectionRef: string };
   setupExecutable?: string;
+  cliSelection?: Pick<Awaited<ReturnType<typeof selectCodexConnection>>, "version" | "decision">;
   startupRestore?: "checking" | "ready" | "not-saved" | "held";
 };
 export interface ManagedSubscriptionSource { readonly schema: "negi-managed-subscription-source/1" }
@@ -51,6 +53,8 @@ export function readManagedSubscriptionSource(value: ManagedSubscriptionSource) 
 }
 export interface SubscriptionConnectionOptions {
   executable: string;
+  /** Optional operator-approved upgrade. Never supplied by a participant or HTTP request. */
+  candidateExecutable?: string;
   dataRoot: string;
   /** In-memory transport seam for protocol tests; never accepted from HTTP. */
   openTransport?: (handlers: {
@@ -85,12 +89,14 @@ export class CodexSubscriptionConnection {
   private selectedWorkAbort: AbortController | null = null;
   private selectedWorkUncertain = false;
   private opening: Promise<NativeConnection> | null = null;
+  private selection?: Awaited<ReturnType<typeof selectCodexConnection>>;
   private readonly options: SubscriptionConnectionOptions;
   constructor(options: SubscriptionConnectionOptions) { this.options = Object.freeze({ ...options }); }
   status(): SubscriptionStatus {
     const status = structuredClone(this.state);
     if (status.phase === "ready" && status.account === "chatgpt" && status.models.length && isAbsolute(this.options.executable))
-      status.setupExecutable = resolve(this.options.executable);
+      status.setupExecutable = resolve(this.selection?.executable ?? this.options.executable);
+    if (this.selection) status.cliSelection = { version: this.selection.version, decision: this.selection.decision };
     return status;
   }
   /** Original host capability only; never serialized by an HTTP route. */
@@ -310,13 +316,11 @@ export class CodexSubscriptionConnection {
       if (this.closed) { await connection.stop(); throw Error("Connection closed during startup"); }
       this.connection = connection;
       stage = "cli/initialize";
-      const init = row(await connection.transport.request("initialize", {
-        clientInfo: { name: "negi_teams_connection", title: "Negi-Teams", version: "0.1.0" },
-        capabilities: { experimentalApi: false },
-      }));
+      const init = row(await connection.transport.request("initialize", codexInitialize()));
       if (this.closed) throw Error("Connection closed during initialization");
       stage = "cli/response";
-      if (typeof init.userAgent !== "string") throw Error("Unsupported initialize response");
+      if (typeof init.userAgent !== "string" || (this.selection && !matchesCodexVersion(init.userAgent, this.selection.version)))
+        throw Error("Unsupported initialize response");
       connection.transport.notify("initialized", {});
       return connection;
     } catch (error) {
@@ -496,19 +500,19 @@ export class CodexSubscriptionConnection {
   }
 
   private async openNative(handlers: { notification: (method: string, params: unknown) => void; closed: () => void }, existingOnly = false) {
+    // Lock the choice for this service lifetime. A failed live request must never
+    // switch executables or retry against another login.
+    if (this.options.candidateExecutable && !this.selection) {
+      this.selection = await selectCodexConnection(this.options.executable, this.options.candidateExecutable);
+    }
+    if (this.closed) throw Error("Connection closed during selection");
+    const executable = this.selection?.executable ?? this.options.executable;
+    if (!isAbsolute(executable) || !(await lstat(executable)).isFile()) throw Error("Codex CLI executable unavailable");
     await prepareConnectionRoot(this.options.dataRoot, existingOnly);
-    if (!isAbsolute(this.options.executable) || !(await lstat(this.options.executable)).isFile()) throw Error("Codex CLI executable unavailable");
-    const root = this.options.dataRoot, home = join(root, "home"), temp = join(root, "tmp");
-    const env: NodeJS.ProcessEnv = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
-      PATH: [dirname(this.options.executable), join(process.env.SystemRoot ?? "C:\\Windows", "System32")].join(delimiter),
-      CODEX_HOME: home, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"),
-      LOCALAPPDATA: join(home, "AppData", "Local"), TEMP: temp, TMP: temp, RUST_LOG: "off", OTEL_SDK_DISABLED: "true" };
-    // CLI 0.179 rejects both legacy top-level retry keys before initialize.
-    // Keep turn submission single-shot in the host. Task3 uses its own pinned runtime.
-    const args = ["app-server", "--listen", "stdio://", "-c", 'cli_auth_credentials_store="file"',
-      "-c", 'model_provider="openai"', "-c", 'web_search="disabled"',
-      ...["shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent"].flatMap(f => ["--disable", f])];
-    const child: ChildProcessWithoutNullStreams = spawn(this.options.executable, args,
+    if (this.closed) throw Error("Connection closed during startup");
+    const root = this.options.dataRoot;
+    const env = cliEnvironment(executable, join(root, "home"), join(root, "tmp"));
+    const child: ChildProcessWithoutNullStreams = spawn(executable, codexConnectionArgs(),
       { cwd: join(root, "smoke"), env, windowsHide: true, stdio: "pipe" });
     const exited = new Promise<void>(yes => { child.once("exit", () => yes()); child.once("error", () => yes()); });
     let failure: string | undefined;
@@ -579,4 +583,14 @@ export async function locateSubscriptionCodex(configured = process.env.NEGI_CODE
     try { const stat = await lstat(path); if (stat.isFile() && !stat.isSymbolicLink()) return path; } catch { /* next PATH entry */ }
   }
   throw Error("公式Codex CLIが見つかりません。NEGI_CODEX_EXECUTABLEで実行ファイルを指定してください。");
+}
+
+/** Shared by Core and the local connection console. Status-only startup does not run probes. */
+export async function configuredCodexConnection(dataRoot: string) {
+  const candidateExecutable = process.env.NEGI_CODEX_CANDIDATE;
+  const baseline = process.env.NEGI_CODEX_EXECUTABLE;
+  if (candidateExecutable && !baseline) throw Error("CLI selection requires a configured baseline");
+  return new CodexSubscriptionConnection({
+    executable: await locateSubscriptionCodex(baseline), candidateExecutable, dataRoot,
+  });
 }

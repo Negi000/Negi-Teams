@@ -140,7 +140,11 @@ unproven. Backend egress was not measured.
 Upstream licensing remains in
 [`UPSTREAM-LICENSE`](../negi-resident-diagnostic/provenance/UPSTREAM-LICENSE).
 
-## V68 migration workbench (incomplete, source review only)
+## V68 migration workbench (frozen)
+
+Frozen on 2026-12-22. Keep these inputs and patches for historical review.
+The active [official CLI plan](../../docs/negi/OFFICIAL-CLI.md) supersedes the
+port. No build or rollout of these candidates is planned.
 
 Run from a scratch directory outside a Git working tree. Use extracted source
 roots containing `codex-rs/`. The base is openai/codex commit
@@ -213,7 +217,7 @@ built or tested. Tree-sitter parsed all five files from the provider patch. The 
 produced a parser diagnostic on the unmodified 0.179.0 source.
 Two independent staging runs produced identical reports.
 
-Before registration, resolve the remaining source changes, audit credential
+The withdrawn registration plan required further work to resolve source changes, audit credential
 handling and tool isolation, build and test on Windows, then independently
 check the account, model, effort and text modality in the new process.
 No executable or new production fingerprint is supplied here.

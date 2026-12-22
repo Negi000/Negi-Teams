@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "test:series": "node scripts/test-series.mjs",
+    "cli:check": "node --import tsx scripts/cli-check.mjs",
     "space": "node --import tsx scripts/space.mjs",
     "participants": "node dist/server/server/participants/admin.js",
     "activity": "node --import tsx src/server/participants/activity-admin.ts",

@@ -4,10 +4,10 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { CodexSubscriptionConnection, locateSubscriptionCodex } from "../src/server/orchestration/codexSubscription.ts";
+import { configuredCodexConnection } from "../src/server/orchestration/codexSubscription.ts";
 import { createCodexSubscriptionHttp } from "../src/server/orchestration/codexSubscriptionHttp.ts";
 const root=process.env.NEGI_CODEX_CONNECTION_ROOT??"D:\\NegiTeamsData\\codex-connection";
-const service=new CodexSubscriptionConnection({executable:await locateSubscriptionCodex(),dataRoot:root});
+const service=await configuredCodexConnection(root);
 const auth={token:randomBytes(32).toString("hex")};
 const cookieName="negi_connection_"+randomBytes(8).toString("hex");
 const route=createCodexSubscriptionHttp(service,auth,cookieName);

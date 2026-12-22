@@ -112,7 +112,7 @@ import { createStorageHttp } from "./orchestration/storageHttp.ts";
 import { createMasterTurnProviderInspector } from "./orchestration/masterTurnProviderInspection.ts";
 import { composeAccountIdentityService } from "./orchestration/accountIdentityService.ts";
 import { createAccountIdentityHttp } from "./orchestration/accountIdentityHttp.ts";
-import { CodexSubscriptionConnection, locateSubscriptionCodex } from "./orchestration/codexSubscription.ts";
+import { type CodexSubscriptionConnection, configuredCodexConnection } from "./orchestration/codexSubscription.ts";
 import { createCodexSubscriptionHttp } from "./orchestration/codexSubscriptionHttp.ts";
 import { accountRuntimeLocation } from "./master/accountRuntimePackage.ts";
 import { directoryChain } from "./master/accountCandidatePaths.ts";
@@ -214,7 +214,7 @@ const accountProtectedRoots=[...accountIdentityService.protectedRoots(),
 let codexSubscription:CodexSubscriptionConnection|null=null;
 if(process.env.NEGI_CODEX_CONNECTION_ROOT)try{
   if(sharedAccountRuntime&&!sharedAccountRuntimeReady)throw Error("Shared account runtime directory unavailable");
-  codexSubscription=new CodexSubscriptionConnection({executable:await locateSubscriptionCodex(),dataRoot:process.env.NEGI_CODEX_CONNECTION_ROOT});
+  codexSubscription=await configuredCodexConnection(process.env.NEGI_CODEX_CONNECTION_ROOT);
 }catch{/* An unavailable optional CLI holds this feature; it must not abort the whole host. */}
 const codexSubscriptionApi=createCodexSubscriptionHttp(codexSubscription,authConfig,"ebi_auth",()=>projectSetup!==null,true);
 try{

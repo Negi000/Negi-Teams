@@ -66,3 +66,25 @@ Windows配布版で既に導入した本人確認用ランタイムを共用す�
 2026-11-05に、ChatGPT Pro・8モデル取得・gpt-6.1-solの実応答を確認した。最初の設定差分は修正し、失敗記録は残している。
 
 2026-11-07に、このPCのWindows標準PowerShellが更新され、本人確認用のJobを起動する前に固定SHA-256との不一致で止まることを再現した。実ファイルのバージョンは `10.0.26100.9949`。Microsoft WindowsのAuthenticode署名、TrustedInstaller所有、リパース属性なしを確認し、ホストとWindows Jobの実行時検証が同じ固定ハッシュを使うよう修正した。現行ソースで既存のChatGPTアカウントを再選択し、8モデルが返ることを確認した。既存選択ファイルのSHA-256は一致した。 Windowsファイルの照合
+
+## 公式CLIの更新確認
+
+Node 24で信頼済みの公式実行ファイルを指定する。Windowsの例を示す。実際のインストール先に合わせる。シェル経由のラッパーやリンクを避けて本体を指定する。
+
+```powershell
+npm run cli:check -- codex "D:\Tools\stable\codex.exe"
+npm run cli:check -- codex "D:\Tools\stable\codex.exe" "D:\Tools\next\codex.exe"
+npm run cli:check -- claude "D:\Tools\claude.exe"
+npm run cli:check -- gemini "D:\Tools\gemini.exe"
+```
+
+単体ではCodexは初期通信まで、Claude CodeとGemini CLIは版のみ確認する。診断は一時ホームを使い、ログイン、モデル送信、設定変更を要求しない。2本指定時は更新候補を採用できれば終了コード0、基準版を維持した場合や検査失敗は1。実行ファイルの差し替えは行わない。Windowsでnpmの.cmdだけがある場合、この診断の対象外。
+
+接続画面でも選択する場合はCoreまたは接続コンソールの起動前に次を設定する。
+
+```powershell
+$env:NEGI_CODEX_EXECUTABLE = "D:\Tools\stable\codex.exe"
+$env:NEGI_CODEX_CANDIDATE = "D:\Tools\next\codex.exe"
+```
+
+候補だけの設定は不可。両方の実行ファイルは管理者が管理し、試験中や接続中に上書きしない。初回接続時に基準版と候補を検査し、選択した版と理由を接続画面に表示する。基準版へ戻すには処理の終了を確認し、候補の環境変数を解除して再起動する。候補未設定なら従来どおり単一のCLIを使用する。T3の計画担当と実行担当の設定には影響しない。[移行条件](../negi/OFFICIAL-CLI.md)
