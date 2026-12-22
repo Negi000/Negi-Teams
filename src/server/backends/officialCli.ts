@@ -78,8 +78,11 @@ export async function probeOfficialCli(id: BackendId, path: string, newerThan?: 
     await mkdir(home); await mkdir(cwd);
     const env = cliEnvironment(path, home, root);
     reason = "version";
-    const { stdout } = await exec(path, BACKEND_TRAITS[id].preflight.versionArgs,
-      { cwd, env, timeout: 4000, killSignal: "SIGKILL", maxBuffer: 8192, windowsHide: true });
+    const nodeEntry = id === "gemini" && path.endsWith(".js");
+    const args = [...BACKEND_TRAITS[id].preflight.versionArgs];
+    if (nodeEntry) args.unshift(path);
+    const { stdout } = await exec(nodeEntry ? process.execPath : path, args,
+      { cwd, env, timeout: id === "gemini" ? 20000 : 4000, killSignal: "SIGKILL", maxBuffer: 8192, windowsHide: true });
     const version = officialVersion(id, stdout);
     if (!version) return { ok: false, reason };
     if (id !== "codex") return { ok: true, version, level: "version" };

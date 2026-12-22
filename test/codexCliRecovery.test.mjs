@@ -89,7 +89,9 @@ stream_max_retries = 0
       try {
         const init = await rpc.request("initialize", { clientInfo: { name: "negi_recovery", version: "1.0.0" } });
         assert.equal(typeof init.userAgent, "string");
-        console.log(tag, init.userAgent.match(/\d+\.\d+\.\d+/)?.[0]);
+        const version = /^negi_recovery\/(\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?)(?: |$)/.exec(init.userAgent);
+        assert.ok(version);
+        console.log(tag, version[1]);
         rpc.notify("initialized", {});
         const thread = await rpc.request("thread/start", { cwd, model: "mock-model", modelProvider: "mock_provider",
           ephemeral: true, sandbox: "read-only", approvalPolicy: "never", config: { mcp_servers: {} } });

@@ -3,7 +3,8 @@ import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve, dirname, delimiter } from "node:path";
 import { promisify } from "node:util";
 import { AppServerTransport, AppServerRemoteError, AppServerTimeoutError } from "../master/appServerTransport.ts";
-import { cliEnvironment, codexConnectionArgs, codexInitialize, matchesCodexVersion, selectCodexConnection } from "../backends/officialCli.ts";
+import { managedCodex } from "../backends/managedCli.ts";
+import { probeOfficialCli, cliEnvironment, codexConnectionArgs, codexInitialize, matchesCodexVersion, selectCodexConnection } from "../backends/officialCli.ts";
 import { confirmedExecutionModel, type CodexModelCapability } from "../master/appServerClient.ts";
 import { TASK3_RUNTIME_PROFILE, verifyTask3RuntimePackage } from "../master/task3RuntimePackage.ts";
 import { enrollManagedSubscriptionAccount, readManagedAccountEnrollment, assertManagedEnrollmentAvailable, ManagedAccountEnrollmentError,
@@ -18,6 +19,8 @@ const row = (v: unknown): Row => v !== null && typeof v === "object" && !Array.i
 const token = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}$/.test(v);
 export type SubscriptionModel = { model: string; name: string; efforts: string[]; defaultEffort: string; isDefault: boolean };
 export type SmokeResult = { outcome: "passed" | "failed" | "unknown"; model: string; at: string; durationMs: number };
+type CliSelection = Awaited<ReturnType<typeof selectCodexConnection>> |
+  { executable:string; version:string; decision:"managed" };
 export type SubscriptionStatus = {
   phase: "disconnected" | "ready" | "login" | "checking" | "testing" | "running" | "error" | "closed";
   account: "chatgpt" | "other" | null; plan: string | null; models: SubscriptionModel[];
@@ -26,7 +29,7 @@ export type SubscriptionStatus = {
   diagnostic?: { stage: string; remoteCode?: number; detail: string };
   selectedAccount?: { ready: true; selectionRef: string };
   setupExecutable?: string;
-  cliSelection?: Pick<Awaited<ReturnType<typeof selectCodexConnection>>, "version" | "decision">;
+  cliSelection?: Pick<CliSelection, "version" | "decision">;
   startupRestore?: "checking" | "ready" | "not-saved" | "held";
 };
 export interface ManagedSubscriptionSource { readonly schema: "negi-managed-subscription-source/1" }
@@ -55,6 +58,7 @@ export interface SubscriptionConnectionOptions {
   executable: string;
   /** Optional operator-approved upgrade. Never supplied by a participant or HTTP request. */
   candidateExecutable?: string;
+  managedVersion?: string;
   dataRoot: string;
   /** In-memory transport seam for protocol tests; never accepted from HTTP. */
   openTransport?: (handlers: {
@@ -89,7 +93,7 @@ export class CodexSubscriptionConnection {
   private selectedWorkAbort: AbortController | null = null;
   private selectedWorkUncertain = false;
   private opening: Promise<NativeConnection> | null = null;
-  private selection?: Awaited<ReturnType<typeof selectCodexConnection>>;
+  private selection?: CliSelection;
   private readonly options: SubscriptionConnectionOptions;
   constructor(options: SubscriptionConnectionOptions) { this.options = Object.freeze({ ...options }); }
   status(): SubscriptionStatus {
@@ -502,6 +506,11 @@ export class CodexSubscriptionConnection {
   private async openNative(handlers: { notification: (method: string, params: unknown) => void; closed: () => void }, existingOnly = false) {
     // Lock the choice for this service lifetime. A failed live request must never
     // switch executables or retry against another login.
+    if (this.options.managedVersion && !this.selection) {
+      const probe = await probeOfficialCli("codex", this.options.executable);
+      if (!probe.ok || probe.version !== this.options.managedVersion) throw Error("Managed CLI changed");
+      this.selection = { executable:this.options.executable, version:probe.version, decision:"managed" };
+    }
     if (this.options.candidateExecutable && !this.selection) {
       this.selection = await selectCodexConnection(this.options.executable, this.options.candidateExecutable);
     }
@@ -589,6 +598,11 @@ export async function locateSubscriptionCodex(configured = process.env.NEGI_CODE
 export async function configuredCodexConnection(dataRoot: string) {
   const candidateExecutable = process.env.NEGI_CODEX_CANDIDATE;
   const baseline = process.env.NEGI_CODEX_EXECUTABLE;
+  if (process.env.NEGI_CLI_UPDATE_ROOT) {
+    if (candidateExecutable || baseline) throw Error("Choose either managed or explicit CLI paths");
+    const { executable, version } = await managedCodex(process.env.NEGI_CLI_UPDATE_ROOT);
+    return new CodexSubscriptionConnection({executable, managedVersion:version, dataRoot});
+  }
   if (candidateExecutable && !baseline) throw Error("CLI selection requires a configured baseline");
   return new CodexSubscriptionConnection({
     executable: await locateSubscriptionCodex(baseline), candidateExecutable, dataRoot,
