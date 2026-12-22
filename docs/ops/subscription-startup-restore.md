@@ -60,3 +60,11 @@ Browser pluginが利用できないため、導入済みChrome/Playwrightで実�
 所有Coreとidleを確認して終了し、退避した旧配布 の5モジュール、`core-release.json`、`runtime.json`、`approved-core-current.json` を元へ戻す。旧manifest `67ca5b61bee178ec6011dc6bdaf27edbc90bd8227bc84c9049cccee59ac089c2` を検証して通常起動する。元の認証や資料は戻さず保持する。切戻し操作そのものは今回未実施。
 
 常用受入は16/28（57%）・残り12項目。今回の再起動復帰を、未完の性能・実Drive/Muse・実画像・物理スマホ・Owner受入/反映・2実repo/10完結Task/5作業日へ代用しない。 [残作業](../negi-teams-development-progress.md)
+
+## Codex CLI 0.179.0 の初期化互換性
+
+常用Coreの接続済み表示と、新しく起動する試験プロセスの接続復帰は個別に確認する。Windowsの試験では保存済みホームと空のホームの両方で、アカウント照会前の `initialize` でCLIが終了コード1を返した。計画は送信していない。
+
+Linux版0.179.0の空のホームで旧引数を再現すると、トップレベルの `model_max_retries` と `model_stream_max_retries` がそれぞれ未知の設定として拒否された。両方を除いたTeamsの接続確認では初期化とアカウント照会を通過し、未ログインを示す `disconnected` が返った。公式CLIの内部再試行回数はこの設定で制御できない。Teamsによる自動再送は追加せず、Task3の固定ランタイムとツール制限も変更しない。
+
+接続状態の `diagnostic` にはCLI起動、初期通信、応答形式のどこで失敗したかと分類のみを残す。標準エラー全文や認証情報は記録しない。既に稼働しているCoreへの反映とWindowsでの再検証は別に扱う。

@@ -503,9 +503,11 @@ export class CodexSubscriptionConnection {
       PATH: [dirname(this.options.executable), join(process.env.SystemRoot ?? "C:\\Windows", "System32")].join(delimiter),
       CODEX_HOME: home, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"),
       LOCALAPPDATA: join(home, "AppData", "Local"), TEMP: temp, TMP: temp, RUST_LOG: "off", OTEL_SDK_DISABLED: "true" };
+    // CLI 0.179 rejects both legacy top-level retry keys before initialize.
+    // Keep turn submission single-shot in the host. Task3 uses its own pinned runtime.
     const args = ["app-server", "--listen", "stdio://", "-c", 'cli_auth_credentials_store="file"',
-      "-c", 'model_provider="openai"', "-c", 'web_search="disabled"', "-c", 'model_max_retries=0',
-      "-c", 'model_stream_max_retries=0', ...["shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent"].flatMap(f => ["--disable", f])];
+      "-c", 'model_provider="openai"', "-c", 'web_search="disabled"',
+      ...["shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent"].flatMap(f => ["--disable", f])];
     const child: ChildProcessWithoutNullStreams = spawn(this.options.executable, args,
       { cwd: join(root, "smoke"), env, windowsHide: true, stdio: "pipe" });
     const exited = new Promise<void>(yes => { child.once("exit", () => yes()); child.once("error", () => yes()); });
@@ -515,7 +517,7 @@ export class CodexSubscriptionConnection {
       const text = chunk.toString("utf8");
       if (/unknown feature|unrecognized feature/i.test(text)) failure = "unsupported-feature";
       else if (/unexpected argument|unrecognized option/i.test(text)) failure = "unsupported-argument";
-      else if (/failed to (load|parse) config|error (loading|parsing) config/i.test(text)) failure = "configuration";
+      else if (/unknown configuration field|failed to (load|parse) config|error (loading|parsing) config/i.test(text)) failure = "configuration";
       else if (/access is denied|permission denied|os error 5\b/i.test(text)) failure = "access-denied";
     };
     child.stderr.on("data", classify); // Classify locally, never persist or forward raw stderr.

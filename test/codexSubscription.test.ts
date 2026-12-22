@@ -192,3 +192,27 @@ test("native CLI startup classifies stderr without returning its content", { ski
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("native subscription startup omits retry keys rejected by CLI 0.179 and keeps tool restrictions", { skip: process.platform === "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "negi-cli-args-"));
+  const executable = join(root, "cli");
+  const service = new CodexSubscriptionConnection({ executable, dataRoot: join(root, "connection") });
+  try {
+    await writeFile(executable, `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in model_max_retries=*|model_stream_max_retries=*) exit 1;; esac
+done
+case "$*" in *'model_provider="openai"'*'web_search="disabled"'*'--disable shell_tool --disable unified_exec --disable apps --disable plugins --disable hooks --disable multi_agent'*) ;; *) exit 2;; esac
+read -r init
+echo '{"id":1,"result":{"userAgent":"fixture"}}'
+read -r initialized
+read -r account
+echo '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
+read -r end
+`, { mode: 0o700 });
+    assert.equal((await service.check()).phase, "disconnected");
+  } finally {
+    await service.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
