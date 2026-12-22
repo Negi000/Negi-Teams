@@ -1,5 +1,7 @@
 import {signedPlanJob} from "./helpers/signedPlanJob.ts";
 import {observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation} from "../src/server/orchestration/officialPlanEvidence.ts";
+import {task3PlannerBaseline} from "../src/server/orchestration/task3PlannerBaseline.ts";
+import {execFileSync} from "node:child_process";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash,randomBytes,randomUUID} from "node:crypto";
@@ -35,7 +37,7 @@ function fixture(root="") {
   const intent:Task3PlanningIntent={schema:"negi-task3-planning-intent/2",requestId,previousRequestId:null,
     choice:{configurationHash:hash,projectId,source},text:"private request"};
   const observed={intent:structuredClone(intent),receiptSha256:"5".repeat(64)};
-  const scope={vault:join(root,"vault"),project:"walk",allowedPaths:["walk.mjs"],maxAttempts:1,timeLimitMinutes:10};
+  const scope={repository:join(root,"repo"),vault:join(root,"vault"),project:"walk",allowedPaths:["walk.mjs"],maxAttempts:1,timeLimitMinutes:10};
   const current={hash,projects:[{id:projectId,executionId:"cfg-walk",preview:{settings:scope}}]} as ProjectConfiguration;
   const calls:string[]=[];
   const configuration:Parameters<typeof inspectOfficialPlanningRequest>[0]={
@@ -93,6 +95,26 @@ test("registered request and host fields are fixed before dispatch and compared 
   const root=await realpath(await mkdtemp(join(tmpdir(),"negi-vault-")));
   t.after(()=>rm(root,{force:true,recursive:true}));
   const f=fixture(root);
+  await mkdir(f.scope.repository);
+  const git=(...args:string[])=>execFileSync("git",["-c","user.name=Test","-c","user.email=test@example.invalid",
+    "-c","commit.gpgsign=false","-c","core.hooksPath="+join(root,"no-hooks"),...args],
+    {cwd:f.scope.repository,encoding:"utf8"}).trim();
+  git("init","-q","-b","main");
+  const file=join(f.scope.repository,"walk.mjs");
+  await writeFile(file,"export const walk=1;\n");
+  git("add","walk.mjs");
+  git("commit","-qm","first");
+  const base=git("rev-parse","HEAD");
+  const nested=join(f.scope.repository,"nested");
+  await mkdir(nested);
+  await assert.rejects(task3PlannerBaseline(nested),/repository is dirty/);
+  const envKey="GIT_DIR", originalEnv=process.env[envKey];
+  try {
+    process.env[envKey]=join(root,"missing-git-dir");
+    assert.equal(await task3PlannerBaseline(f.scope.repository),base);
+  } finally {
+    if(originalEnv===undefined) delete process.env[envKey]; else process.env[envKey]=originalEnv;
+  }
   const folder=join(f.scope.vault,"10_Projects"), spec=join(folder,"spec.md");
   await mkdir(folder,{recursive:true});
   await mkdir(join(f.scope.vault,"80_Tasks"));
@@ -123,6 +145,7 @@ Private vault body
   const input=await prepareOfficialPlanInput(...args,facts,"temporary");
   const {text,digest,fixed,execution}=officialPlanPayload(input);
   assert.equal(JSON.parse(text).request.text,f.intent.text);
+  assert.ok(!text.includes(base) && !text.includes(f.scope.repository));
   assert.doesNotMatch(text,/account-|catalogHash|temporary|Private vault body|10_Projects|server-signing-key/);
   assert.equal(input.profile_id,"cfg-walk");
   assert.deepEqual(input.task.allowedPaths,["walk.mjs"]);
@@ -150,6 +173,20 @@ Private vault body
   f.observed.receiptSha256="6".repeat(64);
   await assert.rejects(compare(),/dispatch differs/);
   f.observed.receiptSha256="5".repeat(64);
+  const stray=join(f.scope.repository,"new.txt");
+  await writeFile(stray,"untracked");
+  await assert.rejects(compare(),/repository is dirty/);
+  await unlink(stray);
+  await writeFile(file,"modified");
+  await assert.rejects(compare(),/repository is dirty/);
+  git("add","walk.mjs");
+  await assert.rejects(compare(),/repository is dirty/);
+  git("commit","-qm","second");
+  await assert.rejects(compare(),/dispatch differs/);
+  const nextInput=await prepareOfficialPlanInput(...args,facts,"temporary");
+  assert.throws(()=>verifyOfficialObservation(nextInput,bytes,signer.fingerprint),/dispatch differs/);
+  git("switch","--detach","-q","HEAD^");
+  assert.equal((await compare()).inspectionOnly,true);
   facts.references[0]!.version++;
   await assert.rejects(compare(),/specification references changed/);
   facts.references[0]!.version--;

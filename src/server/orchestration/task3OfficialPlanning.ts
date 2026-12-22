@@ -2,6 +2,7 @@
 // repeat a turn, sign a proposal or start an execution.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { task3PlannerBaseline } from "./task3PlannerBaseline.ts";
 import { inspectPlannerReferences } from "./task3PlannerTools.ts";
 import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -52,7 +53,10 @@ async function readSource(
       check(execution, "registered workflow required");
       const { allowedPaths, maxAttempts, timeLimitMinutes } = project.preview.settings;
       const scope = { profile_id:project.executionId, allowedPaths, maxAttempts, timeLimitMinutes };
+      let baseSha: string | undefined;
       if (verify) {
+        const repository = project.preview.settings.repository;
+        baseSha = await task3PlannerBaseline(repository);
         const { facts, knowledgeDirectory } = verify;
         const parsed = readTaskPlannerProposal({profile_id:project.executionId,
           task:{...facts,allowedPaths,maxAttempts,timeLimitMinutes,implementationPlan:["pending"]}});
@@ -65,6 +69,7 @@ async function readSource(
         const actual = inspected.sources.map(({id,version,sha256})=>({id,version,sha256}));
         const ordered = (rows: typeof actual) => [...rows].sort((a,b)=>a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
         check(isDeepStrictEqual(ordered(actual),ordered(expected)), "specification references changed");
+        await task3PlannerBaseline(repository,baseSha);
       }
       const binding = { schema:"negi-official-planning-inspection/1", requestId, projectId,
         receiptSha256:observed.receiptSha256, configurationHash:current.hash, settingsHash:execution.settingsHash,
@@ -72,7 +77,7 @@ async function readSource(
         scopeSha256:sha(JSON.stringify(scope)), executionSha256:sha(JSON.stringify(execution)) };
       const inspection = { ...binding, digest:sha(JSON.stringify(binding)), steps:execution.steps.map(s=>s.id),
         inspectionOnly:true as const };
-      return { inspection, scope, workflow:{projectId,settings:saved.settings}, text:intent.text };
+      return { inspection, baseSha, scope, workflow:{projectId,settings:saved.settings}, text:intent.text };
     }));
 }
 
@@ -88,11 +93,12 @@ export async function prepareOfficialPlanInput(configuration: VaultConfiguration
   const copy = structuredClone(facts);
   check(!["implementationPlan","allowedPaths","maxAttempts","timeLimitMinutes"].some(k=>Object.hasOwn(copy,k)),
     "host fields cannot be supplied");
-  const { inspection, scope, workflow, text } = await readSource(configuration,requests,projectId,requestId,
+  const { inspection, baseSha, scope, workflow, text } = await readSource(configuration,requests,projectId,requestId,
     {facts:copy,knowledgeDirectory:join(configuration.setup.root,"knowledge")});
+  check(baseSha, "checkout unavailable");
   const { profile_id, ...limits } = scope;
   const input = { profile_id, cwd, workflow, model:inspection.model, effort:inspection.effort,
-    task:{...copy,...limits}, request:{text,inspectionDigest:inspection.digest} };
+    task:{...copy,...limits}, request:{text,inspectionDigest:sha(JSON.stringify(["negi-official-plan-base/1",inspection.digest,baseSha]))} };
   officialPlanPayload(input);
   return input;
 }

@@ -2,12 +2,11 @@
 // opts in explicitly; recording a proposal grants no Task execution authority.
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile } from "node:child_process";
+import { task3PlannerBaseline } from "./task3PlannerBaseline.ts";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 import { observeActiveDynamicCall, type CodexDynamicToolCall, type CodexDynamicCallAuthority } from "../master/appServerClient.ts";
-import { withoutControlPlaneEnv } from "../controlPlaneEnv.ts";
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
 import type { MasterConversationAuthority, MasterConversationStatus } from "./masterConversations.ts";
@@ -25,7 +24,7 @@ import type { Task3PreparationVerifier } from "./taskExecutionAssignmentPreparat
 import { assertTask3PlannerEvidence, assertTask3PlannerPreparedSource, parseTask3AssignmentPreparation } from "./taskExecutionAssignmentEvidence.ts";
 import { task3PlannerMasterId } from "./task3PlannerOwners.ts";
 
-const exec = promisify(execFile), sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const normalize = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 function check(value: unknown, reason: string): asserts value { if (!value) throw Error("Task3 planner: " + reason); }
 export interface Task3PlannerChoice { configurationHash: string; projectId: string; source: ExecutionSettingsSource }
@@ -62,13 +61,6 @@ export class Task3PlannerSourceProvenance {
     check(info.isDirectory() && !info.isSymbolicLink() && normalize(await realpath(path)) === normalize(path) &&
       normalize(this.options.proofs.root) === normalize(path), "dedicated original proof store required");
   }
-  private async baseline(repository: string, expected?: string): Promise<string> {
-    const info = await lstat(repository); check(info.isDirectory() && !info.isSymbolicLink() && normalize(await realpath(repository)) === normalize(repository), "repository alias");
-    const git = async (args: string[]) => (await exec("git", args, { cwd: repository, windowsHide: true, timeout: 10_000,
-      maxBuffer: 1_000_000, env: withoutControlPlaneEnv() })).stdout.trim();
-    check(normalize(await git(["rev-parse", "--show-toplevel"])) === normalize(repository) && !await git(["status", "--porcelain", "--untracked-files=all"]), "repository is dirty or differs");
-    const value = await git(["rev-parse", "HEAD"]); check(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && (!expected || value === expected), "repository base changed"); return value;
-  }
   private async conversation(data: Task3PlannerSourceData, requireInput: string, historicalRequest?: Buffer, observed?: PlannerStageRead) {
     assertTaskPlannerTurnPaths({ ...data.context }, this.options.turnRoot, this.options.masterId);
     const request = historicalRequest ?? await readTaskArtifactRef(this.options.turnRoot, data.context.requestRef);
@@ -103,7 +95,7 @@ export class Task3PlannerSourceProvenance {
         const binding = [...resolved.sources.project, ...resolved.sources.global].find(row => row.role.id === role.id)!;
         const data: Task3PlannerSourceData = { runId: "task-" + id, projectId: choice.projectId, projectExecutionId: project.executionId,
           configuration: { version: current.version, hash: current.hash }, settingsSource: saved.source,
-          baseSha: await this.baseline(settings.repository), accountRef: await accountReference(), observation,
+          baseSha: await task3PlannerBaseline(settings.repository), accountRef: await accountReference(), observation,
           planner: { role, masterId: context.masterId, threadId: observation.threadId, turnId: observation.turnId, callId: observation.callId,
             workId: context.workId, settingsSha256: context.settingsSha256, turnRequestSha256: context.requestRef.slice(-64), profileHash: binding.profile.hash },
           context: { ...context, conversationSha256: "" }, argumentsJson: JSON.stringify(call.arguments), planSha256: sha(task.implementationPlan.join("\n")) };
@@ -111,10 +103,10 @@ export class Task3PlannerSourceProvenance {
         assertTask3PlannerSavedSettings(data, saved); parseTask3PlannerSourceData(data);
         return this.options.proofs.withTaskAuthority(async () => {
           check(await accountReference() === data.accountRef, "account changed before signing"); observeActiveDynamicCall(authority, call);
-          await this.baseline(settings.repository, data.baseSha); attempted = true;
+          await task3PlannerBaseline(settings.repository, data.baseSha); attempted = true;
           published = await this.options.proofs.createTask3PlannerSourceReceipt(data);
           check(await accountReference() === data.accountRef, "account changed during signing"); observeActiveDynamicCall(authority, call);
-          await this.baseline(settings.repository, data.baseSha); await this.conversation(data, task3PlannerInputPrefix(saved, choice.projectId));
+          await task3PlannerBaseline(settings.repository, data.baseSha); await this.conversation(data, task3PlannerInputPrefix(saved, choice.projectId));
           return published;
         });
       });

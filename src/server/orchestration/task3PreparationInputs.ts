@@ -1,11 +1,10 @@
 // Retained content generation and independent preparation verification. This
 // participant publishes no Vault note and creates no executable Task authority.
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
+import { task3PlannerBaseline } from "./task3PlannerBaseline.ts";
 import { lstat, mkdir, open, readFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { isDeepStrictEqual, promisify } from "node:util";
-import { withoutControlPlaneEnv } from "../controlPlaneEnv.ts";
+import { isDeepStrictEqual } from "node:util";
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { Task3PlannerSourceProvenance } from "./task3PlannerSourceProvenance.ts";
 import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
@@ -21,19 +20,11 @@ import type { VaultTaskContract } from "./vaultTaskContract.ts";
 import { assertExecutionContractDataBudget } from "./providerExecutionContract.ts";
 import { task3GitBaseTree } from "./task3WorktreeGit.ts";
 
-const exec = promisify(execFile), sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const normalized = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 function check(value: unknown, reason: string): asserts value { if (!value) throw Error("Task3 inputs: " + reason); }
 async function directory(path: string) {
   const info = await lstat(path); check(info.isDirectory() && !info.isSymbolicLink() && normalized(await realpath(path)) === normalized(path), "directory alias");
-}
-async function baseline(repository: string, expected: string) {
-  await directory(repository);
-  const git = async (args: string[]) => (await exec("git", args, { cwd: repository, windowsHide: true, timeout: 10_000,
-    maxBuffer: 1_000_000, env: withoutControlPlaneEnv() })).stdout.trim();
-  check(normalized(await git(["rev-parse", "--show-toplevel"])) === normalized(repository), "repository root differs");
-  const before = await git(["rev-parse", "HEAD"]), status = await git(["status", "--porcelain", "--untracked-files=all"]), after = await git(["rev-parse", "HEAD"]);
-  check(before === expected && after === expected && !status, "repository base changed or dirty");
 }
 async function save(root: string, name: string, bytes: Buffer | string) {
   const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes), path = join(root, name), reference = path + "#sha256=" + sha(content);
@@ -85,7 +76,7 @@ export class Task3PreparationInputs {
       { configurationHash, projectId: data.projectId, source: data.settingsSource }, async (saved, current) => {
         const project = registration(original, current), settings = project.preview.settings, root = this.runRoot(original.receipt.id);
         const knowledgeProofRef = await taskKnowledgeProofRef(join(this.options.configuration.setup.root, "knowledge"));
-        await baseline(settings.repository, data.baseSha);
+        await task3PlannerBaseline(settings.repository, data.baseSha);
         await mkdir(root).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }); await directory(root);
         // Original referenced bytes are resolved by the retained semantic compiler.
         // The initial rendering needs only the authenticated reference IDs; paths
@@ -131,7 +122,7 @@ export class Task3PreparationInputs {
           planner: { ...data.planner, evidenceRef: plannerEvidenceRef } };
         // Close overrides with the original settings now; confirmation repeats it.
         createSourcedExecutionAssignment({ ...assignment, configuration: { version: current.version, hash: current.hash } }, saved, overrides);
-        await baseline(settings.repository, data.baseSha);
+        await task3PlannerBaseline(settings.repository, data.baseSha);
         check(await taskKnowledgeProofRef(join(this.options.configuration.setup.root, "knowledge")) === knowledgeProofRef, "Knowledge original key changed");
         return { requestId: original.receipt.id, configurationHash: current.hash, source: data.settingsSource, assignment, taskOverrides: overrides, artifacts };
       }));
@@ -150,7 +141,7 @@ export class Task3PreparationInputs {
     check(original.inputSchema === "negi-task3-planner-input/2", "project-bound planning input required for fresh execution authority");
     const verifyBase = async () => {
       if (mode === "execution") await task3GitBaseTree(settings.repository, original.receipt.data.baseSha);
-      else await baseline(settings.repository, original.receipt.data.baseSha);
+      else await task3PlannerBaseline(settings.repository, original.receipt.data.baseSha);
     };
     await verifyBase();
     const knowledgeDirectory = join(this.options.configuration.setup.root, "knowledge"), knowledgeProofRef = await taskKnowledgeProofRef(knowledgeDirectory);
