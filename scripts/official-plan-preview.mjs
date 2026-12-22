@@ -25,6 +25,11 @@ const saved = await readSavedManagedSubscriptionSelection(root);
 if (!saved) throw Error("Saved subscription required");
 await mkdir(out);
 if (resolve(out) !== await realpath(out)) throw Error("Output alias");
+const keyFile = await open(join(out,"dispatch-public-key.txt"),"wx",0o600);
+try {
+  await keyFile.writeFile(signer.publicKey);
+  await keyFile.sync();
+} finally {await keyFile.close();}
 const cwd = join(out,"empty"), trustedRoot = join(out,"job");
 await mkdir(cwd);
 const sub = await configuredCodexConnection(root);

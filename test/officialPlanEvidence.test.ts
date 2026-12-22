@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { officialPlanPayload } from "../src/server/orchestration/officialTask3Plan.ts";
-import { observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation } from "../src/server/orchestration/officialPlanEvidence.ts";
+import { verifyOfficialDispatch, observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation } from "../src/server/orchestration/officialPlanEvidence.ts";
 
 const input = {profile_id:"walk",model:"example",effort:"medium",steps:["inspect"],cwd:"",
   task:{title:"Walk",objective:"Inspect",inScope:["mood"],outOfScope:["edits"],allowedPaths:["mood.mjs"],
@@ -62,7 +62,12 @@ test("offline verification runs without an account or Windows host",async()=>{
     await writeFile(file,JSON.stringify(input));
     const record=fixture(), marker=join(dir,"dispatch.json");
     await writeFile(marker,reserve(signer,record));
-    await writeFile(result,signer.seal(input,record));
+    await writeFile(join(dir,"dispatch-public-key.txt"),signer.publicKey);
+    const pending=execFileSync(process.execPath,["--import","tsx","scripts/verify-official-plan.mjs","--dispatch-only",file,dir,signer.fingerprint],
+      {encoding:"utf8",env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
+    assert.match(pending,/needs-reconciliation/);
+    assert.doesNotMatch(pending,/threadId|account|turnId/);
+    await writeFile(result,signer.seal(input,record),{flag:"wx"});
     const output=execFileSync(process.execPath,["--import","tsx","scripts/verify-official-plan.mjs",file,result,signer.fingerprint,marker],
       {encoding:"utf8",env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
     assert.match(output,/diagnosticOnly: true/);
@@ -94,4 +99,18 @@ test("even a valid exit proof cannot replace the Job selected before dispatch",(
     assert.throws(()=>signer.seal(input,alternate));
     assert.throws(()=>signer.seal(input,record));
   }
+});
+
+test("a reservation alone never proves a send or completion",()=>{
+  const signer=createOfficialObservationSigner(), record=fixture(), marker=reserve(signer,record);
+  const other=createOfficialObservationSigner();
+  const inspect=(bytes:Buffer)=>verifyOfficialDispatch(input,bytes,signer.fingerprint,signer.publicKey);
+  assert.deepEqual(inspect(marker),{state:"needs-reconciliation",diagnosticOnly:true,dispatchVerified:true,digest:record.dispatch.digest});
+  assert.throws(()=>verifyOfficialDispatch(input,marker,other.fingerprint,signer.publicKey));
+  assert.throws(()=>verifyOfficialDispatch(input,marker,signer.fingerprint,other.publicKey));
+  assert.throws(()=>verifyOfficialDispatch({...input,effort:"low"},marker,signer.fingerprint,signer.publicKey));
+  assert.throws(()=>inspect(Buffer.from(marker.toString().replace('"threadId":"thread"','"threadId":"other"'))));
+  assert.throws(()=>inspect(Buffer.concat([marker,Buffer.from(" ")])));
+  assert.throws(()=>inspect(Buffer.alloc(16385)));
+  assert.throws(()=>verifyOfficialObservation(input,marker,signer.fingerprint,marker));
 });

@@ -71,6 +71,7 @@ export function createOfficialObservationSigner() {
   let reserved: Buffer | undefined;
   return {
     fingerprint: hash(spki),
+    publicKey: spki.toString("base64"),
     // A separate signature domain fixes the job and account before turn/start.
     reserve(input: OfficialPlanInput, pin: Dispatch) {
       check(!used && !reserved);
@@ -91,6 +92,31 @@ export function createOfficialObservationSigner() {
   };
 }
 
+function pinnedKey(publicKey: string, fingerprint: string) {
+  check(typeof publicKey === "string" && publicKey.length <= 128);
+  const spki = Buffer.from(publicKey,"base64");
+  check(hash(spki) === fingerprint && spki.toString("base64") === publicKey);
+  const key = createPublicKey({format:"der",type:"spki",key:spki});
+  check(key.asymmetricKeyType === "ed25519" && key.export({format:"der",type:"spki"}).equals(spki));
+  return key;
+}
+
+function authenticateDispatch(input: OfficialPlanInput, marker: Buffer, fingerprint: string, key: ReturnType<typeof pinnedKey>) {
+  check(Buffer.isBuffer(marker) && marker.length <= 16_384);
+  const {digest,version,identity,account,threadId,signature} = JSON.parse(marker.toString("utf8"));
+  const expected = dispatchPayload(input,{dispatch:{digest,version},identity,account,threadId});
+  check(typeof signature === "string" && marker.equals(Buffer.from(JSON.stringify({...expected,fingerprint,signature}))));
+  const raw = Buffer.from(signature,"base64");
+  check(raw.toString("base64") === signature && verify(null,Buffer.from(JSON.stringify(expected)),key,raw));
+  return expected;
+}
+
+// A reservation cannot establish whether turn/start reached the server.
+export function verifyOfficialDispatch(input: OfficialPlanInput, marker: Buffer, fingerprint: string, publicKey: string) {
+  const {digest} = authenticateDispatch(input,marker,fingerprint,pinnedKey(publicKey,fingerprint));
+  return {state:"needs-reconciliation",diagnosticOnly:true,dispatchVerified:true,digest} as const;
+}
+
 // Historical diagnostics did not include a marker. The T3 service always
 // requires one, while the offline reader can still inspect those old files.
 export function verifyOfficialObservation(input: OfficialPlanInput, bytes: Buffer, fingerprint: string, marker?: Buffer) {
@@ -98,18 +124,14 @@ export function verifyOfficialObservation(input: OfficialPlanInput, bytes: Buffe
   const {schema,publicKey,record,signature} = JSON.parse(bytes.toString("utf8"));
   check((schema === domain || schema === legacyDomain) && typeof publicKey === "string" && typeof signature === "string" &&
     bytes.equals(Buffer.from(JSON.stringify({schema,publicKey,record,signature}))));
-  const spki = Buffer.from(publicKey,"base64"), signed = Buffer.from(signature,"base64");
-  check(hash(spki) === fingerprint && spki.toString("base64") === publicKey && signed.toString("base64") === signature);
-  const key = createPublicKey({format:"der",type:"spki",key:spki});
-  check(key.asymmetricKeyType === "ed25519" && verify(null,payload(record,schema),key,signed));
+  const key = pinnedKey(publicKey,fingerprint);
+  const signed = Buffer.from(signature,"base64");
+  check(signed.toString("base64") === signature && verify(null,payload(record,schema),key,signed));
   const expected = recordedDispatch(input,record);
   check((schema === domain) === (marker !== undefined));
   if (marker !== undefined) {
-    check(Buffer.isBuffer(marker) && marker.length <= 16_384);
-    const proof = JSON.parse(marker.toString("utf8")).signature;
-    check(typeof proof === "string" && marker.equals(Buffer.from(JSON.stringify({...expected,fingerprint,signature:proof}))));
-    const raw = Buffer.from(proof,"base64");
-    check(raw.toString("base64") === proof && verify(null,Buffer.from(JSON.stringify(expected)),key,raw));
+    const dispatch = authenticateDispatch(input,marker,fingerprint,key);
+    check(JSON.stringify(expected) === JSON.stringify(dispatch));
   }
   return {...validate(input,record),dispatchVerified:marker !== undefined,diagnosticOnly:true as const};
 }
