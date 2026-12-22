@@ -498,6 +498,17 @@ function meetingFixture(t: TestContext, options = {}) {
   const accept = (key: string) => call(key, "meetingReply", "yes", { answer: "joined" });
   return { ...f, a, b, admin, call, accept, agendaId };
 }
+test("only the originating grant receives the submission ID outside shared minutes", (t) => {
+  const { a, b, call, admin, send, join, db } = meetingFixture(t);
+  const mine = call(a, "meetingMinutes");
+  assert.equal(mine.ownSubmissionId, "proposal");
+  assert.equal(call(b, "meetingMinutes").ownSubmissionId, null);
+  for (const data of [mine.meeting, call(b, "meetingMinutes"), admin("show"), send(a, "meetingList")])
+    assert.doesNotMatch(JSON.stringify(data), /"proposal"/);
+  db.revoke("walk", "muse");
+  assert.throws(() => call(join("muse"), "meetingMinutes"), fault(404));
+});
+
 test("meeting scope, objections, human decision hold and grant replacement", (t) => {
   const { a, b, call, admin, accept, join, db, send } = meetingFixture(t);
   assert.equal((send(a, "meetingList").meetings as unknown[]).length, 1);

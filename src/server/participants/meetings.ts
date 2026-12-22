@@ -223,7 +223,13 @@ export class Meetings {
     if (!guest) throw new Fault(404, "meeting_not_found");
     const m = this.read(v.project, r.agendaId, now);
     let usageId: string | undefined;
-    if (r.op === "meetingMinutes") return { meeting: this.view(m, v.epoch) };
+    if (r.op === "meetingMinutes") {
+      // A receipt belongs to the submitting grant, never to the shared minutes.
+      const own = this.db
+        .prepare("SELECT submissionId FROM agendas WHERE project=? AND epoch=? AND agendaId=?")
+        .get(v.project, v.epoch, r.agendaId);
+      return { meeting: this.view(m, v.epoch), ownSubmissionId: own?.submissionId ?? null };
+    }
     if (r.op === "meetingOwnerReply") {
       if (!m.question || m.question.relay !== v.agent) throw new Fault(403, "owner_relay_required");
       if (m.reason !== "owner_required" || r.questionId !== m.question.questionId)
