@@ -1,0 +1,34 @@
+--- a/codex-rs/app-server/src/model_catalog.rs
++++ b/codex-rs/app-server/src/model_catalog.rs
+@@ -145,7 +145,9 @@
+             .await?;
+         // The periodic worker also refreshes retained Work catalogs. Picker RPCs use
+         // list_models_from_snapshot directly and do not wait on other originators.
+-        if refresh_strategy == RefreshStrategy::Online {
++        if !codex_core::negi_isolation::metadata_only()
++            && refresh_strategy == RefreshStrategy::Online
++        {
+             models_manager
+                 .refresh_originator_catalogs(config.http_client_factory())
+                 .await;
+@@ -164,9 +166,19 @@
+         self.config_manager
+             .check_thread_model_provider(&config)
+             .await?;
+-        let catalog = models_manager
++        // Picker requests can enter here without going through list_models.
++        let refresh_strategy = if codex_core::negi_isolation::metadata_only() {
++            RefreshStrategy::Offline
++        } else {
++            refresh_strategy
++        };
++        let mut catalog = models_manager
+             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
+             .await;
++        // A bundled fallback is not evidence of subscription access.
++        if codex_core::negi_isolation::resident_execution() {
++            catalog.retain(|entry| entry.origin == ModelOrigin::Provider);
++        }
+         // The first-party catalog supplies picker rows in display order. Bundled,
+         // configured and third-party catalogs rely on the manager's priority order.
+         let use_catalog_order = config.model_provider_id == OPENAI_PROVIDER_ID

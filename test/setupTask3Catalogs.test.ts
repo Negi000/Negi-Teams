@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { confirmedExecutionModel } from "../src/server/master/appServerClient.ts";
 import { test } from "node:test";
 import { readSetupTask3Catalogs } from "../src/server/orchestration/setupTask3Catalogs.ts";
 import { nativeTask3ExecutionCatalog, residentTask3PlanningCatalog } from "../src/server/orchestration/codexExecutionCatalog.ts";
@@ -47,4 +48,19 @@ test("metadata failures drain the other reader before returning an error", async
   void result.then(() => { settled = true; }, () => { settled = true; });
   await started; await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
   release(); await assert.rejects(result, /fresh enrollment unavailable/); assert.equal(settled, true);
+});
+
+test("0.179 Astra metadata preserves all seven advertised efforts without granting audio or execution rights", () => {
+  const efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const astra = confirmedExecutionModel({ model: "gpt-6.3-astra", inputModalities: ["text", "image", "audio"],
+    supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) });
+  assert.ok(astra);
+  const entry = residentTask3PlanningCatalog([astra], account, at)!.models[0]!;
+  assert.equal(entry.model, astra.model);
+  assert.deepEqual(entry.inputModalities, ["text"]);
+  assert.ok(!entry.executionCapabilities.includes("workspace-write"));
+  const definition = entry.parameterSchema.definitions.find(item => item.name === "effort");
+  assert.ok(definition?.kind === "enum");
+  assert.deepEqual(definition.choices, [...efforts].sort());
+  assert.equal(residentTask3PlanningCatalog([], account, at), null);
 });

@@ -46,7 +46,11 @@ test("registered project planner owners use their saved models and scoped tools,
       const execution = list.projects[0].execution;
       assert.deepEqual(execution.configuredTools, context.pin.policy.tools);
       assert.deepEqual(execution.hostChecks, context.pin.policy.verificationRequirements);
-      assert.deepEqual(execution.steps.map((step: { id: string }) => step.id), context.pin.workflow.steps.map(step => step.id));
+      const ids = execution.steps.map((step: { id: string }) => step.id);
+      assert.deepEqual([...ids].sort(), context.pin.workflow.steps.map(step => step.id).sort());
+      for (const step of context.pin.workflow.steps) {
+        for (const dependency of step.dependsOn) assert.ok(ids.indexOf(dependency) < ids.indexOf(step.id));
+      }
       assert.match(execution.guidance, /固定検証は作業結果が返った後にホスト側で実行/);
       const view = JSON.parse(responses[2].result.contentItems[0].text); assert.equal(view.saved, true); assert.equal(view.executionStarted, false);
       const saved = await reader.savedSource(view.plannerEvidenceRef), data = saved.receipt.data;

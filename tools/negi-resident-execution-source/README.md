@@ -139,3 +139,34 @@ unproven. Backend egress was not measured.
 
 Upstream licensing remains in
 [`UPSTREAM-LICENSE`](../negi-resident-diagnostic/provenance/UPSTREAM-LICENSE).
+
+## V68 migration workbench (incomplete, source review only)
+
+Run from a scratch directory outside a Git working tree. Use extracted source
+roots containing `codex-rs/`. The base is openai/codex commit
+`740e5af33c71225640e0c1c1555c514c2c93ab74`, resident is the V67 source-a2 tree,
+and upstream is openai/codex tag `rust-v0.179.0`. The two downloaded upstream
+archives had SHA-256 digests
+`14454949ed75479ad3f24fac97b962f7afdce163e72c0a68b2142d0dca207631` and
+`98ef2037f59f44e1f2063ec21db3db1ea317a92c73aba212ee05a7d3227f6f57`.
+The V67 file inventory digest was
+`526b0a41a09f62c0feaa191c9d81e3c4410e5e460d8d00cfe1f00f953dd5532d`.
+
+```sh
+python3 /path/to/stage-v68.py --base base --resident source-a2 --upstream upstream --output review-v68
+```
+
+The script checks only the pinned 133 changed Rust and TOML inputs. It writes
+a sparse delta to a new directory, keeps conflicts separate and exits 2 for
+unresolved merges. Inspect report.json and manually review even clean merges.
+The first run produced 70 candidates and 171 conflicts in 63 other files.
+This inventory excludes lockfile, packaging, deletion and build-system review.
+
+The catalog patch covers both picker and background entry points. Metadata-only
+reads stay offline and resident execution filters out bundled, explicit and
+synthetic origins. The automatic merge also retains the quiet startup guard
+on the periodic refresh worker. Provider origin can include cached data.
+Before registration, resolve the remaining source changes, audit credential
+handling and tool isolation, build and test on Windows, then independently
+check the account, model, effort and text modality in the new process.
+No executable or new production fingerprint is supplied here.

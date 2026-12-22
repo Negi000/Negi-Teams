@@ -7,8 +7,24 @@ import { withoutControlPlaneEnv } from "../controlPlaneEnv.ts";
 import { task3PlannerToolDefinitions, type RegisteredTaskTools } from "./taskDispatchTools.ts";
 import { taskKnowledgeProofRef } from "./taskContractStaging.ts";
 import type { Task3PlannerAdapterContext } from "./task3PlannerSession.ts";
+import type { WorkflowTemplateVersion, RoleDefinitionVersion } from "./executionAssignment.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 const exec = promisify(execFile);
+/** Keep the signed workflow order and dependencies visible on both read tools. */
+export function plannerStepSummary(workflow: WorkflowTemplateVersion, roles: readonly RoleDefinitionVersion[]) {
+  const remaining = [...workflow.steps], seen = new Set<string>();
+  return workflow.steps.map((_, index) => {
+    const next = remaining.findIndex(step => step.dependsOn.every(id => seen.has(id)));
+    if (next < 0) throw Error("Unresolved workflow dependencies");
+    const step = remaining.splice(next, 1)[0]!;
+    seen.add(step.id);
+    const role = roles.find(r => r.id === step.role.id && r.version === step.role.version && r.hash === step.role.hash);
+    if (!role) throw Error("Registered workflow role missing");
+    return { position: index + 1, id: step.id, roleId: role.id, filesystem: role.access,
+      dependsOn: step.dependsOn, contextFrom: step.contextFrom, inputs: role.inputs, outputs: role.outputs };
+  });
+}
+
 /** Project-scoped read tools under the selected source lease. No result
  * injection, legacy draft writer, Task dispatcher or browser paths are accepted. */
 export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledgeDirectory: string): RegisteredTaskTools {
@@ -17,12 +33,13 @@ export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledge
     allowedPaths: settings.allowedPaths, maxAttempts: settings.maxAttempts, timeLimitMinutes: settings.timeLimitMinutes };
   const { workflow, policy, roleDefinitions } = resolveExecutionSettings(context.pin.saved.settings, context.pin.choice.projectId);
   const execution = {
-    steps: workflow.steps.map(step => ({ id: step.id, roleId: step.role.id,
-      filesystem: roleDefinitions.find(role => role.id === step.role.id)!.access })),
+    steps: plannerStepSummary(workflow, roleDefinitions),
     configuredTools: policy.tools,
     network: policy.network,
     hostChecks: policy.verificationRequirements,
-    guidance: "後で実行する各担当には、登録済みの工程、ファイル権限、ツールで行える作業だけを割り当ててください。" +
+    guidance: "実行計画は依存関係（dependsOn）を満たす順序（position）で示し、各工程の先頭に工程IDを明記してください。" +
+      "編集より前の確認担当は編集結果を確認できません。未登録の事後レビューや追加工程を割り当てないでください。" +
+      "後で実行する各担当には、登録済みの工程、ファイル権限、ツールで行える作業だけを割り当ててください。" +
       "固定検証は作業結果が返った後にホスト側で実行するため、担当の手順や中断条件に、担当自身が固定検証を実行することを含めないでください。" +
       "apply_patch だけの担当には、別のファイル読取やハッシュ取得、シェルの実行を割り当てないでください。" +
       "利用者が必要とする前提確認をこの構成で行えない場合は、実行可能な案として保存する前に確認してください。",
@@ -48,7 +65,7 @@ export function task3PlannerTools(context: Task3PlannerAdapterContext, knowledge
             const result = await exec("python", ["-B", script, "--vault", settings.vault, "inspect", "--project", settings.project,
               "--task-class", "code", "--knowledge-proof-ref", proofRef, ...references.flatMap(id => ["--reference", id])],
               { windowsHide: true, timeout: 20_000, maxBuffer: 300_000, env: { ...withoutControlPlaneEnv(), PYTHONIOENCODING: "utf-8" } });
-            value = { ...publicProject, ...JSON.parse(result.stdout) };
+            value = { ...publicProject, ...JSON.parse(result.stdout), execution };
           } else throw Error("Planner tool scope unavailable");
           const text = JSON.stringify(value); if (Buffer.byteLength(text) > 64_000) throw Error("Planner result exceeds bound");
           return { success: true, text };
