@@ -7,6 +7,19 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 PATCHES = {
+    "http-v68.patch": [
+        "codex-rs/http-client/src/client_builder.rs",
+        "codex-rs/http-client/src/client_builder_tests.rs",
+    ],
+    "dispatch-v68.patch": [
+        "codex-rs/app-server/src/message_processor.rs",
+        "codex-rs/http-client/src/client.rs",
+    ],
+    "account-v68.patch": [
+        "codex-rs/app-server/src/request_processors/account_processor.rs",
+        "codex-rs/app-server-protocol/src/protocol/v2/account.rs",
+        "codex-rs/http-client/src/lib.rs",
+    ],
     "routing-v68.patch": [
         "codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs",
         "codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs",

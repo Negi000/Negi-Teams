@@ -1,0 +1,203 @@
+--- a/codex-rs/app-server/src/request_processors/account_processor.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor.rs
+@@ -30,4 +30,5 @@
+ mod gateway_oauth;
+ mod gcp_setup;
++mod negi_identity;
+ mod rate_limit_resets;
+ mod security_setup;
+@@ -142,9 +143,13 @@
+         model_catalog: Arc<ModelCatalog>,
+     ) -> Arc<Self> {
+-        let gateway_notifications = crate::gateway_oauth_notifications::spawn(
+-            Arc::clone(&auth_manager),
+-            config_manager.clone(),
+-            Arc::clone(&outgoing),
+-        );
++        let gateway_notifications = if codex_core::negi_isolation::quiet_startup() {
++            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async {}))
++        } else {
++            crate::gateway_oauth_notifications::spawn(
++                Arc::clone(&auth_manager),
++                config_manager.clone(),
++                Arc::clone(&outgoing),
++            )
++        };
+         let enterprise_login = Arc::new(enterprise_login::EnterpriseLoginState::new(
+             Arc::clone(&auth_manager),
+@@ -172,10 +177,12 @@
+             .auth_manager
+             .set_workspace_routing_resolver(Arc::downgrade(&resolver));
+-        let startup = processor.clone();
+-        tokio::spawn(async move {
+-            let _ = startup
+-                .read_account_for_background_workspace_routing()
+-                .await;
+-        });
++        if !codex_core::negi_isolation::quiet_startup() {
++            let startup = processor.clone();
++            tokio::spawn(async move {
++                let _ = startup
++                    .read_account_for_background_workspace_routing()
++                    .await;
++            });
++        }
+         processor
+     }
+@@ -1125,4 +1132,7 @@
+ 
+     async fn refresh_token_if_requested(&self, do_refresh: bool) -> RefreshTokenRequestOutcome {
++        if codex_core::negi_isolation::quiet_startup() {
++            return RefreshTokenRequestOutcome::NotAttemptedOrSucceeded;
++        }
+         if self.auth_manager.is_external_chatgpt_auth_active() {
+             return RefreshTokenRequestOutcome::NotAttemptedOrSucceeded;
+@@ -1217,4 +1227,9 @@
+         params: GetAccountRateLimitsParams,
+     ) -> Result<GetAccountRateLimitsResponse, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "account rate limits are unavailable in metadata-only mode",
++            ));
++        }
+         if let Some(thread_id) = params.thread_id.as_deref() {
+             let thread_id = ThreadId::from_string(thread_id)
+@@ -1355,4 +1370,9 @@
+         params: Option<GetAccountTokenUsageParams>,
+     ) -> Result<GetAccountTokenUsageResponse, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "account token usage is unavailable in metadata-only mode",
++            ));
++        }
+         let thread_id = params
+             .and_then(|params| params.thread_id)
+@@ -1447,4 +1467,9 @@
+         &self,
+     ) -> Result<GetWorkspaceMessagesResponse, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "workspace messages are unavailable in metadata-only mode",
++            ));
++        }
+         let Some((auth, http_client_factory)) =
+             self.auth_manager.auth_with_http_client_factory().await
+@@ -1537,4 +1562,9 @@
+         params: SendAddCreditsNudgeEmailParams,
+     ) -> Result<AddCreditsNudgeEmailStatus, JSONRPCErrorError> {
++        if codex_core::negi_isolation::metadata_only() {
++            return Err(invalid_request(
++                "credit notifications are unavailable in metadata-only mode",
++            ));
++        }
+         let Some((auth, http_client_factory)) =
+             self.auth_manager.auth_with_http_client_factory().await
+--- a/codex-rs/app-server-protocol/src/protocol/v2/account.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/account.rs
+@@ -641,4 +641,37 @@
+ }
+ 
++/// Private host admission is required independently of protocol deserialization.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++#[ts(export_to = "v2/")]
++pub struct NegiAccountIdentityParams {
++    pub nonce: String,
++}
++
++#[derive(Serialize, Deserialize, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++#[ts(export_to = "v2/")]
++pub struct NegiAccountIdentityResponse {
++    pub version: u32,
++    pub nonce: String,
++    pub account_id: String,
++    pub backend_verified: bool,
++    pub credential_refresh_performed: bool,
++}
++
++impl std::fmt::Debug for NegiAccountIdentityResponse {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("NegiAccountIdentityResponse")
++            .field("version", &self.version)
++            .field("account_id", &"[redacted]")
++            .field("backend_verified", &self.backend_verified)
++            .field(
++                "credential_refresh_performed",
++                &self.credential_refresh_performed,
++            )
++            .finish_non_exhaustive()
++    }
++}
++
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+ #[serde(rename_all = "camelCase")]
+@@ -1060,2 +1093,41 @@
+     pub url: String,
+ }
++
++#[cfg(test)]
++mod negi_identity_tests {
++    use super::*;
++
++    #[test]
++    fn negi_identity_params_reject_endpoint_and_refresh_extensions() {
++        let valid = serde_json::json!({"nonce": "a".repeat(64)});
++        assert!(serde_json::from_value::<NegiAccountIdentityParams>(valid.clone()).is_ok());
++        for key in [
++            "endpoint",
++            "token",
++            "refreshToken",
++            "accountId",
++            "proxy",
++            "certificate",
++        ] {
++            let mut injected = valid.clone();
++            injected[key] = serde_json::Value::String("injected".into());
++            assert!(serde_json::from_value::<NegiAccountIdentityParams>(injected).is_err());
++        }
++    }
++
++    #[test]
++    fn negi_identity_response_debug_redacts_backend_id() {
++        let response = NegiAccountIdentityResponse {
++            version: 1,
++            nonce: "a".repeat(64),
++            account_id: "synthetic-private-account".into(),
++            backend_verified: true,
++            credential_refresh_performed: false,
++        };
++        assert!(!format!("{response:?}").contains("synthetic-private-account"));
++        assert_eq!(
++            serde_json::to_value(&response).unwrap()["accountId"],
++            "synthetic-private-account"
++        );
++    }
++}
+--- a/codex-rs/http-client/src/lib.rs
++++ b/codex-rs/http-client/src/lib.rs
+@@ -12,4 +12,5 @@
+ mod header_map;
+ mod native_roots;
++mod negi_account_identity;
+ mod network_policy;
+ mod openai_endpoints;
+@@ -25,4 +26,10 @@
+ mod tls_backend_fallback;
+ mod transport;
++
++#[cfg(feature = "negi-resident-synthetic-e2e")]
++pub mod negi_synthetic_transport;
++
++/// Reports whether the synthetic resident E2E transport feature is enabled in this build.
++pub const SYNTHETIC_TRANSPORT_ENABLED: bool = cfg!(feature = "negi-resident-synthetic-e2e");
+ 
+ pub use crate::chatgpt_cloudflare_cookies::with_chatgpt_cloudflare_cookie_store;
+@@ -48,4 +55,7 @@
+ pub use crate::header_map::CodexHeaderMap;
+ pub use crate::header_map::RequestIdSummary;
++pub use crate::negi_account_identity::NegiAccountIdentity;
++pub use crate::negi_account_identity::NegiAccountIdentityError;
++pub use crate::negi_account_identity::read_negi_account_identity;
+ pub use crate::network_policy::DestinationPolicy;
+ pub use crate::network_policy::NetworkPermit;

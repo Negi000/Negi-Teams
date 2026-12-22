@@ -1,0 +1,169 @@
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -477,9 +477,13 @@
+         ));
+         let models_refresh_worker = crate::models_refresh_worker::spawn(&model_catalog);
+-        let turn_cost_worker = TurnCostWorker::spawn(
+-            Arc::clone(&config),
+-            Arc::clone(&auth_manager),
+-            runtime_auth.map(|runtime| (runtime, config.runtime_auth_mode)),
+-        );
++        let turn_cost_worker = if codex_core::negi_isolation::quiet_startup() {
++            None
++        } else {
++            TurnCostWorker::spawn(
++                Arc::clone(&config),
++                Arc::clone(&auth_manager),
++                runtime_auth.map(|runtime| (runtime, config.runtime_auth_mode)),
++            )
++        };
+         thread_manager
+             .plugins_manager()
+@@ -732,4 +736,20 @@
+     ) -> Option<ConnectionActivation> {
+         let request_method = request.method.as_str();
++        if !codex_core::negi_isolation::rpc_allowed(request_method) {
++            self.outgoing
++                .send_error(
++                    ConnectionRequestId {
++                        connection_id,
++                        request_id: request.id.clone(),
++                    },
++                    JSONRPCErrorError {
++                        code: -32601,
++                        message: "Method outside isolated host contract".into(),
++                        data: None,
++                    },
++                )
++                .await;
++            return None;
++        }
+         tracing::trace!(
+             ?connection_id,
+@@ -780,4 +800,17 @@
+             request_id: request.id().clone(),
+         };
++        if !codex_core::negi_isolation::rpc_allowed(request.method_name()) {
++            self.outgoing
++                .send_error(
++                    request_id,
++                    JSONRPCErrorError {
++                        code: -32601,
++                        message: "Method outside isolated host contract".into(),
++                        data: None,
++                    },
++                )
++                .await;
++            return;
++        }
+         let request_span =
+             crate::app_server_tracing::typed_request_span(&request, connection_id, &session);
+@@ -1026,5 +1059,20 @@
+         context: RequestContext,
+     ) -> Option<ConnectionActivation> {
++        // Both JSON and typed requests must pass the same checks before activation.
+         let result = match request {
++            Ok(ref request) if !codex_core::negi_isolation::rpc_allowed(request.method_name()) => {
++                Err(JSONRPCErrorError {
++                    code: -32601,
++                    message: "Method outside isolated host contract".into(),
++                    data: None,
++                })
++            }
++            Ok(ref request) if !crate::negi_task_policy::request_allowed(request) => {
++                Err(JSONRPCErrorError {
++                    code: -32602,
++                    message: "Request outside fixed Task execution contract".into(),
++                    data: None,
++                })
++            }
+             Ok(ClientRequest::Initialize { request_id, params }) => self
+                 .initialize_processor
+@@ -2089,4 +2137,7 @@
+                 self.account_processor.get_account(params).await
+             }
++            ClientRequest::NegiAccountIdentity { params, .. } => {
++                self.account_processor.negi_account_identity(params).await
++            }
+             ClientRequest::GetAuthStatus { params, .. } => {
+                 self.account_processor.get_auth_status(params).await
+--- a/codex-rs/http-client/src/client.rs
++++ b/codex-rs/http-client/src/client.rs
+@@ -38,4 +38,6 @@
+     pub(crate) request_logging: RequestLogging,
+     default_headers: Arc<HeaderMap>,
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    synthetic_transport_configured: bool,
+ }
+ 
+@@ -56,4 +58,6 @@
+                 request_logging: RequestLogging::Enabled,
+                 default_headers: Arc::new(HeaderMap::new()),
++                #[cfg(feature = "negi-resident-synthetic-e2e")]
++                synthetic_transport_configured: false,
+             }),
+         }
+@@ -90,4 +94,19 @@
+     }
+ 
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    pub(crate) fn from_parts_with_synthetic_transport(
++        inner: reqwest::Client,
++        request_logging: RequestLogging,
++        default_headers: HeaderMap,
++    ) -> Self {
++        Self {
++            backend: HttpClientBackend::Direct(TransportClient::new_with_synthetic_transport(
++                inner,
++                request_logging,
++                default_headers,
++            )),
++        }
++    }
++
+     /// Compare the headers installed at construction without exposing their values.
+     pub fn has_default_headers(&self, headers: &HeaderMap) -> bool {
+@@ -153,4 +172,20 @@
+             request_logging,
+             default_headers: Arc::new(default_headers),
++            #[cfg(feature = "negi-resident-synthetic-e2e")]
++            synthetic_transport_configured: false,
++        }
++    }
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    pub(crate) fn new_with_synthetic_transport(
++        inner: reqwest::Client,
++        request_logging: RequestLogging,
++        default_headers: HeaderMap,
++    ) -> Self {
++        Self {
++            inner,
++            request_logging,
++            default_headers: Arc::new(default_headers),
++            synthetic_transport_configured: true,
+         }
+     }
+@@ -180,7 +215,22 @@
+         mut request: reqwest::Request,
+     ) -> Result<reqwest::Response, reqwest::Error> {
++        #[cfg(feature = "negi-resident-synthetic-e2e")]
++        if !self.synthetic_transport_configured
++            || !crate::negi_synthetic_transport::allows_request_url(request.url())
++        {
++            return Err(self.synthetic_transport_rejected_error());
++        }
++
+         apply_default_headers(request.headers_mut(), &self.default_headers);
+         request.headers_mut().extend(trace_headers());
+         self.inner.execute(request).await
++    }
++
++    #[cfg(feature = "negi-resident-synthetic-e2e")]
++    fn synthetic_transport_rejected_error(&self) -> reqwest::Error {
++        self.inner
++            .get("[")
++            .build()
++            .expect_err("a malformed sentinel URL must remain a reqwest build error")
+     }
+ 
