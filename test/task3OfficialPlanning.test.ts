@@ -1,3 +1,5 @@
+import {signedPlanJob} from "./helpers/signedPlanJob.ts";
+import {observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation} from "../src/server/orchestration/officialPlanEvidence.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -103,6 +105,13 @@ test("registered request and host fields are fixed before dispatch and compared 
   const preview={schema:"negi-official-plan-preview/1",diagnosticOnly:true,model:input.model,effort:input.effort,
     workflowSource:{projectId,settingsHash:execution!.settingsHash},digest,threadId:"thread",turnId:"turn",
     proposal:{...fixed,task:{...fixed.task,implementationPlan:["[edit-document] implement"]}}};
+  const observation={preview,dispatch:{digest,version:"0.179.0"},...signedPlanJob(),
+    account:{binding:observationAccountBinding("account-"+"a".repeat(64),digest),enrollmentExitSha256:"1".repeat(64)}};
+  const signer=createOfficialObservationSigner();
+  const bytes=signer.seal(input,observation);
+  assert.equal(verifyOfficialObservation(input,bytes,signer.fingerprint).digest,digest);
+  observation.account.binding=observationAccountBinding("account-"+"b".repeat(64),digest);
+  assert.throws(()=>createOfficialObservationSigner().seal(input,observation));
   const compare=(raw:unknown=preview)=>compareOfficialRequestDraft(...args,facts,{digest},raw);
   assert.equal((await compare()).inspectionOnly,true);
   await assert.rejects(compare({...preview,diagnosticOnly:false}),/preview differs/);

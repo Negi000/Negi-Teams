@@ -16,7 +16,8 @@ import type { Task3PlannerSession } from "./task3PlannerSession.ts";
 import type { Task3PlannerChoice, Task3PlannerSourceProvenance } from "./task3PlannerSourceProvenance.ts";
 import { task3PlannerMasterId } from "./task3PlannerOwners.ts";
 import { sameTask3PlannerProject } from "./task3PlannerGeneration.ts";
-import { compareOfficialRequestDraft, inspectOfficialPlanningRequest, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
+import { verifyOfficialObservation } from "./officialPlanEvidence.ts";
+import { prepareOfficialPlanInput, compareOfficialRequestDraft, inspectOfficialPlanningRequest, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
 import { task3PlannerInput } from "./task3PlannerSourceEvidence.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
@@ -312,6 +313,12 @@ export class Task3PlanningService {
 
   compareOfficialDraft(projectId: string, requestId: string, facts: OfficialPlanFacts, marker: unknown, preview: unknown) {
     return compareOfficialRequestDraft(this.options.configuration,this.requests,projectId,requestId,facts,marker,preview);
+  }
+
+  async verifyOfficialDraft(projectId: string, requestId: string, facts: OfficialPlanFacts, bytes: Buffer, fingerprint: string) {
+    const original = Buffer.from(bytes);
+    const input = await prepareOfficialPlanInput(this.options.configuration,this.requests,projectId,requestId,facts,"");
+    return verifyOfficialObservation(input,original,fingerprint);
   }
 
   async originalRequest(projectId:string, requestId:string) {

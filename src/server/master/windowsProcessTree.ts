@@ -161,8 +161,16 @@ export function decodeProcessTreeExitEvidence(bytes:Buffer,identity:ProcessTreeI
 
 /** Reads only a native signed /2 proof. Legacy /1 receipts remain valid for live operation but are not durable recovery evidence. */
 export async function readProcessTreeExitEvidence(rootPath:string,identity:ProcessTreeIdentity):Promise<{receipt:ProcessTreeReceipt;sha256:string;sourceSha256:string}|null>{
+  const snapshot = await readProcessTreeExitSnapshot(rootPath,identity);
+  if (!snapshot) return null;
+  const {receipt,sha256,sourceSha256} = snapshot;
+  return {receipt,sha256,sourceSha256};
+}
+
+// Preserve the exact verified bytes for portable replay without reopening the path.
+export async function readProcessTreeExitSnapshot(rootPath:string,identity:ProcessTreeIdentity) {
   if(process.platform!=="win32"||!isProcessTreeIdentity(identity)||identity.schema!=="negi-windows-job/2")return null;
-  try{const root=await trustedRoot(rootPath),leaf=processTreeExitEvidenceLeaf(identity);try{await lstat(join(root,`${leaf}.pending`));return null}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")return null}const evidence=await readEvidenceBytes(root,join(root,leaf));if(!evidence)return null;const decoded=decodeProcessTreeExitEvidence(evidence.bytes,identity);return decoded?{...decoded,sourceSha256:evidence.sourceSha256}:null}
+  try{const root=await trustedRoot(rootPath),leaf=processTreeExitEvidenceLeaf(identity);try{await lstat(join(root,`${leaf}.pending`));return null}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")return null}const evidence=await readEvidenceBytes(root,join(root,leaf));if(!evidence)return null;const decoded=decodeProcessTreeExitEvidence(evidence.bytes,identity);return decoded?{...decoded,bytes:evidence.bytes,sourceSha256:evidence.sourceSha256}:null}
   catch{return null}
 }
 

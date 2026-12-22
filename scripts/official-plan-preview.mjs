@@ -3,11 +3,12 @@ import { mkdir, readFile, writeFile, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AppServerTransport } from "../src/server/master/appServerTransport.ts";
-import { WindowsProcessTree, readProcessTreeExitEvidence } from "../src/server/master/windowsProcessTree.ts";
+import { WindowsProcessTree, readProcessTreeExitSnapshot } from "../src/server/master/windowsProcessTree.ts";
 import { cliEnvironment, codexConnectionArgs, codexInitialize, matchesCodexVersion, probeOfficialCli } from "../src/server/backends/officialCli.ts";
-import { configuredCodexConnection } from "../src/server/orchestration/codexSubscription.ts";
-import { readSavedManagedSubscriptionSelection, assertSavedManagedSubscriptionSelection } from "../src/server/orchestration/codexAccountEnrollment.ts";
-import { OfficialTask3Plan, officialPlanPayload, compareOfficialPlan } from "../src/server/orchestration/officialTask3Plan.ts";
+import { configuredCodexConnection, readManagedSubscriptionTaskAccount } from "../src/server/orchestration/codexSubscription.ts";
+import { readManagedAccountEnrollment, inspectManagedAccountEnrollment, readSavedManagedSubscriptionSelection, assertSavedManagedSubscriptionSelection } from "../src/server/orchestration/codexAccountEnrollment.ts";
+import { observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation } from "../src/server/orchestration/officialPlanEvidence.ts";
+import { OfficialTask3Plan, officialPlanPayload } from "../src/server/orchestration/officialTask3Plan.ts";
 
 const [flag,file,out,...extra] = process.argv.slice(2);
 const root = process.env.NEGI_CODEX_CONNECTION_ROOT;
@@ -17,6 +18,9 @@ if (process.platform !== "win32" || flag !== "--send-once" || !root ||
 const input = JSON.parse(await readFile(file,"utf8"));
 if (Object.hasOwn(input,"request")) throw Error("Signed request input requires the planning service");
 officialPlanPayload(input);
+const signer = createOfficialObservationSigner();
+console.log("Retain this diagnostic key fingerprint separately",signer.fingerprint);
+let exit, jobProof, account;
 const saved = await readSavedManagedSubscriptionSelection(root);
 if (!saved) throw Error("Saved subscription required");
 await mkdir(out);
@@ -32,7 +36,11 @@ try {
   const executable = state.setupExecutable;
   const probe = await probeOfficialCli("codex",executable);
   if (!probe.ok || (state.cliSelection && state.cliSelection.version !== probe.version)) throw Error("CLI not verified");
-  const result = await sub.withSelectedAccount(async (_account, signal) => {
+  const result = await sub.withSelectedAccount(async (selected, signal) => {
+    const lease = readManagedSubscriptionTaskAccount(selected);
+    const {source} = await readManagedAccountEnrollment(lease.enrollment);
+    const enrollment = inspectManagedAccountEnrollment(lease.enrollment);
+    lease.assertActive();
     const job = await WindowsProcessTree.launch({executable,args:codexConnectionArgs(),
       env:cliEnvironment(executable,join(root,"home"),out),cwd,trustedRoot,signal});
     const child = job.child;
@@ -51,6 +59,9 @@ try {
       return await plan.run(rpc,{...input,cwd},async digest=>{
         await assertSavedManagedSubscriptionSelection(saved,root);
         signal.throwIfAborted();
+        lease.assertActive();
+        account = {binding:observationAccountBinding(source.accountRef,digest),
+          enrollmentExitSha256:enrollment.exitEvidenceSha256};
         const marker = await open(join(out,"dispatch.json"),"wx");
         try {
           await marker.writeFile(JSON.stringify({digest,version:probe.version}));
@@ -63,10 +74,12 @@ try {
       child.stdin.end();
       const timer = setTimeout(()=>job.stop().catch(()=>{}),8000);
       try {await job.exited;} finally {clearTimeout(timer);}
-      const proof = await readProcessTreeExitEvidence(trustedRoot,job.identity);
+      const proof = await readProcessTreeExitSnapshot(trustedRoot,job.identity);
       if (!proof || proof.receipt.activeProcesses !== 0 || proof.receipt.rootCode !== 0)
         throw Error("Planner exit unconfirmed");
-      await writeFile(join(out,"exit.json"),JSON.stringify({sha256:proof.sha256,identity:job.identity}),{flag:"wx"});
+      exit = {sha256:proof.sha256,identity:job.identity};
+      jobProof = proof.bytes.toString("base64");
+      await writeFile(join(out,"exit.json"),JSON.stringify(exit),{flag:"wx"});
     }
   });
   const path = join(out,"preview.json");
@@ -74,7 +87,11 @@ try {
   const replay = JSON.parse(await readFile(path,"utf8"));
   if (!isDeepStrictEqual(replay,result)) throw Error("Preview readback failed");
   const marker = JSON.parse(await readFile(join(out,"dispatch.json"),"utf8"));
-  if (marker.version !== probe.version) throw Error("Dispatch CLI changed");
-  compareOfficialPlan({...input,cwd},marker,replay);
+  if (!isDeepStrictEqual(marker,{version:probe.version,digest:result.digest})) throw Error("Dispatch changed");
+  const observation = signer.seal({...input,cwd},{dispatch:marker,preview:result,exit,jobProof,account});
+  const target = join(out,"observation.json");
+  const handle = await open(target,"wx",0o600);
+  try {await handle.writeFile(observation);await handle.sync();} finally {await handle.close();}
+  verifyOfficialObservation({...input,cwd},await readFile(target),signer.fingerprint);
   console.log("Saved diagnostic preview. No execution authority.");
 } finally { await sub.stop(); }

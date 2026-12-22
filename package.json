@@ -9,6 +9,7 @@
     "cli:check": "node --import tsx scripts/cli-check.mjs",
     "cli:update": "node --import tsx scripts/cli-update.mjs",
     "plan:preview": "node --import tsx scripts/official-plan-preview.mjs",
+    "plan:verify": "node --import tsx scripts/verify-official-plan.mjs",
     "space": "node --import tsx scripts/space.mjs",
     "participants": "node dist/server/server/participants/admin.js",
     "activity": "node --import tsx src/server/participants/activity-admin.ts",
