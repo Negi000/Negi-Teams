@@ -663,5 +663,10 @@
     "base": "d593a080c590be8520c11373064b0474a8cc96d86c861bb4cd0bcae094492aa9",
     "resident": "930e0e56ffcbd5d654602a9e999480e3df49fe85056a58b0ddce71d1c9d03386",
     "upstream": "997292b4666575b59954b5386206b6bd1f7a0341a77758ebbbc67956dccdb209"
+  },
+  "codex-rs/model-provider/src/auth_tests.rs": {
+    "base": null,
+    "resident": null,
+    "upstream": "b72dd8d66257f6e51a50a81a47721919fa2fc75ec2abbefaee66a7a990e2f9c2"
   }
 }

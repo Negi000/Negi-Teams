@@ -21,4 +21,15 @@ test("planner sees the registered inspection before editing even when roles were
   ]);
   assert.deepEqual(steps[0]!.outputs, steps[1]!.inputs);
   assert.throws(() => plannerStepSummary(workflow, [edit, { ...inspect, version: 2 }]), /role missing/);
+
+  // The independent branch must not cause the planner to display a different
+  // order from the approval screen or introduce an extra dependency.
+  const branched = createWorkflowTemplate({ id: "parallel", version: 1, title: "Parallel", steps: [
+    ...workflow.steps, { id: "extra", role: ref(inspect), dependsOn: [], contextFrom: [] },
+  ] });
+  assert.deepEqual(plannerStepSummary(branched, [inspect, edit]).map(s => [s.id, s.dependsOn]), [
+    ["inspect", []], ["edit", ["inspect"]], ["extra", []],
+  ]);
+  assert.throws(() => plannerStepSummary({ ...workflow, steps: workflow.steps.map(step =>
+    step.id === "inspect" ? { ...step, dependsOn: ["edit"] } : step) }, [inspect, edit]), /cyclic/);
 });

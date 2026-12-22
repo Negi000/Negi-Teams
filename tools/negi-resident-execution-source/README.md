@@ -156,16 +156,26 @@ The V67 file inventory digest was
 python3 /path/to/stage-v68.py --base base --resident source-a2 --upstream upstream --output review-v68
 ```
 
-The script checks only the pinned 133 changed Rust and TOML inputs. It writes
+The script checks 133 changed Rust and TOML paths plus the upstream file
+that now holds provider auth tests. It writes
 a sparse delta to a new directory, keeps conflicts separate and exits 2 for
 unresolved merges. Inspect report.json and manually review even clean merges.
-The first run produced 70 candidates and 171 conflicts in 63 other files.
+The staged delta has 73 candidates and 169 conflicts in 61 other files.
 This inventory excludes lockfile, packaging, deletion and build-system review.
 
 The catalog patch covers both picker and background entry points. Metadata-only
 reads stay offline and resident execution filters out bundled, explicit and
 synthetic origins. The automatic merge also retains the quiet startup guard
 on the periodic refresh worker. Provider origin can include cached data.
+
+The auth patch moves five resident tests into the split provider test file,
+leaves upstream refresh tests in place and ports guards on login, callback,
+exchange and persistence. The resident header adapter reads the cached identity
+and inherits the default no-refresh response to HTTP 401. Custom catalog URLs
+and credential files are rejected. The provider routing, manager and storage
+merges remain unresolved. The adapter has not been built or tested in Rust.
+Two independent staging runs produced identical reports.
+
 Before registration, resolve the remaining source changes, audit credential
 handling and tool isolation, build and test on Windows, then independently
 check the account, model, effort and text modality in the new process.

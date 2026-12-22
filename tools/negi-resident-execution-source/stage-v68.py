@@ -6,7 +6,14 @@ from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-CATALOG = "codex-rs/app-server/src/model_catalog.rs"
+PATCHES = {
+    "catalog-v68.patch": ["codex-rs/app-server/src/model_catalog.rs"],
+    "auth-v68.patch": [
+        "codex-rs/login/src/server.rs",
+        "codex-rs/model-provider/src/auth.rs",
+        "codex-rs/model-provider/src/auth_tests.rs",
+    ],
+}
 
 
 def digest(path):
@@ -45,22 +52,27 @@ def main():
     output.mkdir()
     conflicts = {}
     results = {}
+    review = output / "review"
+    for patch, names in PATCHES.items():
+        for name in names:
+            candidate = review / name
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            candidate.write_bytes(inputs[name]["upstream"].read_bytes())
+        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", HERE / patch],
+                       cwd=review, check=True)
+        for name in names:
+            results[name] = digest(review / name)
+            if not results[name] or results[name] == pins[name]["upstream"]:
+                raise RuntimeError(f"{patch} did not update {name}")
     for name, paths in inputs.items():
-        if name == CATALOG:
-            candidate = output / "review" / name
-            candidate.parent.mkdir(parents=True, exist_ok=True)
-            candidate.write_bytes(paths["upstream"].read_bytes())
-            subprocess.run(["git", "apply", HERE / "catalog-v68.patch"],
-                           cwd=output / "review", check=True)
-            if digest(candidate) == pins[name]["upstream"]:
-                raise RuntimeError("catalog patch was skipped")
-        else:
-            data, count = merge(paths)
-            if count:
-                conflicts[name] = count
-            candidate = output / ("conflicts" if count else "review") / name
-            candidate.parent.mkdir(parents=True, exist_ok=True)
-            candidate.write_bytes(data)
+        if name in results:
+            continue
+        data, count = merge(paths)
+        if count:
+            conflicts[name] = count
+        candidate = output / ("conflicts" if count else "review") / name
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_bytes(data)
         results[name] = digest(candidate)
     report = {"conflicts": conflicts, "sha256": results}
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")

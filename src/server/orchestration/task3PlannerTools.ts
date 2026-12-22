@@ -8,16 +8,12 @@ import { task3PlannerToolDefinitions, type RegisteredTaskTools } from "./taskDis
 import { taskKnowledgeProofRef } from "./taskContractStaging.ts";
 import type { Task3PlannerAdapterContext } from "./task3PlannerSession.ts";
 import type { WorkflowTemplateVersion, RoleDefinitionVersion } from "./executionAssignment.ts";
+import { orderedWorkflowSteps } from "./task3Workflow.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 const exec = promisify(execFile);
 /** Keep the signed workflow order and dependencies visible on both read tools. */
 export function plannerStepSummary(workflow: WorkflowTemplateVersion, roles: readonly RoleDefinitionVersion[]) {
-  const remaining = [...workflow.steps], seen = new Set<string>();
-  return workflow.steps.map((_, index) => {
-    const next = remaining.findIndex(step => step.dependsOn.every(id => seen.has(id)));
-    if (next < 0) throw Error("Unresolved workflow dependencies");
-    const step = remaining.splice(next, 1)[0]!;
-    seen.add(step.id);
+  return orderedWorkflowSteps(workflow).map((step, index) => {
     const role = roles.find(r => r.id === step.role.id && r.version === step.role.version && r.hash === step.role.hash);
     if (!role) throw Error("Registered workflow role missing");
     return { position: index + 1, id: step.id, roleId: role.id, filesystem: role.access,

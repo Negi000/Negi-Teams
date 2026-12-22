@@ -1,0 +1,480 @@
+--- a/codex-rs/model-provider/src/auth.rs
++++ b/codex-rs/model-provider/src/auth.rs
+@@ -22,4 +22,5 @@
+ use codex_login::auth::AgentIdentityAuthError;
+ use codex_login::auth::AgentIdentityAuthPolicy;
++use codex_login::negi_subscription::ResidentCredentialPolicy;
+ use codex_model_provider_info::ModelProviderInfo;
+ use codex_protocol::error::CodexErr;
+@@ -35,4 +36,5 @@
+ const BEDROCK_API_KEY_UNSUPPORTED_MESSAGE: &str =
+     "Bedrock API key auth is only supported by the Amazon Bedrock model provider";
++const RESIDENT_AUTH_REJECTED_MESSAGE: &str = "resident read-only credentials rejected";
+ 
+ /// Credential ownership and optional OpenAI runtime auth for one harness/thread context.
+@@ -378,4 +380,32 @@
+ }
+ 
++pub(crate) fn resolve_provider_auth_for_request(
++    auth_manager: Option<Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++) -> codex_protocol::error::Result<SharedAuthProvider> {
++    resolve_provider_auth_for_request_with_policy(
++        codex_login::negi_subscription::resident_credential_policy(),
++        auth_manager.as_ref(),
++        auth,
++        provider,
++    )
++}
++
++fn resolve_provider_auth_for_request_with_policy(
++    resident_policy: Option<ResidentCredentialPolicy>,
++    auth_manager: Option<&Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++) -> codex_protocol::error::Result<SharedAuthProvider> {
++    if let Some(auth) =
++        resolve_resident_auth_for_policy(resident_policy, auth_manager, auth, provider)?
++    {
++        return Ok(auth);
++    }
++
++    resolve_provider_auth(auth, provider)
++}
++
+ pub(crate) async fn resolve_provider_auth_for_scope(
+     auth_manager: Option<Arc<AuthManager>>,
+@@ -384,4 +414,27 @@
+     scope: ProviderAuthScope,
+ ) -> codex_protocol::error::Result<ResolvedProviderAuth> {
++    resolve_provider_auth_for_scope_with_policy(
++        codex_login::negi_subscription::resident_credential_policy(),
++        auth_manager,
++        auth,
++        provider,
++        scope,
++    )
++    .await
++}
++
++async fn resolve_provider_auth_for_scope_with_policy(
++    resident_policy: Option<ResidentCredentialPolicy>,
++    auth_manager: Option<Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++    scope: ProviderAuthScope,
++) -> codex_protocol::error::Result<ResolvedProviderAuth> {
++    if let Some(auth) =
++        resolve_resident_auth_for_policy(resident_policy, auth_manager.as_ref(), auth, provider)?
++    {
++        return Ok(ResolvedProviderAuth::new(auth));
++    }
++
+     let ProviderAuthScope {
+         agent_identity_policy,
+@@ -438,4 +491,117 @@
+ }
+ 
++pub(crate) fn resolve_resident_auth_for_policy(
++    resident_policy: Option<ResidentCredentialPolicy>,
++    auth_manager: Option<&Arc<AuthManager>>,
++    auth: Option<&CodexAuth>,
++    provider: &ModelProviderInfo,
++) -> codex_protocol::error::Result<Option<SharedAuthProvider>> {
++    if resident_policy != Some(ResidentCredentialPolicy::ReadOnlyFile) {
++        return Ok(None);
++    }
++
++    let auth_manager = auth_manager
++        .ok_or_else(|| resident_auth_rejection("a managed ChatGPT auth manager is required"))?;
++    if !is_resident_first_party_provider(provider) {
++        return Err(resident_auth_rejection(
++            "the provider must use the first-party ChatGPT Codex route",
++        ));
++    }
++    if auth_manager.has_external_auth()
++        || auth_manager.is_workload_identity_selected()
++        || auth_manager.codex_api_key_env_enabled()
++    {
++        return Err(resident_auth_rejection(
++            "external or environment-selected authentication is unavailable",
++        ));
++    }
++
++    let auth = auth
++        .filter(|auth| is_resident_chatgpt_auth(auth))
++        .ok_or_else(|| resident_auth_rejection("cached ChatGPT file authentication is required"))?;
++    if auth.get_account_id().is_none()
++        || auth.get_chatgpt_user_id().is_none()
++        || auth.get_token().is_err()
++    {
++        return Err(resident_auth_rejection(
++            "the cached ChatGPT identity is incomplete",
++        ));
++    }
++
++    let provider = AuthManagerAuthProvider {
++        auth_manager: Arc::clone(auth_manager),
++        expected_auth: auth.clone(),
++        expected_api_owner: None,
++    };
++    let Some(current_auth) = provider.current_auth() else {
++        return Err(resident_auth_rejection(
++            "the cached ChatGPT identity changed or does not match",
++        ));
++    };
++    if !is_resident_chatgpt_auth(&current_auth)
++        || current_auth.get_account_id().is_none()
++        || current_auth.get_chatgpt_user_id().is_none()
++        || current_auth.get_token().is_err()
++    {
++        return Err(resident_auth_rejection(
++            "the cached ChatGPT identity changed or does not match",
++        ));
++    }
++
++    Ok(Some(Arc::new(ResidentCachedAuth(provider))))
++}
++
++// Use the trait's cached header path and default no-retry 401 policy. The
++// ordinary manager's async path may refresh the user's credentials.
++struct ResidentCachedAuth(AuthManagerAuthProvider);
++
++impl AuthProvider for ResidentCachedAuth {
++    fn add_auth_headers(&self, headers: &mut HeaderMap) -> Result<(), AuthError> {
++        let auth = self
++            .0
++            .current_auth()
++            .filter(is_resident_chatgpt_auth)
++            .ok_or_else(|| AuthError::Transient(RESIDENT_AUTH_REJECTED_MESSAGE.to_string()))?;
++        auth_provider_from_auth(&auth).add_auth_headers(headers)
++    }
++}
++
++fn resident_auth_rejection(reason: &str) -> CodexErr {
++    CodexErr::InvalidRequest(format!("{RESIDENT_AUTH_REJECTED_MESSAGE}: {reason}"))
++}
++
++fn is_resident_chatgpt_auth(auth: &CodexAuth) -> bool {
++    matches!(auth, CodexAuth::Chatgpt(_)) && auth.uses_codex_backend()
++}
++
++fn is_resident_first_party_provider(provider: &ModelProviderInfo) -> bool {
++    provider.is_openai()
++        && provider.requires_openai_auth
++        && provider.env_key.is_none()
++        && provider.experimental_bearer_token.is_none()
++        && provider.auth.is_none()
++        && provider.gateway_oauth.is_none()
++        && provider.aws.is_none()
++        && provider.credential_file.is_none()
++        && provider.model_catalog_url.is_none()
++        && provider.usage_url.is_none()
++        && provider.query_params.is_none()
++        && provider.base_url.as_deref().is_none_or(|base_url| {
++            let Ok(url) = url::Url::parse(base_url) else {
++                return false;
++            };
++            url.scheme() == "https"
++                && url.username().is_empty()
++                && url.password().is_none()
++                && url.port().is_none_or(|port| port == 443)
++                && url.query().is_none()
++                && url.fragment().is_none()
++                && url.path().trim_end_matches('/') == "/backend-api/codex"
++                && url
++                    .host_str()
++                    .is_some_and(codex_http_client::is_allowed_chatgpt_host)
++        })
++}
++
+ fn should_bootstrap_chatgpt_agent_identity(
+     agent_identity_policy: AgentIdentityAuthPolicy,
+--- a/codex-rs/model-provider/src/auth_tests.rs
++++ b/codex-rs/model-provider/src/auth_tests.rs
+@@ -8,4 +8,5 @@
+ use codex_login::auth::login_with_api_key;
+ use codex_login::auth::login_with_chatgpt_auth_tokens;
++use codex_login::negi_subscription::ResidentCredentialPolicy;
+ use codex_model_provider_info::WireApi;
+ use codex_model_provider_info::create_oss_provider_with_base_url;
+@@ -259,4 +260,239 @@
+ }
+ 
++#[test]
++fn resident_read_only_auth_preserves_uninstalled_and_disabled_semantics() {
++    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++    assert!(
++        resolve_resident_auth_for_policy(None, None, None, &provider)
++            .expect("uninstalled resident policy should be ignored")
++            .is_none()
++    );
++    assert!(
++        resolve_resident_auth_for_policy(
++            Some(ResidentCredentialPolicy::Disabled),
++            None,
++            None,
++            &provider,
++        )
++        .expect("disabled resident policy should preserve legacy auth")
++        .is_none()
++    );
++}
++
++#[tokio::test]
++async fn resident_normal_auth_uses_cached_chatgpt_manager_binding() {
++    let (_codex_home, auth_manager, auth) =
++        chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++    let resolved = resolve_provider_auth_for_request_with_policy(
++        Some(ResidentCredentialPolicy::ReadOnlyFile),
++        Some(&auth_manager),
++        Some(&auth),
++        &provider,
++    )
++    .expect("resident ChatGPT auth should resolve");
++    let headers = resolved.apply_auth_headers(HeaderMap::new()).await.unwrap();
++    assert_eq!(headers, resolved.to_auth_headers().unwrap());
++    assert!(!resolved.refresh_after_unauthorized(headers).await);
++
++    assert_eq!(
++        resolved.to_auth_headers().unwrap().get(AUTHORIZATION),
++        Some(&HeaderValue::from_static("Bearer test-access-token"))
++    );
++    assert_eq!(
++        resolved
++            .to_auth_headers()
++            .unwrap()
++            .get("ChatGPT-Account-ID")
++            .and_then(|value| value.to_str().ok()),
++        Some("account-123")
++    );
++}
++
++#[tokio::test]
++async fn resident_scoped_auth_skips_agent_identity_bootstrap() {
++    let (_codex_home, auth_manager, auth) =
++        chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++    let resolved = resolve_provider_auth_for_scope_with_policy(
++        Some(ResidentCredentialPolicy::ReadOnlyFile),
++        Some(auth_manager),
++        Some(&auth),
++        &provider,
++        provider_auth_scope(
++            AgentIdentityAuthPolicy::ChatGptAuth,
++            AgentIdentitySessionFallback::default(),
++        ),
++    )
++    .await
++    .expect("resident scoped auth should not bootstrap agent identity");
++
++    assert!(resolved.agent_identity_telemetry.is_none());
++    assert_eq!(
++        resolved.auth.to_auth_headers().unwrap().get(AUTHORIZATION),
++        Some(&HeaderValue::from_static("Bearer test-access-token"))
++    );
++}
++
++#[tokio::test]
++async fn resident_read_only_auth_rejects_missing_or_poisoned_manager() {
++    let (_codex_home, auth_manager, auth) =
++        chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++
++    let missing_manager = resolve_resident_auth_for_policy(
++        Some(ResidentCredentialPolicy::ReadOnlyFile),
++        None,
++        Some(&auth),
++        &provider,
++    )
++    .err()
++    .expect("resident auth must require a manager");
++    assert!(matches!(
++        missing_manager.details(),
++        CodexErrorDetails::InvalidRequest(message)
++            if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++    ));
++
++    let poisoned_manager =
++        AuthManager::from_auth_for_testing(CodexAuth::from_api_key("poisoned-manager-token"));
++    let poisoned = resolve_resident_auth_for_policy(
++        Some(ResidentCredentialPolicy::ReadOnlyFile),
++        Some(&poisoned_manager),
++        Some(&auth),
++        &provider,
++    )
++    .err()
++    .expect("resident auth must reject a manager with a different auth kind");
++    assert!(matches!(
++        poisoned.details(),
++        CodexErrorDetails::InvalidRequest(message)
++            if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++    ));
++
++    let wrong_auth = CodexAuth::from_api_key("ambient-api-key");
++    let wrong_auth_result = resolve_resident_auth_for_policy(
++        Some(ResidentCredentialPolicy::ReadOnlyFile),
++        Some(&auth_manager),
++        Some(&wrong_auth),
++        &provider,
++    )
++    .err()
++    .expect("resident auth must reject non-ChatGPT auth");
++    assert!(matches!(
++        wrong_auth_result.details(),
++        CodexErrorDetails::InvalidRequest(message)
++            if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++    ));
++}
++
++#[tokio::test]
++async fn resident_read_only_auth_rejects_external_and_custom_provider_credentials() {
++    let (_codex_home, auth_manager, auth) =
++        chatgpt_auth_manager("https://auth.invalid.example/api/accounts".to_string()).await;
++    let external_config = ModelProviderAuthInfo {
++        command: "unused".to_string(),
++        args: Vec::new(),
++        timeout_ms: NonZeroU64::new(5_000).expect("timeout should be non-zero"),
++        refresh_interval_ms: 300_000,
++        cwd: std::env::current_dir()
++            .expect("current directory should be available")
++            .try_into()
++            .expect("current directory should be absolute"),
++    };
++    let external_manager = AuthManager::external_bearer_only(external_config.clone());
++    let first_party = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
++    let external_result = resolve_resident_auth_for_policy(
++        Some(ResidentCredentialPolicy::ReadOnlyFile),
++        Some(&external_manager),
++        Some(&auth),
++        &first_party,
++    )
++    .err()
++    .expect("resident auth must reject provider-managed external auth");
++    assert!(matches!(
++        external_result.details(),
++        CodexErrorDetails::InvalidRequest(message)
++            if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++    ));
++
++    let custom_providers = [
++        {
++            let mut provider = first_party.clone();
++            provider.model_catalog_url = Some("https://proxy.invalid/models".into());
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.credential_file = Some("other.json".into());
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.env_key = Some("RESIDENT_TEST_API_KEY".to_string());
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.experimental_bearer_token = Some("configured-token".into());
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.auth = Some(external_config.clone());
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.gateway_oauth = Some(
++                serde_json::from_value(json!({
++                    "authorization_url": "https://gateway.invalid/authorize",
++                    "token_url": "https://gateway.invalid/token",
++                    "client_id": "resident-test",
++                    "resource": null,
++                    "scopes": [],
++                    "redirect_port": null,
++                    "delivery": {
++                        "kind": "header",
++                        "name": "x-gateway-token",
++                        "scheme": "Bearer"
++                    }
++                }))
++                .expect("gateway OAuth fixture should parse"),
++            );
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.base_url = Some("https://proxy.invalid/backend-api/codex".to_string());
++            provider
++        },
++        {
++            let mut provider = first_party.clone();
++            provider.requires_openai_auth = false;
++            provider
++        },
++    ];
++
++    for provider in custom_providers {
++        let result = resolve_resident_auth_for_policy(
++            Some(ResidentCredentialPolicy::ReadOnlyFile),
++            Some(&auth_manager),
++            Some(&auth),
++            &provider,
++        )
++        .err()
++        .expect("resident auth must reject provider credential substitution");
++        assert!(matches!(
++            result.details(),
++            CodexErrorDetails::InvalidRequest(message)
++                if message.starts_with(RESIDENT_AUTH_REJECTED_MESSAGE)
++        ));
++    }
++}
++
+ #[test]
+ fn openai_provider_preserves_ambient_auth_headers() {
+--- a/codex-rs/login/src/server.rs
++++ b/codex-rs/login/src/server.rs
+@@ -217,4 +217,5 @@
+ /// Starts a local callback server and returns the browser auth URL.
+ pub fn run_login_server(opts: ServerOptions) -> io::Result<LoginServer> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let pkce = generate_pkce();
+     let state = opts.force_state.clone().unwrap_or_else(generate_state);
+@@ -433,4 +434,12 @@
+     callback_completed: bool,
+ ) -> HandledRequest {
++    if let Err(error) = crate::negi_subscription::reject_resident_auth_mutation() {
++        return login_error_response(
++            &error.to_string(),
++            io::ErrorKind::PermissionDenied,
++            Some("resident_auth_disabled"),
++            None,
++        );
++    }
+     let parsed_url = match request_url {
+         Ok(u) => u,
+@@ -804,4 +813,5 @@
+     auth_route_config: &AuthRouteConfig,
+ ) -> io::Result<(ExchangedTokens, HttpClient)> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     let token_endpoint = format!("{}/oauth/token", issuer.trim_end_matches('/'));
+     let factory = auth_route_config.authentication_factory(&token_endpoint);
+@@ -922,4 +932,5 @@
+     exchanged: &ExchangedTokens,
+ ) -> io::Result<()> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     // Reuse existing synchronous logic but run it off the async runtime.
+     let codex_home = opts.codex_home.clone();
+@@ -1153,4 +1164,5 @@
+     id_token: &str,
+ ) -> io::Result<String> {
++    crate::negi_subscription::reject_resident_auth_mutation()?;
+     // Token exchange for an API key access token
+     #[derive(serde::Deserialize)]

@@ -52,13 +52,22 @@ export function task3StepIdentity(config: TypedTaskExecutionConfig, stepId: stri
   return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 export function task3WorkflowOrder(config: Pick<TypedTaskExecutionConfig, "assignment">) {
-  const steps = config.assignment.workflow.steps, ordered: typeof steps = [], visited = new Set<string>();
+  return orderedWorkflowSteps(config.assignment.workflow);
+}
+
+/** Shared by planning, the approval preview and execution. */
+export function orderedWorkflowSteps(workflow: TypedTaskExecutionConfig["assignment"]["workflow"]) {
+  const steps = workflow.steps, ordered: typeof steps = [], visited = new Set<string>(), visiting = new Set<string>();
   const visit = (id: string): void => {
     if (visited.has(id)) return;
     const step = steps.find(step => step.id === id); workflowCheck(step, "missing workflow step");
-    visited.add(id); for (const dependency of step.dependsOn) visit(dependency); ordered.push(step);
+    workflowCheck(!visiting.has(id), "cyclic workflow dependencies");
+    visiting.add(id);
+    for (const dependency of step.dependsOn) visit(dependency);
+    visiting.delete(id);
+    visited.add(id);
+    ordered.push(step);
   };
-  // The config parser already checks cycles and the complete dependency graph.
   for (const step of steps) visit(step.id); return ordered;
 }
 export function task3StepRequest(configValue: TypedTaskExecutionConfig, stepId: string,
