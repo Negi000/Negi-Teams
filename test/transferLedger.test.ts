@@ -11,10 +11,11 @@ const steps=[{id:"inspect",completed:true,access:"read-only"},{id:"edit",complet
   {id:"check",completed:false,access:"read-only"}];
 function setup(t:TestContext){
   const folder=mkdtempSync(join(tmpdir(),"transfer-"));
-  t.after(()=>rmSync(folder,{recursive:true,force:true}));
   const path=join(folder,"core.sqlite");
   const db=new Participants(path),other=new Participants(path);
   t.after(()=>{db.close();other.close();});
+  // Node runs after hooks in registration order. Windows holds open SQLite files.
+  t.after(()=>rmSync(folder,{recursive:true,force:true}));
   const token=db.invite({project:"walk",agent:"navi",access:"speak",capabilities:["design"],expiresAt:Date.now()+600000});
   db.handle(token,{version:1,project:"walk",op:"accept",requestId:"join"});
   const taskId=String(db.handle(token,{version:1,project:"walk",op:"submitDevelopment",requestId:"one",

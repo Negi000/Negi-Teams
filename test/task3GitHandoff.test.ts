@@ -12,7 +12,12 @@ import { inspectGitHandoff,exportGitHandoff,restoreGitHandoff } from "../src/ser
 
 async function fixture(t:TestContext){
   const root=await realpath(await mkdtemp(join(tmpdir(),"t35-")));
-  t.after(()=>rm(root,{recursive:true,force:true}));
+  // Release server and SQLite handles before Windows removes the fixture.
+  const release: Array<() => void> = [];
+  t.after(async () => {
+    for (const close of release.reverse()) close();
+    await rm(root,{recursive:true,force:true});
+  });
   const hooksRoot=join(root,"hooks"), repository=join(root,"pi"),checkout=join(root,"worker");
   const dest={repository:join(root,"win"),checkout:join(root,"received"),hooksRoot};
   const git=(dir:string,...args:string[])=>execFileSync("git",["-C",dir,"-c","core.autocrlf=false","-c","user.name=Test","-c","user.email=test@example.invalid","-c","core.hooksPath="+hooksRoot,"-c","commit.gpgsign=false",...args],{encoding:"utf8",env:{...process.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null"}}).trim();
@@ -27,7 +32,7 @@ async function fixture(t:TestContext){
   const pin={taskId:"task",project:"walk",revision:1,planningId:"plan",authority:"auth",draftId:"draft",config:"config",approval:"approval",generation:1};
   const scope={pin,repositoryId:"walk",baseSha,epoch:1,target:{host:"win",agent:"claude"},allowedPaths:["src"]};
   await writeFile(join(checkout,"src","a"),"changed\r\n");
-  return {scope,source:{repository,checkout},dest,git};
+  return {scope,source:{repository,checkout},dest,git,release};
 }
 
 test("transfer between independent repositories then fence the previous worker",async t=>{
@@ -102,7 +107,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const {Participants}=await import("../src/server/participants/store.ts");
   const {createServer}=await import("node:net");
   const {X509Certificate}=await import("node:crypto");
-  const {scope,source,dest}=await fixture(t);
+  const {scope,source,dest,release}=await fixture(t);
   const root=join(source.repository,"..");
   const openssl=(...args:string[])=>execFileSync("openssl",args,{cwd:root,stdio:"pipe"});
   openssl("req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=TestCA",
@@ -124,7 +129,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   await new Promise<void>(resolve=>listener.close(()=>resolve()));
   const path=join(root,"core.sqlite");
   let db=new Participants(path);
-  t.after(()=>db.close());
+  release.push(()=>db.close());
   const token=db.invite({project:"walk",agent:"navi",access:"speak",capabilities:["design"],expiresAt:Date.now()+600000});
   db.handle(token,{version:1,project:"walk",op:"accept",requestId:"join"});
   const submission=db.handle(token,{version:1,project:"walk",op:"submitDevelopment",requestId:"one",
@@ -145,7 +150,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     }},{async handoffPacket(s,c){calls++;return {packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
       {id:"check",completed:false,access:"read-only"}]};}});
-  t.after(close);
+  release.push(close);
   await assert.rejects(receiveTransfer({...client,...other}));
   await assert.rejects(receiveTransfer({...client,peerSha256:other.hash}));
   await assert.rejects(receiveTransfer({...client,checkpoint:"a".repeat(64)}));

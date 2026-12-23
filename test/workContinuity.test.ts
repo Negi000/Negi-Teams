@@ -78,7 +78,11 @@ test("loss, restart, confirmed stop, targeted transfer and stale owner fencing",
 
 test("two independent connections racing for a path produce one committed owner",async t=>{
   const folder=mkdtempSync(join(tmpdir(),"race-"));
-  t.after(()=>rmSync(folder,{recursive:true,force:true}));
+  const workers: Worker[] = [];
+  t.after(async () => {
+    await Promise.all(workers.map(worker=>worker.terminate()));
+    rmSync(folder,{recursive:true,force:true});
+  });
   const path=join(folder,"core.sqlite");
   const {db,core}=setup(path);
   const gate=new SharedArrayBuffer(4);
@@ -100,7 +104,7 @@ test("two independent connections racing for a path produce one committed owner"
       })();
     `,{eval:true,workerData:{module,path,gate,command:{...first,host,taskId:host,operation:host}}});
     worker.on("message",resolve).on("error",reject);
-    t.after(()=>worker.terminate());
+    workers.push(worker);
   })));
   assert.deepEqual(results.sort(),["T3.5: scope occupied","ok"]);
   assert.equal(core.changes("walk",0).length,1);
