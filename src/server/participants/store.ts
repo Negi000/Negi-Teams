@@ -1,3 +1,4 @@
+import {reviewSchema,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
 import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
@@ -75,6 +76,7 @@ export class Participants {
     this.db.exec(schema + taskObservationSchema + chatSchema + activitySchema + meetingSchema + quoteSchema);
     ensureContinuity(this.db);
     this.db.exec(transferSchema);
+    this.db.exec(reviewSchema);
     this.meetings = new Meetings(this.db);
     this.chat = new Chat(this.db);
     this.activity = new Activity(this.db, this.chat);
@@ -282,6 +284,19 @@ export class Participants {
     if(scan.checkpoint!==checkpoint)throw new Fault(409,"return_changed");
     const core=this.transferCore();
     return this.atomic(()=>acceptReturn(this.db,core,taskId,version,scan.previous,checkpoint,peerSha256));
+  }
+
+  stageTransferReview(preview:Parameters<typeof stageReview>[1]) {
+    return this.atomic(()=>stageReview(this.db,preview));
+  }
+
+  transferReview(taskId:string,authority:string) {
+    return this.atomic(()=>reviewStatus(this.db,taskId,authority));
+  }
+
+  approveTransferReview(authority:string,input:Parameters<typeof authorizeReview>[3]) {
+    const core=this.transferCore();
+    return this.atomic(()=>authorizeReview(this.db,core,authority,input));
   }
 
   decideTransfer(d:Decision) {

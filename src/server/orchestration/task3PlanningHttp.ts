@@ -83,6 +83,19 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       res.end(developmentPage);
       return true;
     }
+    if (url.pathname === root + "/development/resume") {
+      if(req.method!=="POST")json(res,405,{});
+      else if(!sameOrigin(req))json(res,403,{});
+      else try {
+        const input=z.strictObject({taskId:z.string().uuid(),version:z.number().int().positive(),
+          ticket:z.string().uuid(),approval:z.string().regex(/^[a-f0-9]{64}$/)}).parse(await body(req));
+        const authority=await service?.authorityId?.();
+        const store=participantStore?.();
+        if(!authority || !store || req.headers["x-negi-planning-authority"]!==authority)throw Error();
+        json(res,200,store.approveTransferReview(authority,input));
+      }catch{json(res,409,{error:"承認できません。状態と照合値を確認してください。"});}
+      return true;
+    }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
@@ -103,7 +116,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
                 drafts[id] = status.draftIds.filter(d => !source.draftId || source.draftId === d);
             }
           }
-          json(res,200,{rows:store.listDevelopment(),missing,drafts,authority,catalog:await service?.catalog().catch(() => null) ?? null});
+          const catalog=await service?.catalog().catch(() => null) ?? null;
+          const rows=store.listDevelopment().map(row=>authority && row.phase==="completed"
+            ? {...row,transfer:store.transferReview(String(row.taskId),authority)} : row);
+          json(res,200,{rows,missing,drafts,authority,catalog});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});

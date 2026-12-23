@@ -163,7 +163,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   await new Promise<void>(resolve=>listener.listen(0,"127.0.0.1",resolve));
   const address=listener.address();assert.ok(address&&typeof address==="object");
   await new Promise<void>(resolve=>listener.close(()=>resolve()));
-  const path=join(root,"core.sqlite");
+  const path=join(root,"participants.sqlite");
   let db=new Participants(path);
   release.push(()=>db.close());
   const token=db.invite({project:"walk",agent:"navi",access:"speak",capabilities:["design"],expiresAt:Date.now()+600000});
@@ -221,10 +221,56 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.deepEqual(await runAgent(edit,"preview"),preview);
   assert.deepEqual(preview.summary.remote.completed,["inspect"]);
   await assert.rejects(executeResume({...edit,step:{...edit.step,replaceWith:"other"}},preview.approval));
-  const approve=(p:typeof preview)=>db.decideTransfer({action:"approve",taskId:scope.pin.taskId,
-    version:p.summary.remote.version,result:p.summary.result,approval:p.approval,proof:"a".repeat(64)});
   await assert.rejects(executeResume(edit,preview.approval));
-  approve(preview);
+  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const {createServer:http}=await import("node:http");
+  const handler=createTask3PlanningHttp({
+    authorityId:async()=>"auth",catalog:async()=>{throw Error();},submit:async()=>{throw Error();},status:async()=>null
+  },{token:"operator"},undefined,undefined,undefined,undefined,()=>db);
+  const server=http((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
+  release.push(()=>server.close());
+  const addr=server.address();assert.ok(addr && typeof addr==="object");
+  const origin="http://127.0.0.1:"+addr.port,url=origin+"/api/planning/development";
+  const headers={origin,cookie:"ebi_auth=operator","content-type":"application/json","x-negi-planning-authority":"auth"};
+  const status=async()=>{
+    const res=await fetch(url,{headers});
+    assert.equal(res.status,200);
+    const data=await res.json();
+    assert.ok(!JSON.stringify(data).includes(root));
+    assert.doesNotMatch(JSON.stringify(data),/remove\\n|edited\\n|edit.receipt/);
+    return data.rows[0].transfer;
+  };
+  const post=async(input:object,extra={})=>(await fetch(url+"/resume",{
+    method:"POST",headers:{...headers,...extra},body:JSON.stringify(input)})).status;
+  const page=await (await fetch(origin+"/planning/development",{headers})).text();
+  assert.match(page,/この工程だけ再開を許可/);
+  new Function(page.split("<script>")[1].split("</script>")[0]);
+  assert.equal((await status()).review,undefined);
+  assert.throws(()=>db.stageTransferReview({...preview,approval:"0".repeat(64)}));
+  const stale=db.stageTransferReview(preview);
+  const previewPath=join(root,"preview.json");
+  await writeFile(previewPath,JSON.stringify(preview));
+  const staged=JSON.parse((await promisify(execFile)(process.execPath,
+    ["--import","tsx","scripts/manage-handoff.mjs","stage",previewPath],
+    {env:{...process.env,EBI_PARTICIPANTS_DIR:root}})).stdout);
+  db.close();db=new Participants(path);
+  const state=await status();
+  assert.equal(state.review.ticket,staged.ticket);
+  assert.equal(state.review.path,"src/b");
+  assert.equal(state.next,"edit");
+  assert.ok(!JSON.stringify(state).includes(preview.approval));
+  assert.equal(db.transferReview(scope.pin.taskId,"wrong"),undefined);
+  const submit={taskId:scope.pin.taskId,version:state.version,ticket:state.review.ticket,approval:preview.approval};
+  assert.equal(await post(submit,{cookie:""}),401);
+  assert.equal(await post(submit,{origin:"https://example.org"}),403);
+  assert.equal(await post(submit,{"x-negi-planning-authority":"other"}),409);
+  for(const change of [{ticket:stale.ticket},{version:1},{result:checkpoint},{approval:"a".repeat(64)}])
+    assert.equal(await post({...submit,...change}),409);
+  await assert.rejects(executeResume(edit,preview.approval));
+  assert.deepEqual((await Promise.all([post(submit),post(submit)])).sort(),[200,409]);
+  assert.equal((await status()).authorizedUntil,staged.expires);
+  assert.throws(()=>db.stageTransferReview(preview));
   const result=await runAgent(edit,"execute",preview.approval);
   assert.equal(result.next.id,"check");
   assert.equal(await readFile(join(dest.checkout,"src","b"),"utf8"),"edited\n");
@@ -236,10 +282,17 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
   await assert.rejects(previewResume({...last,step:{...last.step,replaceWith:"no"}}));
   const lastPreview=await previewResume(last);
-  approve(lastPreview);
+  assert.throws(()=>db.stageTransferReview(preview));
+  assert.equal(await post(submit),409);
+  const lastTicket=db.stageTransferReview(lastPreview);
+  assert.equal((await status()).review.after,null);
+  assert.equal(await post({taskId:scope.pin.taskId,version:lastTicket.version,ticket:lastTicket.ticket,
+    approval:lastPreview.approval}),200);
   const end=await executeResume(last,lastPreview.approval);
   assert.equal(end.phase,"review");
   assert.deepEqual(end.completed,["inspect","edit","check"]);
+  assert.equal((await status()).phase,"review");
+  assert.equal((await status()).review,undefined);
   assert.equal(end.next,null);
   await unlink(last.receipt);
   await assert.rejects(recoverResume(last)); // unchanged bytes cannot establish a completed read

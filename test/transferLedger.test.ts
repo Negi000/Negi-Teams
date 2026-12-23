@@ -119,3 +119,37 @@ test("same Git bytes cannot silently replace the reviewed execution boundary",t=
   assert.throws(()=>offer(steps.slice(0,2)));
   assert.deepEqual(db.resumeTransfer(taskId,proof,{action:"preview"}),view);
 });
+
+test("management review expires, cannot survive recall and binds the grant to the staged deadline",async t=>{
+  const {createHash}=await import("node:crypto");
+  const {db,other,taskId,scope,offer,accept}=setup(t);
+  offer();accept();
+  const now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const remote=db.resumeTransfer(taskId,proof,{action:"preview"});
+  const summary={task:taskId,revision:1,host:scope.target,config:scope.pin.config,base:scope.baseSha,
+    checkout:"local",source:peer,expires:now+600000,remote,step:{id:"edit",path:"src/b",expected:"a",replaceWith:"b"},
+    result:next,receipt:"private"};
+  const stage=(s=summary)=>other.stageTransferReview({summary:s,
+    approval:createHash("sha256").update(JSON.stringify(s)).digest("hex")});
+  for(const change of [{config:"wrong"},{host:owner},{expires:now},{step:{...summary.step,path:"src/../outside"}},
+    {step:{...summary.step,id:"check"}},{remote:{...remote,checkpoint:next}}]){
+    assert.throws(()=>stage({...summary,...change}));
+  }
+  const approval=createHash("sha256").update(JSON.stringify(summary)).digest("hex");
+  const first=stage();
+  const approve=(ticket:string)=>db.approveTransferReview("auth",{taskId,version:2,ticket,approval});
+  t.mock.method(Date,"now",()=>now+300000);
+  assert.throws(()=>approve(first.ticket));
+  const second=stage();
+  t.mock.method(Date,"now",()=>now+599999);
+  assert.equal(approve(second.ticket).expires,summary.expires);
+  t.mock.method(Date,"now",()=>summary.expires);
+  assert.throws(()=>other.resumeTransfer(taskId,proof,{action:"claim",version:2,approval,checkpoint}));
+  const fresh={...summary,expires:summary.expires+60000};
+  const pending=stage(fresh);
+  other.decideTransfer({taskId,version:2,action:"cancel",proof});
+  assert.throws(()=>db.approveTransferReview("auth",{taskId,version:2,ticket:pending.ticket,
+    approval:createHash("sha256").update(JSON.stringify(fresh)).digest("hex")}));
+  assert.equal(db.transferReview(taskId,"auth")?.phase,"cancelled");
+});
