@@ -1,6 +1,6 @@
 # 開発AIが変更の影響を調べるための索引
 
-[設計決定03](ARCHITECTURE.md)のTeams側。以下は設計と手作業で照合した例。検索サービス、MCPツール、クラウドDBの導入はまだ行っていない。
+[設計決定03](ARCHITECTURE.md)のTeams側。手作業で照合した例の一部を[SpannerCGの独立試験](RESEARCH.md)で検証した。Teams本体に常駐検索サービス、MCPツール、クラウドDBは追加していない。
 
 ## 最初の問い
 
