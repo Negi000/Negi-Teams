@@ -1,0 +1,206 @@
+// T3.5 host-only coordination prototype. Never grant a Task3 start, apply a
+// patch, or infer process death from a disconnect. No participant RPC here.
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import type { DevelopmentPin } from "./developmentExecution.ts";
+
+type Scope = Pick<DevelopmentPin,"project"|"taskId"|"revision">;
+type Owner = {host:string; agent:string};
+type Phase = "active"|"uncertain"|"ready"|"closed";
+type Work = Scope & Owner & {
+  version:number; epoch:number; phase:Phase; repository:string; base:string;
+  writes:string[]; resources:string[]; checkpoint:string|null; target:Owner|null;
+};
+type Request = Scope & Owner & {operation:string; version:number; epoch:number} & (
+  | {kind:"start"; repository:string; base:string; writes:string[]; resources:string[]}
+  | {kind:"progress"; checkpoint:string}
+  | {kind:"disconnect"}
+  | {kind:"handoff"; checkpoint:string; target:Owner; evidence:string}
+  | {kind:"accept"; checkpoint:string; base:string}
+  | {kind:"close"; checkpoint:string; evidence:string}
+);
+type RecordRow = {seq:number; body:string; fingerprint:string};
+const token=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+const digest=/^[a-f0-9]{64}$/;
+const validId=(id:string)=>typeof id==="string" && token.test(id);
+const isDigest=(id:string)=>typeof id==="string" && digest.test(id);
+function check(ok:unknown,reason="invalid command"):asserts ok {
+  if (!ok) throw Error("T3.5: "+reason);
+}
+function same(a:Owner,b:Owner) {return a.host===b.host && a.agent===b.agent;}
+function fields(row:object, allowed:string[]) {
+  check(Object.keys(row).sort().join("\0")===allowed.sort().join("\0"));
+}
+function scopePaths(paths:string[]) {
+  check(Array.isArray(paths) && paths.length>0 && paths.length<=100);
+  return paths.map(path=>{
+    // Closed portable subset. The registry must also reject symlinks, aliases,
+    // submodule crossings and unregistered repository roots before admission.
+    check(typeof path==="string" && path.length<=240);
+    for(const part of path.split("/")) check(/^[a-zA-Z0-9._-]+$/.test(part) &&
+      !part.endsWith(".") && !/^(?:\.git$|(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$))/i.test(part));
+    return path.toLowerCase();
+  }).sort();
+}
+function overlap(a:string,b:string) {
+  return a===b || a.startsWith(b+"/") || b.startsWith(a+"/");
+}
+function event(row:RecordRow) {
+  const w=JSON.parse(row.body) as Work;
+  // Only this progress projection can cross the host boundary. A checkpoint
+  // must be fetched separately under its own authorization.
+  return {seq:row.seq,project:w.project,taskId:w.taskId,revision:w.revision,
+    version:w.version,epoch:w.epoch,phase:w.phase,host:w.host,agent:w.agent};
+}
+
+export class WorkContinuity {
+  private readonly db:DatabaseSync;
+  private readonly verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean;
+
+  // Use a dedicated local test DB. verify represents a trusted synchronous
+  // lookup against already authenticated, versioned T3 facts, never client input.
+  constructor(db:DatabaseSync,verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean) {
+    this.db=db;
+    this.verify=verify;
+    db.exec(`PRAGMA busy_timeout=2000; PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS continuity_events(
+        project TEXT NOT NULL, seq INTEGER NOT NULL, task TEXT NOT NULL,
+        operation TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY(project,seq), UNIQUE(project,operation)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS continuity_heads(
+        project TEXT NOT NULL, task TEXT NOT NULL, seq INTEGER NOT NULL, phase TEXT NOT NULL,
+        PRIMARY KEY(project,task)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS continuity_open ON continuity_heads(phase) WHERE phase!='closed';`);
+  }
+
+  changes(project:string,after:number,limit=100) {
+    check(validId(project) && Number.isSafeInteger(after) && after>=0 && Number.isInteger(limit) && limit>=1 && limit<=200);
+    if(after) check(this.db.prepare("SELECT 1 FROM continuity_events WHERE project=? AND seq=?").get(project,after),"cursor unavailable");
+    const rows=this.db.prepare("SELECT * FROM continuity_events WHERE project=? AND seq>? ORDER BY seq LIMIT ?")
+      .all(project,after,limit) as RecordRow[];
+    return rows.map(event);
+  }
+
+  // Wake-ups carry no state. Slow consumers read bounded pages from SQLite
+  // after draining. Another connection's commit is picked up by the fallback.
+  private readonly waiting = new Set<()=>void>();
+  async *watch(project:string,after:number,signal:AbortSignal,canRead:()=>boolean) {
+    while(!signal.aborted) {
+      check(canRead()===true,"access expired");
+      const page=this.changes(project,after);
+      if (!page.length) {
+        await new Promise<void>(resolve=>{
+          const wake=()=>{
+            clearTimeout(timer);
+            this.waiting.delete(wake);
+            signal.removeEventListener("abort",wake);
+            resolve();
+          };
+          const timer=setTimeout(wake,250);
+          this.waiting.add(wake);
+          signal.addEventListener("abort",wake,{once:true});
+          if(signal.aborted)wake();
+        });
+      }
+      for(const row of page) {
+        if(signal.aborted)return;
+        check(canRead()===true,"access expired");
+        after=row.seq;
+        yield row;
+      }
+    }
+  }
+
+  apply(raw:Request) {
+    const c=structuredClone(raw);
+    check([c.project,c.taskId,c.operation,c.host,c.agent].every(validId) &&
+      [c.version,c.epoch,c.revision].every(n=>Number.isSafeInteger(n)&&n>=0) && c.revision>0);
+    const keys=["project","taskId","revision","operation","version","epoch","host","agent","kind"];
+    if(c.kind==="start"){
+      fields(c,[...keys,"base","repository","writes","resources"]);
+      check(validId(c.repository) && typeof c.base==="string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(c.base));
+      c.writes=scopePaths(c.writes);
+      check(Array.isArray(c.resources) && c.resources.length<=50 && c.resources.every(validId));
+      c.resources=c.resources.map(r=>r.toLowerCase()).sort();
+    } else if(c.kind==="disconnect") fields(c,keys);
+    else {
+      check(isDigest(c.checkpoint));
+      if(c.kind==="progress") fields(c,[...keys,"checkpoint"]);
+      else if(c.kind==="accept") {
+        fields(c,[...keys,"base","checkpoint"]);
+        check(typeof c.base==="string");
+      } else {
+        check((c.kind==="close"||c.kind==="handoff") && isDigest(c.evidence));
+        fields(c,[...keys,"checkpoint","evidence",...(c.kind==="handoff"?["target"]:[])]);
+        if(c.kind==="handoff"){
+          fields(c.target,["host","agent"]);
+          check(validId(c.target.host)&&validId(c.target.agent)&&!same(c,c.target));
+          c.target={host:c.target.host,agent:c.target.agent};
+        }
+      }
+    }
+    const fingerprint=createHash("sha256").update(JSON.stringify(c,Object.keys(c).sort())).digest("hex");
+    const db=this.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const prior=db.prepare("SELECT * FROM continuity_events WHERE project=? AND operation=?")
+        .get(c.project,c.operation) as RecordRow|undefined;
+      const heads="SELECT e.body FROM continuity_heads h JOIN continuity_events e USING(project,seq)";
+      const saved=db.prepare(heads+" WHERE h.project=? AND h.task=?").get(c.project,c.taskId);
+      const last:Work|null=saved?JSON.parse(String(saved.body)):null;
+      if(prior){
+        check(prior.fingerprint===fingerprint,"operation reused");
+        // Historical ack only. A replay can never be used as a lease.
+        db.exec("COMMIT");
+        return {seq:prior.seq,replayed:true};
+      }
+      check((last?.version??0)===c.version && (last?.epoch??0)===c.epoch,"stale version");
+      let next:Work;
+      if(c.kind==="start"){
+        check(!last,"task already registered");
+        for(const row of db.prepare(heads+" WHERE h.phase!='closed'").iterate()){
+          const w:Work=JSON.parse(String(row.body));
+          check(!c.resources.some(r=>w.resources.includes(r)) &&
+            (w.repository!==c.repository.toLowerCase() || !c.writes.some(a=>w.writes.some(b=>overlap(a,b)))),"scope occupied");
+        }
+        next={project:c.project,taskId:c.taskId,revision:c.revision,host:c.host,agent:c.agent,phase:"active",
+          repository:c.repository.toLowerCase(),base:c.base,writes:c.writes,resources:c.resources,
+          checkpoint:null,target:null,epoch:1,version:1};
+      } else {
+        check(last && last.revision===c.revision && last.phase!=="closed","inactive task");
+        next={...last,version:last.version+1};
+        if(c.kind==="accept"){
+          check(last.phase==="ready" && last.target && same(last.target,c) &&
+            last.checkpoint===c.checkpoint && last.base===c.base,"handoff mismatch");
+          Object.assign(next,{host:c.host,agent:c.agent,target:null,phase:"active",epoch:last.epoch+1});
+        } else {
+          check(same(last,c) && last.phase!=="ready","wrong owner");
+          if(c.kind==="handoff"||c.kind==="close"){
+            next.phase=c.kind==="close"?"closed":"ready";
+            next.target=c.kind==="handoff"?c.target:null;
+            next.checkpoint=c.checkpoint;
+          } else {
+            check(last.phase==="active","reconciliation required");
+            if(c.kind==="disconnect") next.phase="uncertain";
+            else next.checkpoint=c.checkpoint;
+          }
+        }
+      }
+      check(this.verify(structuredClone(c),structuredClone(last))===true,"authority unconfirmed");
+      const {seq}=db.prepare("SELECT COALESCE(MAX(seq),0)+1 AS seq FROM continuity_events WHERE project=?").get(c.project)!;
+      check(typeof seq==="number" && Number.isSafeInteger(seq));
+      db.prepare("INSERT INTO continuity_events VALUES (?,?,?,?,?,?)")
+        .run(c.project,seq,c.taskId,c.operation,fingerprint,JSON.stringify(next));
+      db.prepare("INSERT INTO continuity_heads VALUES (?,?,?,?) ON CONFLICT(project,task) DO UPDATE SET seq=excluded.seq,phase=excluded.phase")
+        .run(c.project,c.taskId,seq,next.phase);
+      db.exec("COMMIT");
+      for(const wake of this.waiting) wake();
+      return {seq,replayed:false};
+    } catch(error) {
+      if(db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
