@@ -10,7 +10,7 @@
 
 ## 現在地
 
-**T3.5の実機検証**　[Teams 2ae26d3](https://github.com/Negi000/Negi-Teams/commit/2ae26d383afc7a9bff59ae1d28ba36198bb28d13) はPiとWindowsで各15件に合格。[PiからWindowsへの直接転送](T3.5.md#piからwindowsへの直接転送実機で1回合格)では、受領中断からの復旧、試験用の工程別承認、二重実行の拒否を確認。両端末でレビュー待ちの記録が一致した。同じ担当への往復も単一端末内の試験で確認済み。次はWindowsからPiへの実機間転送。実AIの実行履歴からの再開と固定検証は別途確認する。
+**T3.5の実機検証**　[Teams 2ae26d3](https://github.com/Negi000/Negi-Teams/commit/2ae26d383afc7a9bff59ae1d28ba36198bb28d13) はPiとWindowsで各15件に合格。[PiからWindows](T3.5.md#piからwindowsへの直接転送実機で1回合格)と[WindowsからPi](T3.5.md#windowsからpiへの直接転送)の直接転送を別々の試験依頼で確認した。いずれも受領中断からの復旧、工程別の模擬承認、二重実行の拒否を確認し、両端末でレビュー待ちの記録が一致した。次は同じ依頼の実機間往復。実AIの署名済み履歴からの再開と固定検証は別途確認する。
 
 **端末交代のプロセス分離試験**　[Teams 1673e39](https://github.com/Negi000/Negi-Teams/commit/1673e39923f74b942413515188dd1a476a947728) と [Navi 1f9f011](https://github.com/Negi000/Negi-Navi/commit/1f9f0119ff85c098b66eb1d4a90cfba3ef4f11c3)。Cloud Linuxで引き継ぎ15件、参加者37件、Teams型検査、シリーズ連携に合格。この時点では端末間の実測は未完了。[索引の独立試験](RESEARCH.md)では読取権限の取消後にも関数名が残り、同サイズ・同時刻の変更を差分同期が見逃した。利用時の権限・内容照合を採用条件に追加。
 
