@@ -25,7 +25,8 @@ async function inspect(c:Local){
   await storage(c);
   const remote=await resumeRequest(c,"preview");
   const {step}=c;
-  check(remote.phase==="received" && remote.epoch===c.scope.epoch+1 && remote.next?.id===step.id &&
+  check(typeof remote.workflowSha256==="string" && /^[0-9a-f]{64}$/.test(remote.workflowSha256) &&
+    remote.phase==="received" && remote.epoch===c.scope.epoch+1 && remote.next?.id===step.id &&
     typeof step.expected==="string" && Buffer.byteLength(step.expected)<=65536 &&
     (step.replaceWith===undefined || (remote.next.access==="workspace-write" &&
       typeof step.replaceWith==="string" && step.expected!==step.replaceWith && Buffer.byteLength(step.replaceWith)<=65536)));

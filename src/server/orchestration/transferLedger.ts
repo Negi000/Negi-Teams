@@ -1,6 +1,7 @@
 // Sole writer is Teams Core. All transitions share the T3 start transaction lock.
 import type { DatabaseSync } from "node:sqlite";
-import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { createHash, randomBytes } from "node:crypto";
 import { WorkContinuity } from "./workContinuity.ts";
 import type { HandoffScope } from "./task3GitHandoff.ts";
 
@@ -85,7 +86,10 @@ export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,
     save(db,run);
   }
   check(run && run.evidence===evidence && run.checkpoint===checkpoint && same(run.owner,owner) &&
-    same(run.scope.target,target) && run.scope.epoch===scope.epoch);
+    isDeepStrictEqual(run.scope,scope));
+  // A file checkpoint alone cannot distinguish changed workflow inputs. Never
+  // replay an offer against a different signed boundary or step policy.
+  if(action==="offer")check(isDeepStrictEqual(run.steps,steps));
   if(action==="accept" && run.phase==="offered"){
     core.apply({...key,...target,kind:"accept",operation:"take-"+evidence,version:prior.version,
       epoch:scope.epoch,checkpoint,base:baseSha});
@@ -168,6 +172,12 @@ export function resumeTransfer(db:DatabaseSync,taskId:string,evidence:string,a:R
       save(db,r);
     }else check(r.version===a.version+1 && r.current===a.result);
   }else check(a.action==="preview");
-  return {phase:r.phase,version:r.version,checkpoint:r.current,epoch:h.epoch,
+  // Pin the whole remaining workflow in the destination approval, including
+  // steps beyond the next one. Do not send provider/account metadata.
+  const workflowSha256=createHash("sha256").update(JSON.stringify([
+    "negi-t35-workflow/1",r.scope.pin.config,r.scope.baseSha,r.checkpoint,
+    r.steps.map(s=>[s.id,s.completed,s.access])
+  ])).digest("hex");
+  return {phase:r.phase,version:r.version,checkpoint:r.current,epoch:h.epoch,workflowSha256,
     completed:r.steps.slice(0,r.cursor).map(s=>s.id),next:r.steps[r.cursor]??null};
 }

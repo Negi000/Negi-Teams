@@ -100,3 +100,21 @@ test("cancel a pending reassignment without restoring the original approval",t=>
   assert.throws(()=>db.consumeExecution({...pin,generation:2}));
   db.consumeExecution({...pin,generation:3});
 });
+
+test("same Git bytes cannot silently replace the reviewed execution boundary",t=>{
+  const {db,taskId,scope,offer,accept}=setup(t);
+  offer();
+  assert.equal(offer(),"awaiting-receipt");
+  for(const change of [{id:"different"},{access:"workspace-write"}])
+    assert.throws(()=>offer([...steps.slice(0,2),{...steps[2],...change}]));
+  assert.throws(()=>offer(steps.map((s,i)=>({...s,completed:i<2}))));
+  for(const change of [{baseSha:"f".repeat(40)},{allowedPaths:["src","docs"]},{repositoryId:"other"}])
+    assert.throws(()=>db.transferExecution({...scope,...change},owner,checkpoint,proof,"accept"));
+  accept();
+  const view=db.resumeTransfer(taskId,proof,{action:"preview"});
+  assert.match(view.workflowSha256!,/^[a-f0-9]{64}$/);
+  assert.deepEqual(view.completed,["inspect"]);
+  assert.equal(view.next?.id,"edit");
+  assert.throws(()=>offer(steps.slice(0,2)));
+  assert.deepEqual(db.resumeTransfer(taskId,proof,{action:"preview"}),view);
+});
