@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile, unlink, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -156,7 +157,18 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   db.close();db=new Participants(path);
   assert.ok(db.transferredDraft(scope.pin.draftId));
   assert.throws(()=>db.consumeExecution(scope.pin));
-  assert.equal((await receiveTransfer(client)).executionAuthorized,false);
+  // Start a fresh destination process for each operation. Nothing about the
+  // previous connection or approval may depend on an in-memory client.
+  const config = join(root,"destination.json");
+  const runAgent = async (input:object, operation?:"preview"|"execute"|"recover", approval?:string) => {
+    await writeFile(config, JSON.stringify(input), {mode:0o600});
+    const args = operation
+      ? ["scripts/resume-handoff.mjs",operation,config,...(approval ? [approval] : [])]
+      : ["scripts/receive-handoff.mjs",config];
+    const {stdout} = await promisify(execFile)(process.execPath,["--import","tsx",...args],{timeout:60000});
+    return JSON.parse(stdout);
+  };
+  assert.deepEqual(await runAgent(client),{checkpoint,received:true,executionAuthorized:false});
   assert.equal((await receiveTransfer(client)).received,true);
   assert.equal((await stat(join(dest.checkout,"src","a"))).ino,before.ino);
   assert.throws(()=>db.consumeExecution(scope.pin));
@@ -165,19 +177,20 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     step:{id:"edit",path:"src/b",expected:"remove\n",replaceWith:"edited\n"}};
   await assert.rejects(previewResume({...edit,step:{...edit.step,id:"inspect"}}));
   const preview=await previewResume(edit);
+  assert.deepEqual(await runAgent(edit,"preview"),preview);
   assert.deepEqual(preview.summary.remote.completed,["inspect"]);
   await assert.rejects(executeResume({...edit,step:{...edit.step,replaceWith:"other"}},preview.approval));
   const approve=(p:typeof preview)=>db.decideTransfer({action:"approve",taskId:scope.pin.taskId,
     version:p.summary.remote.version,result:p.summary.result,approval:p.approval,proof:"a".repeat(64)});
   await assert.rejects(executeResume(edit,preview.approval));
   approve(preview);
-  const result=await executeResume(edit,preview.approval);
+  const result=await runAgent(edit,"execute",preview.approval);
   assert.equal(result.next.id,"check");
   assert.equal(await readFile(join(dest.checkout,"src","b"),"utf8"),"edited\n");
   db.close();db=new Participants(path);
   assert.deepEqual(await recoverResume(edit),result);
   await unlink(edit.receipt);
-  assert.deepEqual(await recoverResume(edit),result); // crash after write, before receipt
+  assert.deepEqual(await runAgent(edit,"recover"),result); // crash after write, before receipt
   await assert.rejects(executeResume(edit,preview.approval));
   const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
   await assert.rejects(previewResume({...last,step:{...last.step,replaceWith:"no"}}));
