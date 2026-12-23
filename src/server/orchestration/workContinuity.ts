@@ -204,3 +204,23 @@ export class WorkContinuity {
     }
   }
 }
+
+// Read-only T3 projection. A planning request has no worker or write scope.
+// Never invent a lease for an observation or treat "closed" as execution success.
+export const taskObservationSchema = `
+CREATE TABLE IF NOT EXISTS continuity_observations(
+  taskId TEXT PRIMARY KEY, version INTEGER NOT NULL, observedAt INTEGER NOT NULL,
+  snapshot TEXT NOT NULL
+) STRICT;`;
+
+export function observeTask(db:DatabaseSync, taskId:string, revision:number,
+  state:string, phase:string|null, progress:string|null, observedAt:number) {
+  check(db.isTransaction && validId(taskId) && Number.isSafeInteger(revision) && revision>0);
+  const snapshot=JSON.stringify({revision,state,phase,progress});
+  const saved=db.prepare(`INSERT INTO continuity_observations VALUES(?,1,?,?)
+    ON CONFLICT(taskId) DO UPDATE SET version=version+1,observedAt=excluded.observedAt,
+    snapshot=excluded.snapshot RETURNING version`).get(taskId,observedAt,snapshot);
+  const version=saved?.version;
+  check(typeof version==="number" && Number.isSafeInteger(version));
+  return {schema:"negi-t3-observation/1",taskId,revision,version,observedAt};
+}

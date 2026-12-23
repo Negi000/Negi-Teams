@@ -1077,3 +1077,17 @@ export async function createTask3StandaloneGit(options: {
   check(await directoryIsEmpty(hooks.path) && directoryIdentity(await lstat(hooks.path, { bigint: true })) === hooks.identity,
     "empty hooks root changed during standalone creation");
 }
+
+// Handoff uses the same portable path and file checks as the T3 scanner.
+// A path may replace a base file, never alias it or any parent component.
+export function checkHandoffPaths(entries: readonly Task3GitTreeEntry[], paths: string[]) {
+  const registry=newPathRegistry(), exact=new Set(entries.map(e=>e.path));
+  for(const entry of entries) registerPath(registry,entry.path,false);
+  for(const path of paths) if(!exact.has(path)) registerPath(registry,path,false);
+}
+export async function readHandoffFile(checkout:string,path:string,size:number,sha256:string) {
+  validateRelativePath(path);
+  const {preview,file}=await hashRegularFile(join(checkout,path),"sha256",true,Math.max(size,1));
+  check(preview && file.size===size && file.sha256===sha256,"handoff content changed");
+  return preview;
+}

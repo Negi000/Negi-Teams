@@ -679,7 +679,7 @@ test("replacement epochs cannot inherit permission on either side", (t) => {
 
 const formal = {revision:1,confirm:true,operation:"plan",executionBudgetMicros:0,
   goal:"歩数を表示",later:"位置情報",success:"架空データで検証"};
-test("formal intake binds the grant and immutable revision, retries read live cancellation and expiry", (t) => {
+test("formal intake binds the grant and immutable revision, retries read live cancellation and expiry", async (t) => {
   const { db, join, send, advance } = fixture(t);
   const a = join("a"),
     b = join("b"),
@@ -693,6 +693,9 @@ test("formal intake binds the grant and immutable revision, retries read live ca
   ])
     assert.throws(() => send(a, "submitDevelopment", "one", { ...formal, ...invalid }), fault(400));
   const first = send(a, "submitDevelopment", "one", formal);
+  const pending=await db.sharedProgress(a,{version:1,project:"walk",op:"developmentStatus",submissionId:"one"},
+    {authorityId:async()=>{throw Error("planner offline");},status:async()=>null});
+  assert.equal(pending.continuity.taskId,first.taskId);
   assert.deepEqual(send(a, "submitDevelopment", "one", formal), first);
   assert.throws(() => send(a, "submitDevelopment", "one", { ...formal, goal: "other" }), fault(409));
   assert.throws(() => send(b, "cancelDevelopment", "cancel", { submissionId: "one" }), fault(404));
@@ -961,9 +964,28 @@ test("formal start binds the original receipt, isolated policy, signed config an
     pausing: true,
     stopSha256: "secret",
   });
+  const query={version:1,project:"walk",op:"developmentStatus",submissionId:"formal"};
+  const read=()=>db.sharedProgress(key,query,planner,status);
+  await assert.rejects(db.sharedProgress(key,query,planner),fault(409));
+  await assert.rejects(db.sharedProgress(key,{...query,op:"cancelDevelopment"},planner,status),fault(400));
+  const observation=await read();
+  assert.equal(observation.progress,"pausing");
+  assert.equal(observation.continuity.taskId,task);
+  assert.equal(observation.continuity.version,1);
+  assert.doesNotMatch(JSON.stringify(observation),/secret|approval|config|draftId|planningId/);
+  await assert.rejects(db.sharedProgress(key,query,{...planner,authorityId:async()=>"other"},status),fault(409));
+  await assert.rejects(db.sharedProgress(key,query,planner,async()=>{
+    const newer=await read();
+    assert.equal(newer.continuity.version,2);
+    return status();
+  }),fault(409));
   assert.equal(await db.executionProgress(task, "host", status), "pausing");
   assert.equal(await db.executionProgress(task, "other", status), undefined);
   await assert.rejects(db.executionProgress(task, "host", async () => ({ ...(await status()), id: other })));
   assert.equal((await post("start", await preview())).status, 202);
   assert.equal(db.executionSource(request.requestId)?.generation, 2);
+  await assert.rejects(db.sharedProgress(key,query,planner,async()=>{
+    db.revoke("walk","navi");
+    return status();
+  }),fault(401));
 });

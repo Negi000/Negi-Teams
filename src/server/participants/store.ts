@@ -1,3 +1,4 @@
+import { observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
 import { developmentText, type DevelopmentPin } from "../orchestration/developmentExecution.ts";
 import { quoteSchema, quotes } from "./quotes.ts";
 import { Meetings, meetingSchema } from "./meetings.ts";
@@ -68,7 +69,7 @@ export class Participants {
     }
     this.clock = clock;
     this.db = new DatabaseSync(path);
-    this.db.exec(schema + chatSchema + activitySchema + meetingSchema + quoteSchema);
+    this.db.exec(schema + taskObservationSchema + chatSchema + activitySchema + meetingSchema + quoteSchema);
     this.meetings = new Meetings(this.db);
     this.chat = new Chat(this.db);
     this.activity = new Activity(this.db, this.chat);
@@ -168,6 +169,47 @@ export class Participants {
       if (!row) throw new Fault(409,"development_unavailable");
       return { requestId, projectId:project, selectionId,
         text: developmentText(taskId,revision,row) };
+    });
+  }
+
+  // Capture the exact owner and execution generation before any async reads.
+  // Concurrent replies cannot overwrite a newer confirmed observation.
+  private observationPin(taskId:string) {
+    const row=this.db.prepare(`SELECT r.taskId,r.epoch,r.revision,r.authority,r.planningId,r.state,r.phase,
+      e.draftId,e.config,e.generation,o.version FROM developmentRequests r
+      LEFT JOIN developmentExecutions e USING(taskId) LEFT JOIN continuity_observations o USING(taskId)
+      WHERE r.taskId=?`).get(taskId);
+    if(!row) throw new Fault(404,"development_not_found");
+    return row;
+  }
+
+  async sharedProgress(token:string, request:unknown, planner?:{
+    authorityId:()=>Promise<string>;status:(id:string)=>Promise<{requestId:string;projectId:string;phase:string}|null>
+  }, execution?:(id:string)=>Promise<{id:string;configSha256:string;phase:string;pausing?:boolean;resumable?:boolean}>) {
+    if((request as {op?:unknown}|null)?.op!=="developmentStatus")throw new Fault(400,"expected_status");
+    const lookup=()=>{
+      const row=this.handle(token,request);
+      if(row.op!=="developmentStatus")throw new Fault(400,"expected_status");
+      return row;
+    };
+    const original=lookup(),taskId=String(original.taskId);
+    const authority=planner && (original.state==="planning" || original.state==="closed")
+      ? await planner.authorityId() : undefined;
+    if(planner && authority && original.state==="planning")
+      if(await this.refreshDevelopment(authority,taskId,id=>planner.status(id))==="missing")
+        throw new Fault(409,"planning_record_missing");
+    const current=lookup(), pin=this.observationPin(taskId);
+    if(current.taskId!==taskId || (pin.draftId && !execution) || (pin.authority && pin.authority!==authority))
+      throw new Fault(409,"planning_identity_changed");
+    const progress=authority && execution && current.phase==="completed"
+      ? await this.executionProgress(taskId,authority,execution) : undefined;
+    const result=lookup();
+    return this.atomic(()=>{
+      if(result.taskId!==taskId || JSON.stringify(pin)!==JSON.stringify(this.observationPin(taskId)))
+        throw new Fault(409,"observation_changed");
+      const continuity=observeTask(this.db,taskId,Number(result.revision),String(result.state),
+        result.phase as string|null,progress??null,this.clock());
+      return {...result,...(progress?{progress}:{}),continuity};
     });
   }
 
@@ -361,6 +403,7 @@ export class Participants {
           meetingInvites:
             m.state === "active" && m.access === "speak" ? this.meetings.invitations(m.epoch, now) : 0,
           developmentVersion: 1,
+          continuityVersion: 1,
           agendaVersion: 1,
           access: m.access,
           capabilities: m.capabilities,

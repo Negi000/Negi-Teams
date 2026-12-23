@@ -33,19 +33,9 @@ export function startParticipants(folder: string, port: number, planner?: Pick<T
       } catch {
         throw new Fault(400, "invalid_json");
       }
-      let result = store.handle(token, value);
-      if (planner && result.op === "developmentStatus" && result.state === "planning") {
-        const authority = await planner.authorityId();
-        await store.refreshDevelopment(authority, String(result.taskId), id => planner.status(id));
-        // Recheck the grant after async I/O.
-        result = store.handle(token, value);
-      }
-      if (planner && execution && result.op==="developmentStatus" && result.phase==="completed") {
-        const progress=await store.executionProgress(String(result.taskId),await planner.authorityId(),
-          id=>execution.status(id,undefined,false));
-        result=store.handle(token,value);
-        if(progress) Object.assign(result,{progress});
-      }
+      const result = (value as {op?:unknown}|null)?.op==="developmentStatus"
+        ? await store.sharedProgress(token,value,planner,execution ? id=>execution.status(id,undefined,false) : undefined)
+        : store.handle(token,value);
       res.end(JSON.stringify(result));
     } catch (e) {
       const f = e instanceof Fault ? e : new Fault(503, "unavailable");
