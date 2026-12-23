@@ -10,6 +10,8 @@
 
 ## 現在地
 
+**端末交代のプロセス分離試験**　[Teams 1673e39](https://github.com/Negi000/Negi-Teams/commit/1673e39923f74b942413515188dd1a476a947728) と [Navi 1f9f011](https://github.com/Negi000/Negi-Navi/commit/1f9f0119ff85c098b66eb1d4a90cfba3ef4f11c3)。Cloud Linuxで引き継ぎ15件、参加者37件、Teams型検査、シリーズ連携に合格。端末間の実測は未完了。[索引の独立試験](RESEARCH.md)では読取権限の取消後にも関数名が残り、同サイズ・同時刻の変更を差分同期が見逃した。利用時の権限・内容照合を採用条件に追加。
+
 **T3・T3.5を優先し、検索と改善を並行検証**　[Teams 30cc23d](https://github.com/Negi000/Negi-Teams/commit/30cc23db2cc11ea80ecd5582dcc28da878a58e09) と [Navi fcc7125](https://github.com/Negi000/Negi-Navi/commit/fcc7125a4bf50ecc89f6e47d59125a37de498f4d)。同一差分で工程・権限が変わった再提示を拒否し、再承認時に全工程の構成を照合する。実行許可は次の1工程に限定する。Teamsの参加者37件、引き継ぎ関連15件、型検査、シリーズ連携に合格。次の主作業は実機の署名済み記録、ネイティブ担当への引き継ぎと固定検証。
 
 [独立試験の記録](RESEARCH.md)　Spanner Omniの上流11件と会議回答の呼出元調査、Harness²の上流22件と試行数比較を実施。T3.5の実機試験後にSpannerCGを調査・計画の読取専用候補として比較する。次の評価課題は引用の権限取消と通知だけの変更。権限漏れ、版の誤採用、必須経路の欠落があれば公開しない。
