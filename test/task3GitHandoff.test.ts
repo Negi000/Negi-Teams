@@ -248,3 +248,54 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   await assert.rejects(receiveTransfer(client));
   assert.equal(await readFile(join(dest.checkout,"src","a"),"utf8"),"local edit");
 });
+
+test("one T3 ledger accepts the edited return once and requires a fresh check grant",async t=>{
+  const {Participants}=await import("../src/server/participants/store.ts");
+  const {scope,source,dest,release}=await fixture(t);
+  const db=new Participants(join(source.repository,"..","round.sqlite"));
+  release.push(()=>db.close());
+  const token=db.invite({project:"walk",agent:"navi",access:"speak",capabilities:["design"],expiresAt:Date.now()+600000});
+  db.handle(token,{version:1,project:"walk",op:"accept",requestId:"join"});
+  const taskId=String(db.handle(token,{version:1,project:"walk",op:"submitDevelopment",requestId:"one",
+    revision:1,confirm:true,operation:"plan",executionBudgetMicros:0,goal:"歩数",later:"GPS",success:"試験"}).taskId);
+  const req=db.claimDevelopment(taskId,"walk",1,"auth","choice");
+  Object.assign(scope.pin,{taskId,planningId:req.requestId});
+  db.recordDevelopment("auth",{...req,phase:"completed"});
+  db.consumeExecution({...scope.pin,generation:0});
+  const owner={host:"pi",agent:"codex"},proof="e".repeat(64),peer="d".repeat(64);
+  const first=(await inspectGitHandoff(scope,source)).checkpoint;
+  db.transferExecution(scope,owner,first,proof,"offer",[
+    {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
+    {id:"check",completed:false,access:"read-only"}]);
+  await restoreGitHandoff(scope,dest,first,await exportGitHandoff(scope,source,first));
+  db.transferExecution(scope,owner,first,proof,"accept");
+  const back={...scope,epoch:2,target:owner};
+  const initial=(await inspectGitHandoff(back,dest)).checkpoint;
+  await assert.rejects(db.acceptReturnedWork(taskId,2,initial,peer,dest));
+  await writeFile(join(dest.checkout,"src","b"),"edited\n");
+  const current=(await inspectGitHandoff(scope,dest)).checkpoint;
+  const editGrant="a".repeat(64);
+  db.decideTransfer({taskId,version:2,action:"approve",approval:editGrant,result:current,proof});
+  const edit=db.resumeTransfer(taskId,proof,{action:"claim",version:2,approval:editGrant,checkpoint:first});
+  db.resumeTransfer(taskId,proof,{action:"finish",version:3,claim:edit.claim!,result:current});
+  const checkpoint=(await inspectGitHandoff(back,dest)).checkpoint;
+  const returned={...source,checkout:join(source.repository,"..","return"),hooksRoot:dest.hooksRoot};
+  await restoreGitHandoff(back,returned,checkpoint,await exportGitHandoff(back,dest,checkpoint));
+  await assert.rejects(db.acceptReturnedWork(taskId,4,initial,peer,source)); // valid new binding, wrong work
+  await assert.rejects(db.acceptReturnedWork(taskId,4,first,peer,returned));
+  const r=await db.acceptReturnedWork(taskId,4,checkpoint,peer,returned);
+  assert.equal(r.version,5);
+  await assert.rejects(db.acceptReturnedWork(taskId,4,checkpoint,peer,returned));
+  assert.throws(()=>db.resumeTransfer(taskId,proof,{action:"preview"}));
+  assert.throws(()=>db.decideTransfer({taskId,version:5,action:"cancel",proof}));
+  const plan=db.resumeTransfer(taskId,r.evidence,{action:"preview"});
+  assert.deepEqual(plan.completed,["inspect","edit"]);
+  assert.equal(plan.epoch,3);
+  assert.throws(()=>db.resumeTransfer(taskId,r.evidence,{action:"claim",version:5,approval:editGrant,checkpoint}));
+  const approval="b".repeat(64);
+  db.decideTransfer({taskId,version:5,action:"approve",approval,result:checkpoint,proof});
+  const claim=db.resumeTransfer(taskId,r.evidence,{action:"claim",version:5,approval,checkpoint});
+  const end=db.resumeTransfer(taskId,r.evidence,{action:"finish",version:6,claim:claim.claim!,result:checkpoint});
+  assert.equal(end.phase,"review");
+  assert.equal(end.version,7);
+});

@@ -1,4 +1,4 @@
-import { transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
+import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
 import { ensureContinuity, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
@@ -270,6 +270,19 @@ export class Participants {
   }
 
   transferStatus(taskId:string){return transferState(this.db,taskId);}
+
+  // Trusted local operator only. The isolated checkout must remain quiescent.
+  async acceptReturnedWork(taskId:string,version:number,checkpoint:string,peerSha256:string,
+      workspace:{repository:string;checkout:string}) {
+    const prior=this.transferStatus(taskId);
+    if(!prior || prior.version!==version)throw new Fault(409,"stale_return");
+    const scope={...prior.scope,epoch:prior.scope.epoch+1,target:prior.owner};
+    const {inspectReturnedWork}=await import("../orchestration/task3GitHandoff.ts");
+    const scan=await inspectReturnedWork(prior.scope,scope,workspace);
+    if(scan.checkpoint!==checkpoint)throw new Fault(409,"return_changed");
+    const core=this.transferCore();
+    return this.atomic(()=>acceptReturn(this.db,core,taskId,version,scan.previous,checkpoint,peerSha256));
+  }
 
   decideTransfer(d:Decision) {
     const core=this.transferCore();

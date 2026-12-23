@@ -82,6 +82,13 @@ export async function inspectGitHandoff(scope:HandoffScope,workspace:Workspace) 
   const {summary,checkpoint}=await capture(structuredClone(scope),{...workspace});
   return {summary,checkpoint};
 }
+// Recompute both owner bindings from ONE scan of the private return checkout.
+// The caller derives both scopes from Core, never from packet metadata.
+export async function inspectReturnedWork(previous:HandoffScope,returned:HandoffScope,workspace:Workspace) {
+  const {summary,checkpoint}=await inspectGitHandoff(returned,workspace);
+  return {checkpoint,previous:hash(JSON.stringify({...summary,binding:binding(previous)}))};
+}
+
 export async function exportGitHandoff(scope:HandoffScope,workspace:Workspace,approvedCheckpoint:string) {
   check(typeof approvedCheckpoint==="string"&&/^[0-9a-f]{64}$/.test(approvedCheckpoint),"review required");
   const {summary,contents}=await capture(structuredClone(scope),{...workspace},approvedCheckpoint);

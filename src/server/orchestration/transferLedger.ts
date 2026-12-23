@@ -99,6 +99,35 @@ export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,
   return run.phase==="offered"?"awaiting-receipt":"transferred";
 }
 
+// Core-local operation after transport and checkout validation. Commit both
+// continuity events together so no other worker can claim the intermediate state.
+export function acceptReturn(db:DatabaseSync,core:WorkContinuity,taskId:string,version:number,
+    previous:string,checkpoint:string,peer:string) {
+  const r=transferState(db,taskId),last=head(db,taskId);
+  check(r && r.version===version && r.phase==="received" && r.cursor>r.initial &&
+    r.cursor<r.steps.length && r.current===previous && hash(checkpoint) && hash(peer));
+  verify(db,r.scope);
+  const owner=r.scope.target,target=r.owner,epoch=r.scope.epoch+1;
+  check(last && last.phase==="active" && same(last,owner) && last.epoch===epoch);
+  check(!db.prepare("SELECT 1 FROM transfer_approvals WHERE taskId=? AND version=? AND expires>?")
+    .get(taskId,version,Date.now()));
+  const scope={...r.scope,target,epoch};
+  const {project,revision}=scope.pin;
+  const evidence=createHash("sha256").update(JSON.stringify(
+    ["negi-transfer/1",owner.host,owner.agent,checkpoint,peer])).digest("hex");
+  const common={project,revision,taskId,epoch,checkpoint};
+  core.apply({...common,...owner,kind:"handoff",operation:"give-"+evidence,
+    version:last.version,target,evidence});
+  core.apply({...common,...target,kind:"accept",operation:"take-"+evidence,
+    version:last.version+1,base:scope.baseSha});
+  // Keep the original initial cursor. Returning must not re-enable cancellation
+  // or allow a previous grant/receipt to be replayed under the new owner.
+  const updated:Run={scope,owner,checkpoint,current:checkpoint,evidence,version,phase:"received",
+    initial:r.initial,cursor:r.cursor,steps:r.steps.map((s,i)=>({...s,completed:i<r.cursor}))};
+  save(db,updated);
+  return updated;
+}
+
 export function decideTransfer(db:DatabaseSync,core:WorkContinuity,d:Decision){
   const r=transferState(db,d.taskId);
   check(r&&r.version===d.version&&hash(d.proof));
