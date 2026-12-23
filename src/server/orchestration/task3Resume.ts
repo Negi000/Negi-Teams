@@ -1,6 +1,7 @@
 // Local operator only. No executable, model, instruction or path from the wire.
 // One exact file operation in a private, quiescent standalone checkout per grant.
 // This never fabricates a native provider outcome or a T3 verification.
+import {proposalFor,proposalApproval} from "./transferProposal.ts";
 import {createHash} from "node:crypto";
 import {lstat,open,realpath,readFile} from "node:fs/promises";
 import {dirname,join,resolve,relative,isAbsolute,sep} from "node:path";
@@ -40,13 +41,27 @@ async function inspect(c:Local){
 }
 export function previewResume(input:Local){return inspect(structuredClone(input));}
 
+// Registration does not claim the step or send file bytes. Keep preview() a pure read.
+export async function requestResumeReview(input:Local){
+  const c=structuredClone(input);
+  const preview=await inspect(c);
+  const p=proposalFor(preview);
+  const approval=proposalApproval(preview.summary.task,preview.summary.remote,p);
+  const reply=await resumeRequest(c,"review",{"x-version":String(p.version),
+    "x-approval":approval,"x-proposal":Buffer.from(JSON.stringify(p)).toString("base64url")});
+  check(reply.approval===approval && Number.isSafeInteger(reply.expires) &&
+    reply.expires<=p.expires && reply.expires>Date.now());
+  return {summary:preview.summary,approval,expires:reply.expires,executionAuthorized:false};
+}
+
 export async function executeResume(input:Local,approved:string){
   const c=structuredClone(input);
-  const {summary,approval}=await inspect(c);
-  check(approval===approved);
+  const preview=await inspect(c);
+  const {summary}=preview;
   const {remote}=summary;
+  check(preview.approval===approved || proposalApproval(summary.task,remote,proposalFor(preview))===approved);
   const grant=await resumeRequest(c,"claim",{"x-version":String(remote.version),"x-current":remote.checkpoint,
-    "x-approval":approval});
+    "x-approval":approved});
   check(grant.version===remote.version+1&&/^[a-f0-9]{64}$/.test(grant.claim)&&Date.now()<c.expires);
   const {path,expected,replaceWith}=c.step;
   const before=await inspectGitHandoff(c.scope,c);

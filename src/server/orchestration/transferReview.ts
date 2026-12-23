@@ -1,4 +1,5 @@
-// Only Core's local operator can register a preview. Neither file contents nor
+import {proposalApproval,reviewPath,type Proposal} from "./transferProposal.ts";
+// The Core operator or a pinned destination can stage a review. Neither file contents nor
 // absolute paths belong in the shared ledger or the management API.
 import {createHash,randomUUID} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
@@ -35,17 +36,44 @@ export function stageReview(db:DatabaseSync,preview:Awaited<ReturnType<typeof pr
   check(s.task===pin.taskId && s.config===pin.config && s.revision===pin.revision &&
     s.base===baseSha && isDeepStrictEqual(s.host,target) && isDeepStrictEqual(s.remote,remote));
   const {path,id,expected,replaceWith}=s.step;
-  check(remote.next?.id===id && typeof path==="string" && /^[a-zA-Z0-9_./-]{1,512}$/.test(path) &&
-    path.split("/").every(p=>p && p!=="." && p!=="..") &&
+  check(remote.next?.id===id && reviewPath.safeParse(path).success &&
     allowedPaths.some(p=>path===p||path.startsWith(p+"/")) && typeof expected==="string");
   if(replaceWith===undefined)check(s.result===r.current);
   else check(remote.next.access==="workspace-write" && typeof replaceWith==="string" &&
     replaceWith!==expected && s.result!==r.current);
   const metadata={path,before:sha(expected),after:replaceWith===undefined?null:sha(replaceWith)};
-  const ticket=randomUUID(),expires=Math.min(Date.now()+300000,s.expires);
+  return register(db,s.task,r.version,approval,s.result,metadata,s.expires);
+}
+
+function register(db:DatabaseSync,taskId:string,version:number,approval:string,result:string,
+    metadata:Pick<Proposal,"path"|"before"|"after">,deadline:number){
+  const ticket=randomUUID(),expires=Math.min(Date.now()+300000,deadline);
   db.prepare("INSERT OR REPLACE INTO transfer_reviews VALUES(?,?,?,?,?,?,?)")
-    .run(s.task,r.version,ticket,expires,approval,s.result,JSON.stringify(metadata));
-  return {taskId:s.task,version:r.version,ticket,expires};
+    .run(taskId,version,ticket,expires,approval,result,JSON.stringify(metadata));
+  return {taskId,version,ticket,expires};
+}
+
+// A peer cannot replace an unexpired operator review, even for the same step.
+// A retry after a lost reply returns the same deadline without renewing it.
+export function requestReview(db:DatabaseSync,taskId:string,evidence:string,p:Proposal,expected:string){
+  const r=transferState(db,taskId);
+  check(db.isTransaction && r && r.phase==="received" && r.version===p.version &&
+    p.expires>Date.now() && !grant(db,taskId,r.version));
+  const remote=resumeTransfer(db,taskId,evidence,{action:"preview"});
+  const {path,before,after}=p;
+  check(remote.next && r.scope.allowedPaths.some(root=>path===root||path.startsWith(root+"/")));
+  if(after===null)check(p.result===r.current);
+  else check(remote.next.access==="workspace-write" && before!==after && p.result!==r.current);
+  const approval=proposalApproval(taskId,remote,p);
+  check(approval===expected);
+  const existing=db.prepare("SELECT approval,expires FROM transfer_reviews WHERE taskId=? AND version=? AND expires>?")
+    .get(taskId,p.version,Date.now());
+  if(existing){
+    check(existing.approval===approval);
+    return {approval,expires:Number(existing.expires)};
+  }
+  const {expires}=register(db,taskId,p.version,approval,p.result,{path,before,after},p.expires);
+  return {approval,expires};
 }
 
 export function reviewStatus(db:DatabaseSync,taskId:string,authority:string){

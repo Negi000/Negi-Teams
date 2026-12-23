@@ -1,4 +1,4 @@
-import {reviewSchema,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
+import {reviewSchema,requestReview,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
 import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
@@ -284,6 +284,10 @@ export class Participants {
     if(scan.checkpoint!==checkpoint)throw new Fault(409,"return_changed");
     const core=this.transferCore();
     return this.atomic(()=>acceptReturn(this.db,core,taskId,version,scan.previous,checkpoint,peerSha256));
+  }
+
+  requestTransferReview(taskId:string,evidence:string,proposal:Parameters<typeof requestReview>[3],expected:string) {
+    return this.atomic(()=>requestReview(this.db,taskId,evidence,proposal,expected));
   }
 
   stageTransferReview(preview:Parameters<typeof stageReview>[1]) {

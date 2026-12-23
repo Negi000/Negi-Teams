@@ -178,9 +178,13 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const {checkpoint}=await inspectGitHandoff(scope,source);
   const common={scope,checkpoint,port:address.port,expires:Date.now()+300000,ca:join(root,"ca.crt")};
   const client={...common,...dest,...win,hostname:"127.0.0.1",peerSha256:pi.hash};
-  let calls=0,lost=true;
+  let calls=0,lost=true,lostReview=true;
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
-    {resumeTransfer(...args){return db.resumeTransfer(...args);},transferExecution(...args){
+    {requestTransferReview(...args){
+      const reply=db.requestTransferReview(...args);
+      if(lostReview){lostReview=false;throw Error("lost review response");}
+      return reply;
+    },resumeTransfer(...args){return db.resumeTransfer(...args);},transferExecution(...args){
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
     }},{async handoffPacket(s,c){calls++;return {packet:await exportGitHandoff(s,source,c),boundary:[
@@ -201,7 +205,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   // Start a fresh destination process for each operation. Nothing about the
   // previous connection or approval may depend on an in-memory client.
   const config = join(root,"destination.json");
-  const runAgent = async (input:object, operation?:"preview"|"execute"|"recover", approval?:string) => {
+  const runAgent = async (input:object, operation?:"preview"|"request"|"execute"|"recover", approval?:string) => {
     await writeFile(config, JSON.stringify(input), {mode:0o600});
     const args = operation
       ? ["scripts/resume-handoff.mjs",operation,config,...(approval ? [approval] : [])]
@@ -213,7 +217,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal((await receiveTransfer(client)).received,true);
   assert.equal((await stat(join(dest.checkout,"src","a"))).ino,before.ino);
   assert.throws(()=>db.consumeExecution(scope.pin));
-  const {previewResume,executeResume,recoverResume}=await import("../src/server/orchestration/task3Resume.ts");
+  const {previewResume,requestResumeReview,executeResume,recoverResume}=await import("../src/server/orchestration/task3Resume.ts");
   const edit={...client,receipt:join(root,"edit.receipt"),
     step:{id:"edit",path:"src/b",expected:"remove\n",replaceWith:"edited\n"}};
   await assert.rejects(previewResume({...edit,step:{...edit.step,id:"inspect"}}));
@@ -248,30 +252,39 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   new Function(page.split("<script>")[1].split("</script>")[0]);
   assert.equal((await status()).review,undefined);
   assert.throws(()=>db.stageTransferReview({...preview,approval:"0".repeat(64)}));
-  const stale=db.stageTransferReview(preview);
-  const previewPath=join(root,"preview.json");
-  await writeFile(previewPath,JSON.stringify(preview));
-  const staged=JSON.parse((await promisify(execFile)(process.execPath,
-    ["--import","tsx","scripts/manage-handoff.mjs","stage",previewPath],
-    {env:{...process.env,EBI_PARTICIPANTS_DIR:root}})).stdout);
+  await assert.rejects(requestResumeReview(edit));
+  const pending=(await status()).review;
+  assert.ok(pending);
   db.close();db=new Participants(path);
+  const staged=await runAgent(edit,"request");
+  assert.equal(staged.executionAuthorized,false);
+  assert.deepEqual(staged.summary,preview.summary);
+  assert.notEqual(staged.approval,preview.approval);
+  assert.equal(staged.expires,pending.expires);
+  assert.deepEqual(await requestResumeReview(edit),staged);
+  await assert.rejects(requestResumeReview({...edit,step:{...edit.step,replaceWith:"different"}}));
+  await assert.rejects(executeResume(edit,staged.approval));
+  assert.equal(await readFile(join(dest.checkout,"src/b"),"utf8"),"remove\n");
   const state=await status();
-  assert.equal(state.review.ticket,staged.ticket);
+  assert.deepEqual(state.review,pending);
   assert.equal(state.review.path,"src/b");
   assert.equal(state.next,"edit");
-  assert.ok(!JSON.stringify(state).includes(preview.approval));
+  assert.ok(!JSON.stringify(state).includes(staged.approval));
   assert.equal(db.transferReview(scope.pin.taskId,"wrong"),undefined);
-  const submit={taskId:scope.pin.taskId,version:state.version,ticket:state.review.ticket,approval:preview.approval};
+  const submit={taskId:scope.pin.taskId,version:state.version,ticket:state.review.ticket,approval:staged.approval};
   assert.equal(await post(submit,{cookie:""}),401);
   assert.equal(await post(submit,{origin:"https://example.org"}),403);
   assert.equal(await post(submit,{"x-negi-planning-authority":"other"}),409);
-  for(const change of [{ticket:stale.ticket},{version:1},{result:checkpoint},{approval:"a".repeat(64)}])
+  for(const change of [{approval:preview.approval},{version:1},{result:checkpoint},{approval:"a".repeat(64)}])
     assert.equal(await post({...submit,...change}),409);
   await assert.rejects(executeResume(edit,preview.approval));
   assert.deepEqual((await Promise.all([post(submit),post(submit)])).sort(),[200,409]);
   assert.equal((await status()).authorizedUntil,staged.expires);
   assert.throws(()=>db.stageTransferReview(preview));
-  const result=await runAgent(edit,"execute",preview.approval);
+  await assert.rejects(requestResumeReview(edit));
+  await assert.rejects(executeResume(edit,preview.approval));
+  await assert.rejects(executeResume({...edit,receipt:join(root,"other.receipt")},staged.approval));
+  const result=await runAgent(edit,"execute",staged.approval);
   assert.equal(result.next.id,"check");
   assert.equal(await readFile(join(dest.checkout,"src","b"),"utf8"),"edited\n");
   db.close();db=new Participants(path);
@@ -284,7 +297,15 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const lastPreview=await previewResume(last);
   assert.throws(()=>db.stageTransferReview(preview));
   assert.equal(await post(submit),409);
-  const lastTicket=db.stageTransferReview(lastPreview);
+  const stale=db.stageTransferReview(lastPreview);
+  await assert.rejects(requestResumeReview(last));
+  const previewPath=join(root,"preview.json");
+  await writeFile(previewPath,JSON.stringify(lastPreview));
+  const lastTicket=JSON.parse((await promisify(execFile)(process.execPath,
+    ["--import","tsx","scripts/manage-handoff.mjs","stage",previewPath],
+    {env:{...process.env,EBI_PARTICIPANTS_DIR:root}})).stdout);
+  assert.equal(await post({taskId:scope.pin.taskId,version:stale.version,ticket:stale.ticket,
+    approval:lastPreview.approval}),409);
   assert.equal((await status()).review.after,null);
   assert.equal(await post({taskId:scope.pin.taskId,version:lastTicket.version,ticket:lastTicket.ticket,
     approval:lastPreview.approval}),200);

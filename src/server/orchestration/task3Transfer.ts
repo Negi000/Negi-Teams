@@ -1,5 +1,6 @@
-// One operator-approved checkpoint, one peer, two operations. Never mount on
-// the participant or management server. No paths or credentials in requests.
+// One operator-approved checkpoint and peer. Never mount on
+// the participant or management server. Reviews use relative paths only.
+import {parseProposal} from "./transferProposal.ts";
 import { createServer, request } from "node:https";
 import { checkServerIdentity, type TLSSocket } from "node:tls";
 import { isIP } from "node:net";
@@ -29,7 +30,8 @@ async function credentials(c:Common){
 }
 const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
 
-export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer">,
+export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
+    Partial<Pick<Participants,"requestTransferReview">>,
     host:Pick<Task3ExecutionHost,"handoffPacket">){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
@@ -64,8 +66,13 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         const version=Number(req.headers["x-version"]);
         const field=(name:string)=>{const v=req.headers[name];check(typeof v==="string");return v;};
         check(action==="preview" ? req.method==="GET" :
-          req.method==="POST" && (action==="claim"||action==="finish") && Number.isSafeInteger(version));
-        const reply=store.resumeTransfer(c.scope.pin.taskId,evidence,
+          req.method==="POST" && (action==="claim"||action==="finish"||action==="review") && Number.isSafeInteger(version));
+        const review=()=>{
+          const p=parseProposal(field("x-proposal"));
+          check(store.requestTransferReview && p.version===version && p.expires<=c.expires);
+          return store.requestTransferReview(c.scope.pin.taskId,evidence,p,field("x-approval"));
+        };
+        const reply=action==="review"?review():store.resumeTransfer(c.scope.pin.taskId,evidence,
           action==="preview"?{action}:action==="claim"?{action,version,approval:field("x-approval"),checkpoint:field("x-current")}:
           {action:"finish",version,claim:field("x-claim"),result:field("x-result")});
         const json=Buffer.from(JSON.stringify(reply));
@@ -119,7 +126,7 @@ async function connect(input:Destination){
   return exchange;
 }
 
-export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish",fields:Record<string,string>={}){
+export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish"|"review",fields:Record<string,string>={}){
   const exchange=await connect(c);
   const reply=await exchange(action!=="preview",{...fields,"x-action":action});
   check(reply);

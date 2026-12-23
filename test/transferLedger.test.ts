@@ -153,3 +153,36 @@ test("management review expires, cannot survive recall and binds the grant to th
     approval:createHash("sha256").update(JSON.stringify(fresh)).digest("hex")}));
   assert.equal(db.transferReview(taskId,"auth")?.phase,"cancelled");
 });
+
+test("remote review restricts fields, peer, scope, deadline and read-only boundary",async t=>{
+  const {parseProposal,proposalApproval}=await import("../src/server/orchestration/transferProposal.ts");
+  const {db,other,taskId,offer,accept}=setup(t);
+  offer(steps.map(s=>({...s,completed:s.id!=="check"})));accept();
+  const remote=db.resumeTransfer(taskId,proof,{action:"preview"});
+  assert.ok(remote.next);
+  const p={version:2,expires:Date.now()+60000,path:"src/b",before:next,after:null,result:checkpoint,commitment:peer};
+  const encode=(value:object)=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  assert.deepEqual(parseProposal(encode(p)),p);
+  for(const change of [{path:"src/../outside"},{path:"/absolute"},{path:"src\\file"},
+    {expected:"private"},{checkout:"private"},{after:"invalid"},{commitment:null}]){
+    assert.throws(()=>parseProposal(encode({...p,...change})));
+  }
+  assert.throws(()=>parseProposal("a".repeat(1601)));
+  const send=(proposal:typeof p,evidence=proof,expected=proposalApproval(taskId,remote,proposal))=>
+    other.requestTransferReview(taskId,evidence,proposal,expected);
+  assert.throws(()=>send(p,next));
+  assert.throws(()=>send(p,proof,checkpoint));
+  for(const change of [{version:1},{result:next},{after:peer,result:next},{path:"outside"},{expires:Date.now()-1}]){
+    assert.throws(()=>send({...p,...change}));
+  }
+  assert.ok(!("review" in db.transferReview(taskId,"auth")!));
+  const response=send(p);
+  assert.deepEqual(send(p),response);
+  const view=db.transferReview(taskId,"auth");
+  assert.ok(view && "review" in view && view.review);
+  db.approveTransferReview("auth",{taskId,version:2,ticket:String(view.review.ticket),approval:response.approval});
+  assert.throws(()=>send(p));
+  const started=other.resumeTransfer(taskId,proof,{action:"claim",version:2,approval:response.approval,checkpoint});
+  assert.ok(started.claim);
+  assert.throws(()=>send(p));
+});
