@@ -1,3 +1,6 @@
+import {HumanReviewProofStore} from "../src/server/orchestration/humanReviewProof.ts";
+import {Task3OfficialIssuer} from "../src/server/orchestration/task3OfficialIssuer.ts";
+import {OfficialTask3Plan} from "../src/server/orchestration/officialTask3Plan.ts";
 import {signedPlanJob} from "./helpers/signedPlanJob.ts";
 import {observationAccountBinding, createOfficialObservationSigner, verifyOfficialObservation} from "../src/server/orchestration/officialPlanEvidence.ts";
 import {task3PlannerBaseline} from "../src/server/orchestration/task3PlannerBaseline.ts";
@@ -154,6 +157,43 @@ Private vault body
     proposal:{...fixed,task:{...fixed.task,implementationPlan:["[edit-document] implement"]}}};
   const observation={preview,dispatch:{digest,version:"0.179.0"},...signedPlanJob(),
     account:{binding:observationAccountBinding("account-"+"a".repeat(64),digest),enrollmentExitSha256:"1".repeat(64)}};
+  await t.test("fresh claim publishes once and reopens without a CLI or execution permission",async()=>{
+    let claimed=false, turns=0, persisted=false;
+    const requests={...f.requests,async claim(){if(claimed)return false; claimed=true;return true;},
+      async authorityId(){return "a".repeat(64);},async wasNotSent(){return false;}};
+    const path=join(root,"plans");
+    const issuer=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.open(path,100_000));
+    const admission=await issuer.admit(f.intent,facts);
+    await assert.rejects(issuer.admit(f.intent,facts));
+    await assert.rejects(issuer.read(projectId,requestId));
+    const plan=new OfficialTask3Plan(), job=signedPlanJob();
+    const rpc={async request(method:string,params:any):Promise<any>{
+      if(method==="account/read")return {account:{type:"chatgpt"},requiresOpenaiAuth:true};
+      if(method==="model/list")return {data:[{model:input.model,inputModalities:["text"],
+        supportedReasoningEfforts:[{reasoningEffort:input.effort}]}],nextCursor:null};
+      if(method==="thread/start")return {...params,thread:{id:"thread"},reasoningEffort:input.effort,instructionSources:[],
+        sandbox:{type:"readOnly",networkAccess:false}};
+      assert.equal(method,"turn/start");assert.ok(persisted);turns++;
+      plan.observe("item/completed",{threadId:"thread",turnId:"turn",item:{type:"agentMessage",text:'{"edit-document":"implement"}'}});
+      plan.observe("turn/completed",{threadId:"thread",turn:{id:"turn",status:"completed"}});
+      return {turn:{id:"turn"}};
+    }};
+    const session={cwd:root,version:"0.179.0",rpc,plan,identity:job.exit.identity,
+      account:(digest:string)=>({binding:observationAccountBinding("account-"+"a".repeat(64),digest),enrollmentExitSha256:"1".repeat(64)}),
+      assertActive(){},async persistDispatch(){persisted=true;}};
+    const finish=await admission.run(session);
+    await assert.rejects(admission.run(session));
+    const result=await finish(job,async()=>{});
+    await assert.rejects(finish(job,async()=>{}));
+    assert.equal(turns,1);
+    assert.equal(result.executionAuthorized,false);
+    assert.deepEqual(result.proposal,preview.proposal);
+    const reopened=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000));
+    assert.deepEqual(await reopened.read(projectId,requestId),result);
+    await assert.rejects(reopened.read("other",requestId));
+    await writeFile(join(path,requestId+".json"),"{}");
+    await assert.rejects(reopened.read(projectId,requestId));
+  });
   const signer=createOfficialObservationSigner();
   const reservation={dispatch:observation.dispatch,account:observation.account,threadId:preview.threadId,identity:observation.exit.identity};
   const marker=signer.reserve(input,reservation);

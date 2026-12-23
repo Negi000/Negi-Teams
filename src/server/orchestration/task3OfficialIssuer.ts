@@ -1,0 +1,133 @@
+// Host-only planning authority. The structured answer is never a dynamic tool
+// call, browser approval, execution assignment or permission to change files.
+import { createHash } from "node:crypto";
+import { HumanReviewProofStore } from "./humanReviewProof.ts";
+import { createOfficialObservationSigner, type Observation } from "./officialPlanEvidence.ts";
+import { officialPlanPayload, OfficialTask3Plan } from "./officialTask3Plan.ts";
+import { prepareOfficialPlanInput, prepareOfficialProposalCandidate, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
+import { type Task3PlanningIntent, type Task3PlanningRequests, planningRequestId } from "./task3PlanningRequests.ts";
+import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
+import { canonicalTaskBindingJson } from "./taskModelBinding.ts";
+
+type Configuration = Parameters<typeof prepareOfficialPlanInput>[0];
+type Requests = Pick<Task3PlanningRequests,"claim"|"read"|"withStorage"|"observeIntentForRead"|"wasNotSent"|"authorityId">;
+type Session = {
+  cwd:string;
+  version:string;
+  rpc:Parameters<OfficialTask3Plan["run"]>[0];
+  plan:OfficialTask3Plan;
+  identity:Observation["exit"]["identity"];
+  account:(digest:string)=>Observation["account"];
+  assertActive:()=>void;
+  persistDispatch:(marker:Buffer,publicKey:string)=>Promise<void>;
+};
+const hash = (value:string|Buffer)=>createHash("sha256").update(value).digest("hex");
+function check(value:unknown): asserts value {
+  if (!value) throw Error("Official T3 publication unconfirmed");
+}
+function pinId(id:string) {
+  const h=hash("negi-official-key/1\0"+id);
+  return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20,32)].join("-");
+}
+const pinCase="task3-official-key-v1", planCase="task3-official-plan-v1";
+export class Task3OfficialIssuer {
+  constructor(private readonly configuration:Configuration, private readonly requests:Requests,
+    private readonly proofs:HumanReviewProofStore) {}
+
+  private async record(requestId:string, kind:string, payload?:string) {
+    check(planningRequestId.test(requestId));
+    const id=kind===pinCase ? pinId(requestId) : requestId;
+    return this.proofs.withTaskAuthority(async()=>{
+      if (payload!==undefined) {
+        check(!await this.proofs.readTaskAuthorityReceipt(id));
+        await this.proofs.createCommitted({id,action:"operation",caseId:kind,runId:requestId,
+          verificationRef:null,artifactSha256:hash(payload),data:{payload}});
+      }
+      const saved=await this.proofs.readTaskAuthorityReceipt(id), row=saved?.receipt;
+      check(saved && row && row.action==="operation" && row.id===id && row.caseId===kind &&
+        row.runId===requestId && row.verificationRef===null && Object.keys(row.data).join()==="payload");
+      const text=row.data.payload;
+      check(typeof text==="string" && hash(text)===row.artifactSha256 && (payload===undefined || text===payload));
+      return {value:JSON.parse(text),sha256:hash(saved.bytes)};
+    });
+  }
+
+  // Only an authenticated host admitting the first request on a fresh project
+  // may obtain a live sender. Reopening a receipt never reconstructs it.
+  async admit(raw:Task3PlanningIntent, supplied:OfficialPlanFacts) {
+    const intent=structuredClone(raw), facts=structuredClone(supplied);
+    const {requestId,choice:{projectId}}=intent;
+    check(intent.schema==="negi-task3-planning-intent/2" && intent.previousRequestId===null);
+    const signer=createOfficialObservationSigner();
+    check(await this.requests.claim(intent));
+    const args=[this.configuration,this.requests,projectId,requestId,facts] as const;
+    const prepare=async(cwd:string)=>{
+      check(!await this.requests.wasNotSent(intent));
+      return prepareOfficialPlanInput(...args,cwd);
+    };
+    const input=await prepare("");
+    const digest=officialPlanPayload(input).digest;
+    const key={requestId,projectId,authority:await this.requests.authorityId(),digest,fingerprint:signer.fingerprint};
+    const pin=await this.record(requestId,pinCase,JSON.stringify(key));
+    const confirm=async()=>{
+      check((await this.record(requestId,pinCase)).sha256===pin.sha256 &&
+        await this.requests.authorityId()===key.authority && officialPlanPayload(await prepare("")).digest===digest);
+    };
+    let started=false;
+    return {fingerprint:key.fingerprint,run:async(session:Session)=>{
+      check(!started);
+      started=true;
+      const execution=await prepare(session.cwd);
+      check(officialPlanPayload(execution).digest===digest);
+      const dispatch={digest,version:session.version};
+      let reserved:{marker:Buffer;account:Observation["account"]}|undefined;
+      const preview=await session.plan.run(session.rpc,execution,async(actual,threadId)=>{
+        check(actual===digest && !reserved);
+        await confirm();
+        session.assertActive();
+        const account=session.account(digest);
+        const marker=signer.reserve(execution,{dispatch,threadId,identity:session.identity,account});
+        await session.persistDispatch(Buffer.from(marker),signer.publicKey);
+        await confirm();
+        session.assertActive();
+        reserved={marker,account};
+      });
+      check(reserved);
+      const {marker,account}=reserved;
+      let finished=false;
+      return async(proof:Pick<Observation,"exit"|"jobProof">,persist:(bytes:Buffer)=>Promise<void>)=>{
+        check(!finished);
+        finished=true;
+        const bytes=signer.seal(execution,{exit:proof.exit,jobProof:proof.jobProof,dispatch,preview,account});
+        await persist(Buffer.from(bytes));
+        const candidate=await prepareOfficialProposalCandidate(...args,bytes,key.fingerprint,marker);
+        check(candidate.source.inputDigest===digest);
+        await confirm();
+        const payload=JSON.stringify({schema:"negi-official-plan/1",pinSha256:pin.sha256,candidate});
+        await this.record(requestId,planCase,payload);
+        return this.read(projectId,requestId);
+      };
+    }};
+  }
+
+  // History is independent of today's checkout. Revalidating a plan against a
+  // newer working tree or authorizing execution requires a separate decision.
+  async read(projectId:string,requestId:string) {
+    const pin=await this.record(requestId,pinCase), plan=await this.record(requestId,planCase);
+    const {candidate,schema,pinSha256}=plan.value;
+    const key=pin.value;
+    check(schema==="negi-official-plan/1" && pinSha256===pin.sha256 && key.requestId===requestId &&
+      key.projectId===projectId && key.authority===await this.requests.authorityId());
+    const observed=await this.requests.withStorage(()=>this.requests.observeIntentForRead(requestId));
+    const {source,argumentsJson,candidateSha256}=candidate;
+    check(observed && observed.intent.choice.projectId===projectId && !await this.requests.wasNotSent(observed.intent) &&
+      source.requestReceiptSha256===observed.receiptSha256 && source.schema==="negi-official-proposal-candidate/1" &&
+      source.requestId===requestId && source.projectId===projectId && source.fingerprint===key.fingerprint &&
+      source.inputDigest===key.digest && hash(canonicalTaskBindingJson(source))===candidateSha256 &&
+      hash(argumentsJson)===source.argumentsSha256);
+    const proposal=readTaskPlannerProposal(JSON.parse(argumentsJson));
+    check(canonicalTaskBindingJson(proposal)===argumentsJson && hash(proposal.task.implementationPlan.join("\n"))===source.planSha256);
+    return {schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
+      executionAuthorized:false as const};
+  }
+}
