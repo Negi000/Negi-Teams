@@ -191,8 +191,34 @@ Private vault body
     const reopened=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000));
     assert.deepEqual(await reopened.read(projectId,requestId),result);
     await assert.rejects(reopened.read("other",requestId));
+    const wrongAuthority=new Task3OfficialIssuer(f.configuration,{...requests,async authorityId(){return "b".repeat(64);}},
+      await HumanReviewProofStore.openExisting(path,100_000));
+    await assert.rejects(wrongAuthority.read(projectId,requestId));
+    const unsent=new Task3OfficialIssuer(f.configuration,{...requests,async wasNotSent(){return true;}},
+      await HumanReviewProofStore.openExisting(path,100_000));
+    await assert.rejects(unsent.read(projectId,requestId));
     await writeFile(join(path,requestId+".json"),"{}");
     await assert.rejects(reopened.read(projectId,requestId));
+
+    // A second, independent store simulates a change after persisting the
+    // marker. An interrupted reservation must never be replayed on reopen.
+    let taken=false;
+    const freshRequests={...requests,async claim(){if(taken)return false; taken=true;return true;}};
+    const second=join(root,"interrupted");
+    const interrupted=new Task3OfficialIssuer(f.configuration,freshRequests,await HumanReviewProofStore.open(second,100_000));
+    const pending=await interrupted.admit(f.intent,facts);
+    const interruptedSession={...session,plan:new OfficialTask3Plan(),async persistDispatch(){
+      f.observed.receiptSha256="6".repeat(64);
+    }};
+    try {
+      await assert.rejects(pending.run(interruptedSession),/publication unconfirmed/);
+    } finally {f.observed.receiptSha256="5".repeat(64);}
+    assert.equal(turns,1);
+    await assert.rejects(pending.run({...session,plan:new OfficialTask3Plan()}));
+    const afterRestart=new Task3OfficialIssuer(f.configuration,freshRequests,await HumanReviewProofStore.openExisting(second,100_000));
+    await assert.rejects(afterRestart.read(projectId,requestId));
+    await assert.rejects(afterRestart.admit(f.intent,facts));
+    assert.equal(turns,1);
   });
   const signer=createOfficialObservationSigner();
   const reservation={dispatch:observation.dispatch,account:observation.account,threadId:preview.threadId,identity:observation.exit.identity};
