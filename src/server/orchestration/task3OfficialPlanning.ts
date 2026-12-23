@@ -2,6 +2,7 @@
 // repeat a turn, sign a proposal or start an execution.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { verifyOfficialDispatch } from "./officialPlanEvidence.ts";
 import { task3PlannerBaseline } from "./task3PlannerBaseline.ts";
 import { inspectPlannerReferences } from "./task3PlannerTools.ts";
 import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
@@ -109,4 +110,14 @@ export async function compareOfficialRequestDraft(configuration: VaultConfigurat
   // cwd is local to the ephemeral CLI session and never included in the prompt.
   const input = await prepareOfficialPlanInput(configuration,requests,projectId,requestId,facts,"");
   return { ...compareOfficialPlan(input,saved.marker,saved.preview), inspectionOnly:true as const };
+}
+
+// Rebuild the input from signed local sources even when there is no response.
+// This is not a claim, release or retry of the original request.
+export async function inspectOfficialRequestDispatch(configuration: VaultConfiguration, requests: Requests,
+  projectId: string, requestId: string, facts: OfficialPlanFacts, marker: Buffer, fingerprint: string, publicKey: string) {
+  check(Buffer.isBuffer(marker) && marker.length <= 16_384, "invalid dispatch record");
+  const dispatch = Buffer.from(marker);
+  const input = await prepareOfficialPlanInput(configuration,requests,projectId,requestId,facts,"");
+  return { ...verifyOfficialDispatch(input,dispatch,fingerprint,publicKey), inspectionOnly:true as const };
 }

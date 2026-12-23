@@ -11,7 +11,7 @@ import {createExecutionSettings} from "../src/server/orchestration/executionSett
 import {createRoleDefinition,createExecutionRoleBinding} from "../src/server/orchestration/executionAssignment.ts";
 import {createTypedExecutionProfile} from "../src/server/orchestration/providerExecutionContract.ts";
 import {officialPlanPayload} from "../src/server/orchestration/officialTask3Plan.ts";
-import {inspectOfficialPlanningRequest,prepareOfficialPlanInput,compareOfficialRequestDraft} from "../src/server/orchestration/task3OfficialPlanning.ts";
+import {inspectOfficialRequestDispatch,inspectOfficialPlanningRequest,prepareOfficialPlanInput,compareOfficialRequestDraft} from "../src/server/orchestration/task3OfficialPlanning.ts";
 import type {ProjectConfiguration} from "../src/server/orchestration/projectConfiguration.ts";
 import {mkdir,mkdtemp,rm,writeFile,unlink,realpath} from "node:fs/promises";
 import {join} from "node:path";
@@ -157,6 +157,13 @@ Private vault body
   const signer=createOfficialObservationSigner();
   const reservation={dispatch:observation.dispatch,account:observation.account,threadId:preview.threadId,identity:observation.exit.identity};
   const marker=signer.reserve(input,reservation);
+  const inspect=(buffer=marker)=>inspectOfficialRequestDispatch(...args,facts,buffer,signer.fingerprint,signer.publicKey);
+  const copy=Buffer.from(marker);
+  const pending=inspect(copy);
+  copy.fill(0);
+  assert.deepEqual(await pending,{inspectionOnly:true,diagnosticOnly:true,dispatchVerified:true,digest,state:"needs-reconciliation"});
+  await assert.rejects(inspect(copy));
+  await assert.rejects(inspect(Buffer.alloc(16_385)),/invalid dispatch record/);
   const bytes=signer.seal(input,observation);
   assert.equal(verifyOfficialObservation(input,bytes,signer.fingerprint,marker).digest,digest);
   observation.account.binding=observationAccountBinding("account-"+"b".repeat(64),digest);
@@ -173,6 +180,7 @@ Private vault body
   const forged={...facts,maxAttempts:3};
   await assert.rejects(prepareOfficialPlanInput(...args,forged,""),/host fields/);
   f.observed.receiptSha256="6".repeat(64);
+  await assert.rejects(inspect(),/dispatch differs/);
   await assert.rejects(compare(),/dispatch differs/);
   f.observed.receiptSha256="5".repeat(64);
   const stray=join(f.scope.repository,"new.txt");
@@ -185,11 +193,13 @@ Private vault body
   await assert.rejects(compare(),/repository is dirty/);
   git("commit","-qm","second");
   await assert.rejects(compare(),/dispatch differs/);
+  await assert.rejects(inspect(),/dispatch differs/);
   const nextInput=await prepareOfficialPlanInput(...args,facts,"temporary");
   assert.throws(()=>verifyOfficialObservation(nextInput,bytes,signer.fingerprint,marker),/dispatch differs/);
   git("switch","--detach","-q","HEAD^");
   assert.equal((await compare()).inspectionOnly,true);
   facts.references[0]!.version++;
+  await assert.rejects(inspect(),/specification references changed/);
   await assert.rejects(compare(),/specification references changed/);
   facts.references[0]!.version--;
   await writeFile(spec,source+"changed");

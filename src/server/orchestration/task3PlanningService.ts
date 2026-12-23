@@ -17,7 +17,7 @@ import type { Task3PlannerChoice, Task3PlannerSourceProvenance } from "./task3Pl
 import { task3PlannerMasterId } from "./task3PlannerOwners.ts";
 import { sameTask3PlannerProject } from "./task3PlannerGeneration.ts";
 import { verifyOfficialObservation } from "./officialPlanEvidence.ts";
-import { prepareOfficialPlanInput, compareOfficialRequestDraft, inspectOfficialPlanningRequest, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
+import { inspectOfficialRequestDispatch, prepareOfficialPlanInput, compareOfficialRequestDraft, inspectOfficialPlanningRequest, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
 import { task3PlannerInput } from "./task3PlannerSourceEvidence.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
@@ -315,7 +315,13 @@ export class Task3PlanningService {
     return compareOfficialRequestDraft(this.options.configuration,this.requests,projectId,requestId,facts,marker,preview);
   }
 
+  inspectOfficialDispatch(projectId: string, requestId: string, facts: OfficialPlanFacts, marker: Buffer, fingerprint: string, publicKey: string) {
+    return inspectOfficialRequestDispatch(this.options.configuration,this.requests,projectId,requestId,facts,marker,fingerprint,publicKey);
+  }
+
   async verifyOfficialDraft(projectId: string, requestId: string, facts: OfficialPlanFacts, bytes: Buffer, fingerprint: string, marker: Buffer) {
+    check(Buffer.isBuffer(bytes) && bytes.length <= 512_000 && Buffer.isBuffer(marker) && marker.length <= 16_384,
+      "invalid official planning evidence");
     const original = Buffer.from(bytes), dispatch = Buffer.from(marker);
     const input = await prepareOfficialPlanInput(this.options.configuration,this.requests,projectId,requestId,facts,"");
     return verifyOfficialObservation(input,original,fingerprint,dispatch);
