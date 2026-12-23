@@ -63,6 +63,42 @@ test("transfer between independent repositories then fence the previous worker",
   assert.equal((await inspectGitHandoff(scope,dest)).checkpoint,checkpoint);
 });
 
+test("returning to the same Pi agent preserves both edits and fences its original session",async t=>{
+  const {scope,source,dest,git}=await fixture(t);
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  const core=new WorkContinuity(db,()=>true);
+  const task={project:"walk",taskId:"task",revision:1};
+  const pi={host:"pi",agent:"codex"},win=scope.target;
+  const evidence="e".repeat(64),base=scope.baseSha;
+  core.apply({...task,...pi,operation:"start",kind:"start",repository:"walk",base,writes:["src"],resources:[],version:0,epoch:0});
+  const first=(await inspectGitHandoff(scope,source)).checkpoint;
+  const packet=await exportGitHandoff(scope,source,first);
+  core.apply({...task,...pi,kind:"handoff",operation:"offer",target:win,evidence,checkpoint:first,version:1,epoch:1});
+  await restoreGitHandoff(scope,dest,first,packet);
+  core.apply({...task,...win,kind:"accept",operation:"take",base,checkpoint:first,version:2,epoch:1});
+
+  await writeFile(join(dest.checkout,"src","b"),"Windows\r\n");
+  const back={...scope,epoch:2,target:pi};
+  const second=(await inspectGitHandoff(back,dest)).checkpoint;
+  const updated=await exportGitHandoff(back,dest,second);
+  const returned={...source,hooksRoot:dest.hooksRoot,checkout:join(source.checkout,"..","returned")};
+  core.apply({...task,...win,kind:"handoff",operation:"return",target:pi,evidence,checkpoint:second,version:3,epoch:2});
+  await assert.rejects(restoreGitHandoff(back,returned,second,packet));
+  await assert.rejects(restoreGitHandoff(back,{...returned,checkout:source.checkout},second,updated));
+  const result=await restoreGitHandoff(back,returned,second,updated);
+  assert.equal(result.executionAuthorized,false);
+  core.apply({...task,...pi,kind:"accept",operation:"retake",base,checkpoint:second,version:4,epoch:2});
+  const change={...task,kind:"progress" as const,checkpoint:second,version:5};
+  assert.throws(()=>core.apply({...change,...pi,operation:"old-pi",epoch:1}),/stale/);
+  assert.throws(()=>core.apply({...change,...win,operation:"old-win",epoch:2}),/stale/);
+  core.apply({...change,...pi,operation:"new-pi",epoch:3});
+  assert.equal(await readFile(join(returned.checkout,"src","a"),"utf8"),"changed\r\n");
+  assert.equal(await readFile(join(returned.checkout,"src","b"),"utf8"),"Windows\r\n");
+  assert.equal(await readFile(join(source.checkout,"src","b"),"utf8"),"remove\n");
+  for(const repo of [source.repository,dest.repository])assert.equal(git(repo,"status","--porcelain"),"");
+});
+
 test("reject changes after review, wrong recipient, generation, content or destination HEAD",async t=>{
   const {scope,source,dest,git}=await fixture(t);
   const {checkpoint}=await inspectGitHandoff(scope,source);
