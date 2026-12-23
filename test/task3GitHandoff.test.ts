@@ -134,14 +134,16 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   db.recordDevelopment("auth",{...req,phase:"completed"});
   db.consumeExecution({...scope.pin,generation:0});
   const {checkpoint}=await inspectGitHandoff(scope,source);
-  const common={scope,checkpoint,port:address.port,expires:Date.now()+120000,ca:join(root,"ca.crt")};
+  const common={scope,checkpoint,port:address.port,expires:Date.now()+300000,ca:join(root,"ca.crt")};
   const client={...common,...dest,...win,hostname:"127.0.0.1",peerSha256:pi.hash};
   let calls=0,lost=true;
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
-    {transferExecution(...args){
+    {resumeTransfer(...args){return db.resumeTransfer(...args);},transferExecution(...args){
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
-    }},{async handoffPacket(s,c){calls++;return exportGitHandoff(s,source,c);}});
+    }},{async handoffPacket(s,c){calls++;return {packet:await exportGitHandoff(s,source,c),boundary:[
+      {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
+      {id:"check",completed:false,access:"read-only"}]};}});
   t.after(close);
   await assert.rejects(receiveTransfer({...client,...other}));
   await assert.rejects(receiveTransfer({...client,peerSha256:other.hash}));
@@ -158,6 +160,36 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal((await receiveTransfer(client)).received,true);
   assert.equal((await stat(join(dest.checkout,"src","a"))).ino,before.ino);
   assert.throws(()=>db.consumeExecution(scope.pin));
+  const {previewResume,executeResume,recoverResume}=await import("../src/server/orchestration/task3Resume.ts");
+  const edit={...client,receipt:join(root,"edit.receipt"),
+    step:{id:"edit",path:"src/b",expected:"remove\n",replaceWith:"edited\n"}};
+  await assert.rejects(previewResume({...edit,step:{...edit.step,id:"inspect"}}));
+  const preview=await previewResume(edit);
+  assert.deepEqual(preview.summary.remote.completed,["inspect"]);
+  await assert.rejects(executeResume({...edit,step:{...edit.step,replaceWith:"other"}},preview.approval));
+  const approve=(p:typeof preview)=>db.decideTransfer({action:"approve",taskId:scope.pin.taskId,
+    version:p.summary.remote.version,result:p.summary.result,approval:p.approval,proof:"a".repeat(64)});
+  await assert.rejects(executeResume(edit,preview.approval));
+  approve(preview);
+  const result=await executeResume(edit,preview.approval);
+  assert.equal(result.next.id,"check");
+  assert.equal(await readFile(join(dest.checkout,"src","b"),"utf8"),"edited\n");
+  db.close();db=new Participants(path);
+  assert.deepEqual(await recoverResume(edit),result);
+  await unlink(edit.receipt);
+  assert.deepEqual(await recoverResume(edit),result); // crash after write, before receipt
+  await assert.rejects(executeResume(edit,preview.approval));
+  const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
+  await assert.rejects(previewResume({...last,step:{...last.step,replaceWith:"no"}}));
+  const lastPreview=await previewResume(last);
+  approve(lastPreview);
+  const end=await executeResume(last,lastPreview.approval);
+  assert.equal(end.phase,"review");
+  assert.deepEqual(end.completed,["inspect","edit","check"]);
+  assert.equal(end.next,null);
+  await unlink(last.receipt);
+  await assert.rejects(recoverResume(last)); // unchanged bytes cannot establish a completed read
+  await assert.rejects(recoverResume(edit));
   await writeFile(join(dest.checkout,"src","a"),"local edit");
   await assert.rejects(receiveTransfer(client));
   assert.equal(await readFile(join(dest.checkout,"src","a"),"utf8"),"local edit");

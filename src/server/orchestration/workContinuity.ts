@@ -13,6 +13,9 @@ type Work = Scope & Owner & {
 };
 type Request = Scope & Owner & {operation:string; version:number; epoch:number} & (
   | {kind:"start"; repository:string; base:string; writes:string[]; resources:string[]}
+  | {kind:"reopen"; repository:string; base:string; writes:string[]; resources:string[]}
+  | {kind:"recall"; evidence:string; checkpoint:string}
+  | {kind:"redirect"; evidence:string; checkpoint:string}
   | {kind:"progress"; checkpoint:string}
   | {kind:"disconnect"}
   | {kind:"handoff"; checkpoint:string; target:Owner; evidence:string}
@@ -122,7 +125,7 @@ export class WorkContinuity {
     check([c.project,c.taskId,c.operation,c.host,c.agent].every(validId) &&
       [c.version,c.epoch,c.revision].every(n=>Number.isSafeInteger(n)&&n>=0) && c.revision>0);
     const keys=["project","taskId","revision","operation","version","epoch","host","agent","kind"];
-    if(c.kind==="start"){
+    if(c.kind==="start"||c.kind==="reopen"){
       fields(c,[...keys,"base","repository","writes","resources"]);
       check(validId(c.repository) && typeof c.base==="string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(c.base));
       c.writes=scopePaths(c.writes);
@@ -136,7 +139,7 @@ export class WorkContinuity {
         fields(c,[...keys,"base","checkpoint"]);
         check(typeof c.base==="string");
       } else {
-        check((c.kind==="close"||c.kind==="handoff") && isDigest(c.evidence));
+        check((c.kind==="close"||c.kind==="recall"||c.kind==="redirect"||c.kind==="handoff") && isDigest(c.evidence));
         fields(c,[...keys,"checkpoint","evidence",...(c.kind==="handoff"?["target"]:[])]);
         if(c.kind==="handoff"){
           fields(c.target,["host","agent"]);
@@ -147,7 +150,9 @@ export class WorkContinuity {
     }
     const fingerprint=createHash("sha256").update(JSON.stringify(c,Object.keys(c).sort())).digest("hex");
     const db=this.db;
-    db.exec("BEGIN IMMEDIATE");
+    const nested=db.isTransaction;
+    const commit=()=>db.exec(nested?"RELEASE continuity_change":"COMMIT");
+    db.exec(nested?"SAVEPOINT continuity_change":"BEGIN IMMEDIATE");
     try {
       const prior=db.prepare("SELECT * FROM continuity_events WHERE project=? AND operation=?")
         .get(c.project,c.operation) as RecordRow|undefined;
@@ -157,25 +162,30 @@ export class WorkContinuity {
       if(prior){
         check(prior.fingerprint===fingerprint,"operation reused");
         // Historical ack only. A replay can never be used as a lease.
-        db.exec("COMMIT");
+        commit();
         return {seq:prior.seq,replayed:true};
       }
       check((last?.version??0)===c.version && (last?.epoch??0)===c.epoch,"stale version");
       let next:Work;
-      if(c.kind==="start"){
-        check(!last,"task already registered");
+      if(c.kind==="start"||c.kind==="reopen"){
+        check(c.kind==="start"?!last:(last?.phase==="closed"||last?.phase==="uncertain") && last.revision===c.revision,"task already registered");
         for(const row of db.prepare(heads+" WHERE h.phase!='closed'").iterate()){
           const w:Work=JSON.parse(String(row.body));
+          if(c.kind==="reopen" && w.taskId===c.taskId && w.project===c.project)continue;
           check(!c.resources.some(r=>w.resources.includes(r)) &&
             (w.repository!==c.repository.toLowerCase() || !c.writes.some(a=>w.writes.some(b=>overlap(a,b)))),"scope occupied");
         }
         next={project:c.project,taskId:c.taskId,revision:c.revision,host:c.host,agent:c.agent,phase:"active",
           repository:c.repository.toLowerCase(),base:c.base,writes:c.writes,resources:c.resources,
-          checkpoint:null,target:null,epoch:1,version:1};
+          checkpoint:null,target:null,epoch:c.epoch+1,version:c.version+1};
       } else {
         check(last && last.revision===c.revision && last.phase!=="closed","inactive task");
         next={...last,version:last.version+1};
-        if(c.kind==="accept"){
+        if(c.kind==="recall"||c.kind==="redirect"){
+          check(same(last,c) && (last.phase==="ready"||last.phase==="active"||(c.kind==="recall"&&last.phase==="uncertain")) &&
+            last.checkpoint===c.checkpoint,"recall mismatch");
+          Object.assign(next,{target:null,phase:c.kind==="recall"?"closed":"uncertain",epoch:last.epoch+1});
+        } else if(c.kind==="accept"){
           check(last.phase==="ready" && last.target && same(last.target,c) &&
             last.checkpoint===c.checkpoint && last.base===c.base,"handoff mismatch");
           Object.assign(next,{host:c.host,agent:c.agent,target:null,phase:"active",epoch:last.epoch+1});
@@ -199,11 +209,11 @@ export class WorkContinuity {
         .run(c.project,seq,c.taskId,c.operation,fingerprint,JSON.stringify(next));
       db.prepare("INSERT INTO continuity_heads VALUES (?,?,?,?) ON CONFLICT(project,task) DO UPDATE SET seq=excluded.seq,phase=excluded.phase")
         .run(c.project,c.taskId,seq,next.phase);
-      db.exec("COMMIT");
+      commit();
       for(const wake of this.waiting) wake();
       return {seq,replayed:false};
     } catch(error) {
-      if(db.isTransaction) db.exec("ROLLBACK");
+      if(db.isTransaction) db.exec(nested?"ROLLBACK TO continuity_change; RELEASE continuity_change":"ROLLBACK");
       throw error;
     }
   }

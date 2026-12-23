@@ -14,13 +14,13 @@ type Common={
   ca:string; cert:string; key:string; peerSha256:string;
 };
 type Offer=Common & {bind:string; owner:{host:string;agent:string}};
-type Destination=Common & {hostname:string;repository:string;checkout:string;hooksRoot:string};
+export type Destination=Common & {hostname:string;repository:string;checkout:string;hooksRoot:string};
 const limit=24*1024*1024;
 function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 transfer held");}
 function live(c:Common){
   check(Number.isSafeInteger(c.expires)&&c.expires>Date.now()&&
     /^[0-9a-f]{64}$/.test(c.checkpoint)&&/^[0-9a-f]{64}$/.test(c.peerSha256)&&
-    Number.isInteger(c.port)&&c.port>0&&c.port<=65535&&c.scope.epoch===1);
+    Number.isInteger(c.port)&&c.port>0&&c.port<=65535&&Number.isSafeInteger(c.scope.epoch)&&c.scope.epoch>=1);
 }
 async function credentials(c:Common){
   live(c);
@@ -29,7 +29,7 @@ async function credentials(c:Common){
 }
 const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
 
-export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution">,
+export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer">,
     host:Pick<Task3ExecutionHost,"handoffPacket">){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
@@ -53,12 +53,23 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         req.headers["x-checkpoint"]===c.checkpoint && !req.headers["transfer-encoding"] &&
         (req.headers["content-length"]??"0")==="0");
       if(req.method==="GET" && req.url==="/v1/packet"){
-        const data=await host.handoffPacket(c.scope,c.checkpoint);
+        const {packet:data,boundary}=await host.handoffPacket(c.scope,c.checkpoint);
         live(c);
         check(!closed && !socket.destroyed && data.length<=limit);
-        const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer");
+        const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer",boundary,c.peerSha256);
         if(state==="transferred"){res.writeHead(204).end();return;}
         res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/octet-stream"}).end(data);
+      }else if(req.url==="/v1/resume"){
+        const action=req.headers["x-action"];
+        const version=Number(req.headers["x-version"]);
+        const field=(name:string)=>{const v=req.headers[name];check(typeof v==="string");return v;};
+        check(action==="preview" ? req.method==="GET" :
+          req.method==="POST" && (action==="claim"||action==="finish") && Number.isSafeInteger(version));
+        const reply=store.resumeTransfer(c.scope.pin.taskId,evidence,
+          action==="preview"?{action}:action==="claim"?{action,version,approval:field("x-approval"),checkpoint:field("x-current")}:
+          {action:"finish",version,claim:field("x-claim"),result:field("x-result")});
+        const json=Buffer.from(JSON.stringify(reply));
+        res.writeHead(200,{"Content-Length":json.length,"Content-Type":"application/json"}).end(json);
       }else{
         check(req.method==="POST" && req.url==="/v1/receipt");
         check(store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"accept")==="transferred");
@@ -79,21 +90,21 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
   return close;
 }
 
-export async function receiveTransfer(input:Destination){
+async function connect(input:Destination){
   const c=structuredClone(input);
   const tls=await credentials(c);
-  function exchange(receipt:boolean){
+  function exchange(receipt:boolean,headers?:Record<string,string>){
     live(c);
     return new Promise<Buffer|null>((resolve,reject)=>{
       const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
         checkServerIdentity:(name,cert)=>checkServerIdentity(name,cert) ??
           (sha(cert.raw)===c.peerSha256?undefined:Error("unexpected transfer peer")),
-        method:receipt?"POST":"GET",path:receipt?"/v1/receipt":"/v1/packet",
-        headers:{"x-checkpoint":c.checkpoint},signal:AbortSignal.timeout(120000)},res=>{
+        method:receipt?"POST":"GET",path:headers?"/v1/resume":receipt?"/v1/receipt":"/v1/packet",
+        headers:{"x-checkpoint":c.checkpoint,...headers},signal:AbortSignal.timeout(120000)},res=>{
         void (async()=>{
           if(res.statusCode===204){res.resume();return null;}
           const size=Number(res.headers["content-length"]);
-          check(!receipt && res.statusCode===200 && Number.isSafeInteger(size)&&size>0&&size<=limit);
+          check((headers || !receipt) && res.statusCode===200 && Number.isSafeInteger(size)&&size>0&&size<=(headers?65536:limit));
           const chunks:Buffer[]=[];
           let total=0;
           for await(const chunk of res){total+=chunk.length;check(total<=size);chunks.push(chunk);}
@@ -105,6 +116,19 @@ export async function receiveTransfer(input:Destination){
       req.end();
     });
   }
+  return exchange;
+}
+
+export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish",fields:Record<string,string>={}){
+  const exchange=await connect(c);
+  const reply=await exchange(action!=="preview",{...fields,"x-action":action});
+  check(reply);
+  return JSON.parse(reply.toString("utf8"));
+}
+
+export async function receiveTransfer(input:Destination){
+  const c=structuredClone(input);
+  const exchange=await connect(c);
   const packet=await exchange(false);
   live(c);
   const existing=await lstat(c.checkout).catch(e=>{if(e.code!=="ENOENT")throw e;return null;});

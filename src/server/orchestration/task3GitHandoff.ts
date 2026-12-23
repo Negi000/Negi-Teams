@@ -126,3 +126,24 @@ export async function restoreGitHandoff(registration:HandoffScope,where:Workspac
   check(restored.checkpoint===expectedCheckpoint,"restored tree differs");
   return {checkpoint:restored.checkpoint,files:files.length,executionAuthorized:false as const};
 }
+
+// Project the one reviewed replacement against the original tree, including a
+// tracked file that had no delta yet. Apply the same path and size checks as export.
+export async function projectResumeFile(scope:HandoffScope,workspace:Workspace,
+    tree:Awaited<ReturnType<typeof inspectGitHandoff>>,path:string,expected:string,replacement?:string){
+  const entries=await task3GitBaseTree(workspace.repository,scope.baseSha);
+  const base=entries.find(entry=>entry.path===path);
+  const original=tree.summary.files.find(file=>file.path===path);
+  check(original?original.after===hash(expected):base,"file not in current checkout");
+  const bytes=Buffer.from(replacement??expected);
+  const change={path,before:base?.oid??null,after:hash(bytes),size:bytes.length};
+  manifest(scope,entries,[change]);
+  await readHandoffFile(workspace.checkout,path,Buffer.byteLength(expected),hash(expected));
+  if(replacement===undefined)return tree.checkpoint;
+  const oid=createHash(scope.baseSha.length===40?"sha1":"sha256")
+    .update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+  const files=tree.summary.files.filter(f=>f.path!==path);
+  if(oid!==base?.oid)files.push(change);
+  files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+  return hash(JSON.stringify(manifest(scope,entries,files)));
+}

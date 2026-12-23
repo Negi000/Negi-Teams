@@ -1,0 +1,173 @@
+// Sole writer is Teams Core. All transitions share the T3 start transaction lock.
+import type { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
+import { WorkContinuity } from "./workContinuity.ts";
+import type { HandoffScope } from "./task3GitHandoff.ts";
+
+export const transferSchema=`CREATE TABLE IF NOT EXISTS transfer_events(
+  taskId TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY(taskId,version)
+) STRICT;
+CREATE TABLE IF NOT EXISTS transfer_approvals(
+  taskId TEXT NOT NULL, version INTEGER NOT NULL, approval TEXT NOT NULL, result TEXT NOT NULL, proof TEXT NOT NULL,
+  expires INTEGER NOT NULL, PRIMARY KEY(taskId,version)
+) STRICT;`;
+type Owner=HandoffScope["target"];
+export type Step={id:string;completed:boolean;access:string};
+type Run={
+  version:number; phase:"offered"|"received"|"claimed"|"review"|"cancelled"|"redirected";
+  scope:HandoffScope; owner:Owner; evidence:string; checkpoint:string; current:string;
+  steps:Step[]; cursor:number; initial:number; claim?:string; approval?:string;
+  proof?:string; replacement?:Owner & {peerSha256:string};
+};
+export type Decision={taskId:string;version:number;proof:string} & (
+  {action:"approve";approval:string;result:string}|{action:"cancel"}|{action:"redirect";target:Owner & {peerSha256:string}}|
+  {action:"not-started";claim:string;checkpoint:string});
+export type ResumeAction={action:"preview"}|{action:"claim";version:number;approval:string;checkpoint:string}|
+  {action:"finish";version:number;claim:string;result:string};
+
+function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 stale or unconfirmed handoff");}
+const hash=(x:unknown)=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const id=(x:unknown)=>typeof x==="string"&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(x);
+const same=(a:Owner,b:Owner)=>a.host===b.host&&a.agent===b.agent;
+function head(db:DatabaseSync,task:string){
+  const row=db.prepare("SELECT body FROM continuity_heads JOIN continuity_events USING(project,seq,task) WHERE task=?").get(task);
+  return row?JSON.parse(String(row.body)):null;
+}
+export function transferState(db:DatabaseSync,task:string):Run|undefined{
+  const row=db.prepare("SELECT body FROM transfer_events WHERE taskId=? ORDER BY version DESC LIMIT 1").get(task);
+  return row?JSON.parse(String(row.body)):undefined;
+}
+function save(db:DatabaseSync,r:Run){
+  check(db.isTransaction);
+  r.version++;
+  db.prepare("INSERT INTO transfer_events VALUES(?,?,?,?)").run(r.scope.pin.taskId,r.version,JSON.stringify(r),Date.now());
+}
+function verify(db:DatabaseSync,s:HandoffScope){
+  const p=s.pin;
+  check(db.isTransaction && p.generation>0 && db.prepare(`SELECT 1 FROM developmentRequests r
+    JOIN developmentExecutions e USING(taskId) WHERE r.phase='completed' AND r.state='closed'
+    AND r.taskId=? AND r.project=? AND r.revision=? AND r.planningId=? AND r.authority=?
+    AND e.draftId=? AND e.config=? AND e.approval=? AND e.generation=?`).get(
+    p.taskId,p.project,p.revision,p.planningId,p.authority,p.draftId,p.config,p.approval,p.generation));
+  return true;
+}
+
+export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,owner:Owner,
+    checkpoint:string,evidence:string,action:"offer"|"accept",steps:Step[]=[],peer?:string){
+  verify(db,scope);
+  check(hash(evidence)&&hash(checkpoint));
+  const {pin,target,repositoryId,baseSha,allowedPaths}=scope;
+  const {project,taskId,revision}=pin,key={project,taskId,revision};
+  const prev=transferState(db,taskId), prior=head(db,taskId);
+  let run=prev;
+  if(!prev || prev.phase==="cancelled" || prev.phase==="redirected"){
+    check(action==="offer");
+    if(prev){
+      check(prior && (prior.phase==="closed"||prior.phase==="uncertain") && same(owner,prev.owner));
+      if(prev.replacement)check(same(prev.replacement,target)&&prev.replacement.peerSha256===peer);
+    }
+    const initial=steps.findIndex(s=>!s.completed);
+    // Legacy reservations without a journal may be received or recalled only.
+    check(!steps.length || (initial>0 && new Set(steps.map(s=>s.id)).size===steps.length &&
+      steps.every((s,i)=>id(s.id)&&s.completed===(i<initial)&&["workspace-write","read-only"].includes(s.access))));
+    const legacy=!prev&&prior;
+    const epoch=prev?prior.epoch:0, version=prev?prior.version:0;
+    check(scope.epoch===epoch+1);
+    if(legacy)check(db.prepare("SELECT 1 FROM continuity_events WHERE task=? AND operation=?").get(taskId,"hold-"+evidence));
+    core.apply({...key,...owner,kind:prev?"reopen":"start",operation:"hold-"+evidence,version,epoch,
+      repository:repositoryId,base:baseSha,writes:allowedPaths,resources:[]});
+    core.apply({...key,...owner,kind:"handoff",operation:"give-"+evidence,version:version+1,epoch:scope.epoch,
+      checkpoint,target,evidence});
+    const accepted=head(db,taskId).phase==="active";
+    run={scope,owner,evidence,checkpoint,current:checkpoint,steps,cursor:initial,initial,
+      version:prev?.version??0,phase:accepted?"received":"offered"};
+    save(db,run);
+  }
+  check(run && run.evidence===evidence && run.checkpoint===checkpoint && same(run.owner,owner) &&
+    same(run.scope.target,target) && run.scope.epoch===scope.epoch);
+  if(action==="accept" && run.phase==="offered"){
+    core.apply({...key,...target,kind:"accept",operation:"take-"+evidence,version:prior.version,
+      epoch:scope.epoch,checkpoint,base:baseSha});
+    run.phase="received";
+    save(db,run);
+  }
+  return run.phase==="offered"?"awaiting-receipt":"transferred";
+}
+
+export function decideTransfer(db:DatabaseSync,core:WorkContinuity,d:Decision){
+  const r=transferState(db,d.taskId);
+  check(r&&r.version===d.version&&hash(d.proof));
+  const redirected=r.phase==="redirected";
+  check(!redirected || d.action==="cancel");
+  verify(db,redirected?{...r.scope,pin:{...r.scope.pin,generation:r.scope.pin.generation+1}}:r.scope);
+  if(d.action==="approve"){
+    check(r.phase==="received"&&r.initial>0&&hash(d.approval)&&hash(d.result)&&
+      (r.steps[r.cursor].access==="workspace-write"||d.result===r.current));
+    const now=Date.now();
+    const saved=db.prepare(`INSERT INTO transfer_approvals VALUES(?,?,?,?,?,?)
+      ON CONFLICT(taskId,version) DO UPDATE SET approval=excluded.approval,result=excluded.result,proof=excluded.proof,
+      expires=excluded.expires WHERE transfer_approvals.expires<=?`).run(
+        d.taskId,r.version,d.approval,d.result,d.proof,now+300000,now);
+    check(saved.changes===1);
+    return r;
+  }
+  if(d.action==="not-started"){
+    // Operator has independently confirmed no dispatch and fenced the old worker.
+    check(r.phase==="claimed"&&d.claim===r.claim&&r.current===d.checkpoint);
+    delete r.claim;
+    delete r.approval;
+    r.phase="received";
+  }else{
+    check((d.action==="cancel"||d.action==="redirect") &&
+      (redirected||r.phase==="offered"||r.phase==="received")&&r.initial===r.cursor);
+    const last=head(db,d.taskId),p=r.scope.pin;
+    check(last && last.checkpoint===r.checkpoint);
+    if(d.action==="redirect"){
+      check(id(d.target.host)&&id(d.target.agent)&&hash(d.target.peerSha256)&&
+        d.target.host!==r.owner.host&&!same(d.target,r.scope.target));
+      r.replacement={host:d.target.host,agent:d.target.agent,peerSha256:d.target.peerSha256};
+    }
+    core.apply({project:p.project,taskId:p.taskId,revision:p.revision,host:last.host,agent:last.agent,
+      version:last.version,epoch:last.epoch,operation:d.action+"-"+r.evidence,kind:d.action==="cancel"?"recall":"redirect",
+      evidence:d.proof,checkpoint:r.checkpoint});
+    db.prepare("UPDATE developmentExecutions SET generation=generation+1 WHERE taskId=?").run(d.taskId);
+    if(d.action==="cancel")delete r.replacement;
+    r.phase=d.action==="cancel"?"cancelled":"redirected";
+  }
+  r.proof=d.proof;
+  save(db,r);
+  return r;
+}
+
+export function resumeTransfer(db:DatabaseSync,taskId:string,evidence:string,a:ResumeAction){
+  const r=transferState(db,taskId);
+  check(r&&r.evidence===evidence && r.initial>0 && ["received","claimed","review"].includes(r.phase));
+  verify(db,r.scope);
+  const h=head(db,taskId);
+  check(h?.phase==="active" && same(h,r.scope.target)&&h.epoch===r.scope.epoch+1);
+  if(a.action==="claim"){
+    check(r.phase==="received"&&a.version===r.version&&a.checkpoint===r.current&&hash(a.approval));
+    check(db.prepare("SELECT 1 FROM transfer_approvals WHERE taskId=? AND version=? AND approval=? AND expires>?")
+      .get(taskId,r.version,a.approval,Date.now()));
+    r.claim=randomBytes(32).toString("hex");
+    r.approval=a.approval;
+    r.phase="claimed";
+    save(db,r);
+    return {claim:r.claim,version:r.version};
+  }
+  if(a.action==="finish"){
+    check(hash(a.result)&&hash(a.claim)&&a.claim===r.claim);
+    if(r.phase==="claimed"){
+      check(db.prepare("SELECT 1 FROM transfer_approvals WHERE taskId=? AND version=? AND approval=? AND result=?")
+        .get(taskId,r.version-1,r.approval!,a.result));
+      check(a.version===r.version && (r.steps[r.cursor].access==="workspace-write"||r.current===a.result));
+      r.current=a.result;
+      r.cursor++;
+      r.phase=r.cursor===r.steps.length?"review":"received";
+      save(db,r);
+    }else check(r.version===a.version+1 && r.current===a.result);
+  }else check(a.action==="preview");
+  return {phase:r.phase,version:r.version,checkpoint:r.current,epoch:h.epoch,
+    completed:r.steps.slice(0,r.cursor).map(s=>s.id),next:r.steps[r.cursor]??null};
+}

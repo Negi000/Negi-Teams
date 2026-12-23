@@ -1,3 +1,5 @@
+import { transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
+  type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
 import { ensureContinuity, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
 import { developmentText, type DevelopmentPin } from "../orchestration/developmentExecution.ts";
@@ -72,6 +74,7 @@ export class Participants {
     this.db = new DatabaseSync(path);
     this.db.exec(schema + taskObservationSchema + chatSchema + activitySchema + meetingSchema + quoteSchema);
     ensureContinuity(this.db);
+    this.db.exec(transferSchema);
     this.meetings = new Meetings(this.db);
     this.chat = new Chat(this.db);
     this.activity = new Activity(this.db, this.chat);
@@ -185,7 +188,8 @@ export class Participants {
       LEFT JOIN developmentExecutions e USING(taskId) LEFT JOIN continuity_observations o USING(taskId)
       WHERE r.taskId=?`).get(taskId);
     if(!row) throw new Fault(404,"development_not_found");
-    return row;
+    const run=transferState(this.db,taskId);
+    return {...row,move:run?.phase,moveVersion:run?.version} as typeof row & {move?:string;moveVersion?:number};
   }
 
   async sharedProgress(token:string, request:unknown, planner?:{
@@ -206,17 +210,19 @@ export class Participants {
     const current=lookup(), pin=this.observationPin(taskId);
     if(current.taskId!==taskId || (pin.draftId && !execution) || (pin.authority && pin.authority!==authority))
       throw new Fault(409,"planning_identity_changed");
-    const handoff=pin.transferPhase==="ready"?"awaiting-receipt":
-      pin.transferPhase==="active" && pin.ownerEpoch===2?"transferred":undefined;
-    const progress=pin.transfer ? "check" : authority && execution && current.phase==="completed"
+    const transferStage=pin.move==="claimed"?"reconciling":pin.move==="review"?"pending-review":
+      pin.move==="redirected"?"redirected":undefined;
+    const handoff=transferStage?undefined:pin.transferPhase==="ready"?"awaiting-receipt":
+      pin.transferPhase==="active" && Number(pin.ownerEpoch)>=2?"transferred":undefined;
+    const progress=pin.transfer && pin.transferPhase!=="closed" ? "check" : authority && execution && current.phase==="completed"
       ? await this.executionProgress(taskId,authority,execution) : undefined;
     const result=lookup();
     return this.atomic(()=>{
       if(result.taskId!==taskId || JSON.stringify(pin)!==JSON.stringify(this.observationPin(taskId)))
         throw new Fault(409,"observation_changed");
       const continuity=observeTask(this.db,taskId,Number(result.revision),String(result.state),
-        result.phase as string|null,progress??null,this.clock(),handoff);
-      return {...result,...(progress?{progress}:{}),...(handoff?{handoff}:{}),continuity};
+        result.phase as string|null,progress??null,this.clock(),transferStage??handoff);
+      return {...result,...(progress?{progress}:{}),...(handoff?{handoff}:{}),...(transferStage?{transferStage}:{}),continuity};
     });
   }
 
@@ -244,47 +250,34 @@ export class Participants {
   // No process-local fallback on a disconnect or a Core restart.
   transferredDraft(draftId:string) {
     return !!this.db.prepare(`SELECT 1 FROM developmentExecutions e
-      JOIN continuity_heads h ON h.task=e.taskId WHERE e.draftId=?`).get(draftId);
+      JOIN continuity_heads h ON h.task=e.taskId WHERE e.draftId=? AND h.phase!='closed'`).get(draftId);
   }
 
   assertLocalExecution(taskId:string) {
-    if(this.db.prepare("SELECT 1 FROM continuity_heads WHERE task=?").get(taskId))
+    if(this.db.prepare("SELECT 1 FROM continuity_heads WHERE task=? AND phase!='closed'").get(taskId))
       throw new Fault(409,"execution_transferred");
   }
 
-  // Host-only. Caller has verified the stopped workflow, approved checkpoint
-  // and authenticated recipient. The same DB serializes reservation and start.
+  // Authority checks and mutations run inside the same immediate transaction.
+  private transferCore() {
+    return new WorkContinuity(this.db,()=>this.db.isTransaction);
+  }
+
   transferExecution(scope:HandoffScope, owner:{host:string;agent:string}, checkpoint:string,
-      evidence:string, action:"offer"|"accept") {
-    const {pin,target,repositoryId,baseSha,allowedPaths}=scope;
-    const {project,taskId,revision}=pin;
-    const current=()=>{
-      const row=this.executionSource(pin.planningId);
-      return !!row && row.phase==="completed" && row.state==="closed" &&
-        row.taskId===taskId && row.project===project && row.revision===revision &&
-        row.authority===pin.authority && row.draftId===pin.draftId && row.config===pin.config &&
-        row.approval===pin.approval && row.generation===pin.generation && pin.generation>0;
-    };
-    if(scope.epoch!==1 || !current() || !/^[a-f0-9]{64}$/.test(evidence))
-      throw new Fault(409,"handoff_changed");
-    const core=new WorkContinuity(this.db,current);
-    const key={project,taskId,revision};
-    const start={...key,...owner,kind:"start" as const,operation:"hold-"+evidence,version:0,epoch:0,
-      repository:repositoryId,base:baseSha,writes:allowedPaths,resources:[]};
-    // Operation IDs also bind the original peer and stop observation. On an
-    // interrupted offer only the exact same registration may finish it.
-    if(action==="offer"){
-      core.apply(start);
-      core.apply({...key,...owner,kind:"handoff",operation:"give-"+evidence,version:1,epoch:1,
-        checkpoint,target,evidence});
-    } else {
-      const offered=this.db.prepare("SELECT 1 FROM continuity_events WHERE project=? AND task=? AND operation=?")
-        .get(project,taskId,"give-"+evidence);
-      if(!offered)throw new Fault(409,"handoff_missing");
-      core.apply({...key,...target,kind:"accept",operation:"take-"+evidence,version:2,epoch:1,checkpoint,base:baseSha});
-    }
-    const head=this.db.prepare("SELECT phase FROM continuity_heads WHERE project=? AND task=?").get(project,taskId);
-    return head?.phase==="ready"?"awaiting-receipt":"transferred";
+      evidence:string, action:"offer"|"accept",steps?:Step[],peer?:string) {
+    const core=this.transferCore();
+    return this.atomic(()=>transfer(this.db,core,scope,owner,checkpoint,evidence,action,steps,peer));
+  }
+
+  transferStatus(taskId:string){return transferState(this.db,taskId);}
+
+  decideTransfer(d:Decision) {
+    const core=this.transferCore();
+    return this.atomic(()=>decideTransfer(this.db,core,d));
+  }
+
+  resumeTransfer(taskId:string,evidence:string,a:ResumeAction) {
+    return this.atomic(()=>resumeTransfer(this.db,taskId,evidence,a));
   }
 
   consumeExecution(pin:DevelopmentPin) {

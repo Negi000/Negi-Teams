@@ -400,7 +400,21 @@ export class Task3ExecutionHost {
           checkout:owned.source.config.checkout},checkpoint);
         check(await trees.inspect(id),"worktree lost");
         await stopped();
-        return packet;
+        const boundary=await this.readWithJournal(id,async saved=>{
+          check(saved.configSha256===config && (saved.phase==="ready"||saved.phase==="waiting-for-capacity"),
+            "workflow boundary changed");
+          const ordered=task3WorkflowOrder(owned.source.config);
+          check(ordered.length===saved.steps.length,"workflow length changed");
+          return saved.steps.map((step,i)=>{
+            const definition=ordered[i];
+            const role=owned.source.config.assignment.roles.find(r=>r.definition.id===definition.role.id);
+            check(role && step.id===definition.id && (step.status==="completed"||step.status==="waiting"),
+              "step is not settled");
+            return {id:step.id,completed:step.status==="completed",access:role.definition.access};
+          });
+        });
+        await stopped();
+        return {packet,boundary};
       } finally {await trees.close();}
     })());
   }
