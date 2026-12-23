@@ -1,4 +1,5 @@
-import { observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
+import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
+import { ensureContinuity, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
 import { developmentText, type DevelopmentPin } from "../orchestration/developmentExecution.ts";
 import { quoteSchema, quotes } from "./quotes.ts";
 import { Meetings, meetingSchema } from "./meetings.ts";
@@ -70,6 +71,7 @@ export class Participants {
     this.clock = clock;
     this.db = new DatabaseSync(path);
     this.db.exec(schema + taskObservationSchema + chatSchema + activitySchema + meetingSchema + quoteSchema);
+    ensureContinuity(this.db);
     this.meetings = new Meetings(this.db);
     this.chat = new Chat(this.db);
     this.activity = new Activity(this.db, this.chat);
@@ -176,7 +178,10 @@ export class Participants {
   // Concurrent replies cannot overwrite a newer confirmed observation.
   private observationPin(taskId:string) {
     const row=this.db.prepare(`SELECT r.taskId,r.epoch,r.revision,r.authority,r.planningId,r.state,r.phase,
-      e.draftId,e.config,e.generation,o.version FROM developmentRequests r
+      e.draftId,e.config,e.generation,o.version,h.seq AS transfer,h.phase AS transferPhase,
+      json_extract(w.body,'$.epoch') AS ownerEpoch FROM developmentRequests r
+      LEFT JOIN continuity_heads h ON h.project=r.project AND h.task=r.taskId
+      LEFT JOIN continuity_events w ON h.project=w.project AND h.seq=w.seq
       LEFT JOIN developmentExecutions e USING(taskId) LEFT JOIN continuity_observations o USING(taskId)
       WHERE r.taskId=?`).get(taskId);
     if(!row) throw new Fault(404,"development_not_found");
@@ -201,15 +206,17 @@ export class Participants {
     const current=lookup(), pin=this.observationPin(taskId);
     if(current.taskId!==taskId || (pin.draftId && !execution) || (pin.authority && pin.authority!==authority))
       throw new Fault(409,"planning_identity_changed");
-    const progress=authority && execution && current.phase==="completed"
+    const handoff=pin.transferPhase==="ready"?"awaiting-receipt":
+      pin.transferPhase==="active" && pin.ownerEpoch===2?"transferred":undefined;
+    const progress=pin.transfer ? "check" : authority && execution && current.phase==="completed"
       ? await this.executionProgress(taskId,authority,execution) : undefined;
     const result=lookup();
     return this.atomic(()=>{
       if(result.taskId!==taskId || JSON.stringify(pin)!==JSON.stringify(this.observationPin(taskId)))
         throw new Fault(409,"observation_changed");
       const continuity=observeTask(this.db,taskId,Number(result.revision),String(result.state),
-        result.phase as string|null,progress??null,this.clock());
-      return {...result,...(progress?{progress}:{}),continuity};
+        result.phase as string|null,progress??null,this.clock(),handoff);
+      return {...result,...(progress?{progress}:{}),...(handoff?{handoff}:{}),continuity};
     });
   }
 
@@ -233,8 +240,56 @@ export class Participants {
       WHERE r.planningId=?`).get(planningId);
   }
 
+  // Once reserved for transfer, this registration cannot launch locally again.
+  // No process-local fallback on a disconnect or a Core restart.
+  transferredDraft(draftId:string) {
+    return !!this.db.prepare(`SELECT 1 FROM developmentExecutions e
+      JOIN continuity_heads h ON h.task=e.taskId WHERE e.draftId=?`).get(draftId);
+  }
+
+  assertLocalExecution(taskId:string) {
+    if(this.db.prepare("SELECT 1 FROM continuity_heads WHERE task=?").get(taskId))
+      throw new Fault(409,"execution_transferred");
+  }
+
+  // Host-only. Caller has verified the stopped workflow, approved checkpoint
+  // and authenticated recipient. The same DB serializes reservation and start.
+  transferExecution(scope:HandoffScope, owner:{host:string;agent:string}, checkpoint:string,
+      evidence:string, action:"offer"|"accept") {
+    const {pin,target,repositoryId,baseSha,allowedPaths}=scope;
+    const {project,taskId,revision}=pin;
+    const current=()=>{
+      const row=this.executionSource(pin.planningId);
+      return !!row && row.phase==="completed" && row.state==="closed" &&
+        row.taskId===taskId && row.project===project && row.revision===revision &&
+        row.authority===pin.authority && row.draftId===pin.draftId && row.config===pin.config &&
+        row.approval===pin.approval && row.generation===pin.generation && pin.generation>0;
+    };
+    if(scope.epoch!==1 || !current() || !/^[a-f0-9]{64}$/.test(evidence))
+      throw new Fault(409,"handoff_changed");
+    const core=new WorkContinuity(this.db,current);
+    const key={project,taskId,revision};
+    const start={...key,...owner,kind:"start" as const,operation:"hold-"+evidence,version:0,epoch:0,
+      repository:repositoryId,base:baseSha,writes:allowedPaths,resources:[]};
+    // Operation IDs also bind the original peer and stop observation. On an
+    // interrupted offer only the exact same registration may finish it.
+    if(action==="offer"){
+      core.apply(start);
+      core.apply({...key,...owner,kind:"handoff",operation:"give-"+evidence,version:1,epoch:1,
+        checkpoint,target,evidence});
+    } else {
+      const offered=this.db.prepare("SELECT 1 FROM continuity_events WHERE project=? AND task=? AND operation=?")
+        .get(project,taskId,"give-"+evidence);
+      if(!offered)throw new Fault(409,"handoff_missing");
+      core.apply({...key,...target,kind:"accept",operation:"take-"+evidence,version:2,epoch:1,checkpoint,base:baseSha});
+    }
+    const head=this.db.prepare("SELECT phase FROM continuity_heads WHERE project=? AND task=?").get(project,taskId);
+    return head?.phase==="ready"?"awaiting-receipt":"transferred";
+  }
+
   consumeExecution(pin:DevelopmentPin) {
     this.atomic(()=>{
+      this.assertLocalExecution(pin.taskId);
       const row=this.executionSource(pin.planningId);
       if (!row || row.taskId!==pin.taskId || row.project!==pin.project || row.authority!==pin.authority ||
         row.phase!=="completed" || row.state!=="closed" || row.revision!==pin.revision ||

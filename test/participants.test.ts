@@ -983,9 +983,29 @@ test("formal start binds the original receipt, isolated policy, signed config an
   assert.equal(await db.executionProgress(task, "other", status), undefined);
   await assert.rejects(db.executionProgress(task, "host", async () => ({ ...(await status()), id: other })));
   assert.equal((await post("start", await preview())).status, 202);
-  assert.equal(db.executionSource(request.requestId)?.generation, 2);
+  const stale=await gate.authorize(view,await preview());
+  const pin={taskId:task,revision:1,project:"walk",planningId:request.requestId,authority:"host",
+    draftId:id,config,approval:view.approvalSha256!,generation:2};
+  const scope={pin,baseSha:"a".repeat(40),repositoryId:"walk",allowedPaths:["docs"],
+    epoch:1,target:{host:"win",agent:"claude"}};
+  const owner={host:"pi",agent:"codex"},checkpoint="c".repeat(64),proof="e".repeat(64);
+  assert.throws(()=>db.transferExecution({...scope,pin:{...pin,generation:1}},owner,checkpoint,proof,"offer"));
+  assert.throws(()=>db.transferExecution(scope,owner,checkpoint,proof,"accept"));
   await assert.rejects(db.sharedProgress(key,query,planner,async()=>{
-    db.revoke("walk","navi");
+    assert.equal(db.transferExecution(scope,owner,checkpoint,proof,"offer"),"awaiting-receipt");
     return status();
-  }),fault(401));
+  }),fault(409));
+  assert.throws(()=>stale.consume!(),fault(409));
+  assert.equal((await post("start-preview")).status,409);
+  assert.equal((await read()).progress,"check");
+  assert.equal((await read()).handoff,"awaiting-receipt");
+  assert.equal(db.transferExecution(scope,owner,checkpoint,proof,"accept"),"transferred");
+  assert.equal((await post("start-preview")).status,409);
+  assert.equal((await read()).handoff,"transferred");
+  assert.equal(launches,2);
+  assert.equal(db.executionSource(request.requestId)?.generation, 2);
+  await assert.rejects(db.sharedProgress(key,query,{...planner,authorityId:async()=>{
+    db.revoke("walk","navi");
+    return "host";
+  }},status),fault(401));
 });

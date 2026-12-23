@@ -1,0 +1,120 @@
+// One operator-approved checkpoint, one peer, two operations. Never mount on
+// the participant or management server. No paths or credentials in requests.
+import { createServer, request } from "node:https";
+import { checkServerIdentity, type TLSSocket } from "node:tls";
+import { isIP } from "node:net";
+import { createHash } from "node:crypto";
+import { readFile, lstat } from "node:fs/promises";
+import type { Participants } from "../participants/store.ts";
+import type { Task3ExecutionHost } from "./task3ExecutionHost.ts";
+import { inspectGitHandoff, restoreGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
+
+type Common={
+  scope:HandoffScope; checkpoint:string; expires:number; port:number;
+  ca:string; cert:string; key:string; peerSha256:string;
+};
+type Offer=Common & {bind:string; owner:{host:string;agent:string}};
+type Destination=Common & {hostname:string;repository:string;checkout:string;hooksRoot:string};
+const limit=24*1024*1024;
+function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 transfer held");}
+function live(c:Common){
+  check(Number.isSafeInteger(c.expires)&&c.expires>Date.now()&&
+    /^[0-9a-f]{64}$/.test(c.checkpoint)&&/^[0-9a-f]{64}$/.test(c.peerSha256)&&
+    Number.isInteger(c.port)&&c.port>0&&c.port<=65535&&c.scope.epoch===1);
+}
+async function credentials(c:Common){
+  live(c);
+  const [ca,cert,key]=await Promise.all([c.ca,c.cert,c.key].map(path=>readFile(path)));
+  return {ca,cert,key,minVersion:"TLSv1.3" as const,rejectUnauthorized:true};
+}
+const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
+
+export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution">,
+    host:Pick<Task3ExecutionHost,"handoffPacket">){
+  const c=structuredClone(input);
+  const [a,b]=c.bind.split(".").map(Number);
+  check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
+  check(c.owner.host!==c.scope.target.host &&
+    [c.owner.host,c.owner.agent,c.scope.target.host,c.scope.target.agent].every(v=>
+      typeof v==="string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v)));
+  const tls=await credentials(c);
+  const evidence=sha(JSON.stringify(["negi-transfer/1",c.owner.host,c.owner.agent,c.checkpoint,c.peerSha256]));
+  let busy=false,closed=false;
+  const server=createServer({...tls,requestCert:true,handshakeTimeout:5000,requestTimeout:10000,
+    headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{
+    const socket=req.socket as TLSSocket;
+    res.setHeader("Connection","close");
+    res.setHeader("Cache-Control","no-store");
+    if(busy){res.writeHead(409).end();return;}
+    busy=true;
+    try{
+      live(c);
+      check(!closed && socket.authorized && sha(socket.getPeerCertificate().raw)===c.peerSha256 &&
+        req.headers["x-checkpoint"]===c.checkpoint && !req.headers["transfer-encoding"] &&
+        (req.headers["content-length"]??"0")==="0");
+      if(req.method==="GET" && req.url==="/v1/packet"){
+        const data=await host.handoffPacket(c.scope,c.checkpoint);
+        live(c);
+        check(!closed && !socket.destroyed && data.length<=limit);
+        const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer");
+        if(state==="transferred"){res.writeHead(204).end();return;}
+        res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/octet-stream"}).end(data);
+      }else{
+        check(req.method==="POST" && req.url==="/v1/receipt");
+        check(store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"accept")==="transferred");
+        res.writeHead(204).end();
+      }
+    }catch{res.writeHead(403).end();}
+    finally{busy=false;}
+  });
+  server.maxConnections=4;
+  server.setTimeout(120000,s=>s.destroy());
+  await new Promise<void>((resolve,reject)=>{
+    server.once("error",reject);
+    server.listen(c.port,c.bind,()=>resolve());
+  });
+  const close=()=>{closed=true;clearInterval(timer);server.close();server.closeAllConnections();};
+  const timer=setInterval(()=>{if(Date.now()>=c.expires)close();},1000);
+  timer.unref();
+  return close;
+}
+
+export async function receiveTransfer(input:Destination){
+  const c=structuredClone(input);
+  const tls=await credentials(c);
+  function exchange(receipt:boolean){
+    live(c);
+    return new Promise<Buffer|null>((resolve,reject)=>{
+      const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
+        checkServerIdentity:(name,cert)=>checkServerIdentity(name,cert) ??
+          (sha(cert.raw)===c.peerSha256?undefined:Error("unexpected transfer peer")),
+        method:receipt?"POST":"GET",path:receipt?"/v1/receipt":"/v1/packet",
+        headers:{"x-checkpoint":c.checkpoint},signal:AbortSignal.timeout(120000)},res=>{
+        void (async()=>{
+          if(res.statusCode===204){res.resume();return null;}
+          const size=Number(res.headers["content-length"]);
+          check(!receipt && res.statusCode===200 && Number.isSafeInteger(size)&&size>0&&size<=limit);
+          const chunks:Buffer[]=[];
+          let total=0;
+          for await(const chunk of res){total+=chunk.length;check(total<=size);chunks.push(chunk);}
+          check(res.complete && total===size);
+          return Buffer.concat(chunks);
+        })().then(resolve,e=>{res.destroy();reject(e);});
+      });
+      req.on("error",reject);
+      req.end();
+    });
+  }
+  const packet=await exchange(false);
+  live(c);
+  const existing=await lstat(c.checkout).catch(e=>{if(e.code!=="ENOENT")throw e;return null;});
+  if(!existing){
+    check(packet);
+    await restoreGitHandoff(c.scope,c,c.checkpoint,packet);
+  }else{
+    // Lost receipt or client restart. Never rewrite even a single existing file.
+    check(existing.isDirectory() && (await inspectGitHandoff(c.scope,c)).checkpoint===c.checkpoint);
+  }
+  if(packet)await exchange(true);
+  return {checkpoint:c.checkpoint,received:true,executionAuthorized:false};
+}

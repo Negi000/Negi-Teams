@@ -22,7 +22,7 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
   const otherId = randomUUID(), liveSetting = process.env.NEGI_TASK3_LIVE_OUTPUT;
   const account: ManagedSubscriptionTaskAccount = { schema: "negi-managed-subscription-task-account/1" };
   let proceed: () => void = () => {};
-  let available = true, accountReady = true, configured = false;
+  let available = true, accountReady = true, configured = false, transferred = false;
   const host = new Task3ExecutionHost({} as Task3ExecutionAuthority, () => ({
     assertStartConfigured() {
       if (!configured) throw Error("missing journal");
@@ -40,7 +40,7 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
       await new Promise<void>(resolve => { proceed = resolve; });
       return operation(account, new AbortController().signal);
     },
-  }, () => available, () => assert.fail("stopped attempt allocated a runtime"));
+  }, () => available, () => assert.fail("stopped attempt allocated a runtime"),()=>transferred);
   const release = async () => {
     proceed();
     await setTimeout(0);
@@ -68,9 +68,16 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
     assert.equal(approvals, 0);
     assert.equal(host.currentOperation(), null);
     configured = true;
+    transferred=true;
+    assert.equal((await host.status(id)).canStart,false);
+    await assert.rejects(host.start(id,configSha256));
+    transferred=false;
+    const transfer=()=>host.handoffPacket({pin:{draftId:id,config:configSha256}} as any,"c".repeat(64));
+    await assert.rejects(transfer(),/no confirmed task boundary/);
     const paused=await host.start(id,configSha256,()=>{ approvals++; });
     assert.throws(()=>host.pause(id,configSha256));
     assert.equal(host.pause(id,paused.stopSha256!).pausing,true);
+    await assert.rejects(transfer(),/no confirmed task boundary/);
     assert.equal((await host.status(id)).canStart,false);
     await assert.rejects(host.start(id,configSha256,()=>{ approvals++; }));
     assert.equal(approvals,1);

@@ -95,3 +95,70 @@ test("offline operator CLI passes bytes only by a separate packet and refuses ov
   await writeFile(config,JSON.stringify({scope,...dest}));
   assert.deepEqual(run("restore",checkpoint,packet),{checkpoint,files:1,executionAuthorized:false});
 });
+
+test("mTLS pull, interrupted receipt, durable source fencing and verified restart",async t=>{
+  const {serveTransfer,receiveTransfer}=await import("../src/server/orchestration/task3Transfer.ts");
+  const {Participants}=await import("../src/server/participants/store.ts");
+  const {createServer}=await import("node:net");
+  const {X509Certificate}=await import("node:crypto");
+  const {scope,source,dest}=await fixture(t);
+  const root=join(source.repository,"..");
+  const openssl=(...args:string[])=>execFileSync("openssl",args,{cwd:root,stdio:"pipe"});
+  openssl("req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=TestCA",
+    "-keyout","ca.key","-out","ca.crt","-addext","basicConstraints=critical,CA:TRUE");
+  await writeFile(join(root,"ext"),"subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n");
+  const issue=async(name:string)=>{
+    openssl("req","-new","-newkey","rsa:2048","-nodes","-subj","/CN="+name,
+      "-keyout",name+".key","-out",name+".csr");
+    openssl("x509","-req","-days","1","-in",name+".csr","-CA","ca.crt","-CAkey","ca.key",
+      "-CAcreateserial","-extfile","ext","-out",name+".crt");
+    const cert=join(root,name+".crt"),key=join(root,name+".key");
+    const hash=new X509Certificate(await readFile(cert)).fingerprint256.replaceAll(":","").toLowerCase();
+    return {cert,key,hash};
+  };
+  const pi=await issue("pi"),win=await issue("win"),other=await issue("unregistered");
+  const listener=createServer();
+  await new Promise<void>(resolve=>listener.listen(0,"127.0.0.1",resolve));
+  const address=listener.address();assert.ok(address&&typeof address==="object");
+  await new Promise<void>(resolve=>listener.close(()=>resolve()));
+  const path=join(root,"core.sqlite");
+  let db=new Participants(path);
+  t.after(()=>db.close());
+  const token=db.invite({project:"walk",agent:"navi",access:"speak",capabilities:["design"],expiresAt:Date.now()+600000});
+  db.handle(token,{version:1,project:"walk",op:"accept",requestId:"join"});
+  const submission=db.handle(token,{version:1,project:"walk",op:"submitDevelopment",requestId:"one",
+    revision:1,confirm:true,operation:"plan",executionBudgetMicros:0,goal:"歩数を表示",later:"位置情報",success:"架空データで検証"});
+  scope.pin.taskId=String(submission.taskId);
+  const req=db.claimDevelopment(scope.pin.taskId,"walk",1,"auth","choice");
+  scope.pin.planningId=req.requestId;
+  db.recordDevelopment("auth",{...req,phase:"completed"});
+  db.consumeExecution({...scope.pin,generation:0});
+  const {checkpoint}=await inspectGitHandoff(scope,source);
+  const common={scope,checkpoint,port:address.port,expires:Date.now()+120000,ca:join(root,"ca.crt")};
+  const client={...common,...dest,...win,hostname:"127.0.0.1",peerSha256:pi.hash};
+  let calls=0,lost=true;
+  const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
+    {transferExecution(...args){
+      if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
+      return db.transferExecution(...args);
+    }},{async handoffPacket(s,c){calls++;return exportGitHandoff(s,source,c);}});
+  t.after(close);
+  await assert.rejects(receiveTransfer({...client,...other}));
+  await assert.rejects(receiveTransfer({...client,peerSha256:other.hash}));
+  await assert.rejects(receiveTransfer({...client,checkpoint:"a".repeat(64)}));
+  await assert.rejects(receiveTransfer({...client,expires:1}));
+  assert.equal(calls,0);
+  await assert.rejects(receiveTransfer(client));
+  assert.equal(calls,1);
+  const before=await stat(join(dest.checkout,"src","a"));
+  db.close();db=new Participants(path);
+  assert.ok(db.transferredDraft(scope.pin.draftId));
+  assert.throws(()=>db.consumeExecution(scope.pin));
+  assert.equal((await receiveTransfer(client)).executionAuthorized,false);
+  assert.equal((await receiveTransfer(client)).received,true);
+  assert.equal((await stat(join(dest.checkout,"src","a"))).ino,before.ino);
+  assert.throws(()=>db.consumeExecution(scope.pin));
+  await writeFile(join(dest.checkout,"src","a"),"local edit");
+  await assert.rejects(receiveTransfer(client));
+  assert.equal(await readFile(join(dest.checkout,"src","a"),"utf8"),"local edit");
+});

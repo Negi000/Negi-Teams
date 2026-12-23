@@ -98,6 +98,7 @@ export class DevelopmentExecution {
       approval: view.approvalSha256,
       generation: Number(row.generation),
     };
+    store.assertLocalExecution(pin.taskId);
     const summary = {
       ...pin,
       operation: "isolated-worktree",

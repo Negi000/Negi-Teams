@@ -53,15 +53,7 @@ function event(row:RecordRow) {
     version:w.version,epoch:w.epoch,phase:w.phase,host:w.host,agent:w.agent};
 }
 
-export class WorkContinuity {
-  private readonly db:DatabaseSync;
-  private readonly verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean;
-
-  // Use a dedicated local test DB. verify represents a trusted synchronous
-  // lookup against already authenticated, versioned T3 facts, never client input.
-  constructor(db:DatabaseSync,verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean) {
-    this.db=db;
-    this.verify=verify;
+export function ensureContinuity(db:DatabaseSync) {
     db.exec(`PRAGMA busy_timeout=2000; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS continuity_events(
         project TEXT NOT NULL, seq INTEGER NOT NULL, task TEXT NOT NULL,
@@ -73,6 +65,18 @@ export class WorkContinuity {
         PRIMARY KEY(project,task)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS continuity_open ON continuity_heads(phase) WHERE phase!='closed';`);
+}
+
+export class WorkContinuity {
+  private readonly db:DatabaseSync;
+  private readonly verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean;
+
+  // verify represents a trusted synchronous
+  // lookup against already authenticated, versioned T3 facts, never client input.
+  constructor(db:DatabaseSync,verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean) {
+    this.db=db;
+    this.verify=verify;
+    ensureContinuity(db);
   }
 
   changes(project:string,after:number,limit=100) {
@@ -214,9 +218,9 @@ CREATE TABLE IF NOT EXISTS continuity_observations(
 ) STRICT;`;
 
 export function observeTask(db:DatabaseSync, taskId:string, revision:number,
-  state:string, phase:string|null, progress:string|null, observedAt:number) {
+  state:string, phase:string|null, progress:string|null, observedAt:number, handoff?:string) {
   check(db.isTransaction && validId(taskId) && Number.isSafeInteger(revision) && revision>0);
-  const snapshot=JSON.stringify({revision,state,phase,progress});
+  const snapshot=JSON.stringify({revision,state,phase,progress,handoff});
   const saved=db.prepare(`INSERT INTO continuity_observations VALUES(?,1,?,?)
     ON CONFLICT(taskId) DO UPDATE SET version=version+1,observedAt=excluded.observedAt,
     snapshot=excluded.snapshot RETURNING version`).get(taskId,observedAt,snapshot);

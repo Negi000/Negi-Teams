@@ -346,7 +346,8 @@ try{
       // The indexed history stays readable before a subscription connection is configured.
       // A signed Task3 uses its original isolated runtime and selected account.
       // The resident Master still has its own provider/tool admission gate.
-      task3Execution=new Task3ExecutionHost(authority,()=>tasks.task3Admission(authority),executionRuntimeHeld?null:codexSubscription,()=>!task3StorageHeld());
+      task3Execution=new Task3ExecutionHost(authority,()=>tasks.task3Admission(authority),executionRuntimeHeld?null:codexSubscription,()=>!task3StorageHeld(),
+        undefined,id=>participants?.participantStore.transferredDraft(id)??false);
     }
   }
 }catch(error){
@@ -2370,6 +2371,15 @@ const participants = process.env.EBI_PARTICIPANTS_DIR
   ? (await import("./participants/http.ts")).startParticipants(
       coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790), task3Startup?.planningService ?? undefined, task3Execution ?? undefined)
   : undefined;
+let stopTransfer:(()=>void)|undefined;
+if(process.env.NEGI_T35_OFFER){
+  try{
+    if(!participants || !task3Execution || !planningOverview)throw Error("T3 unavailable");
+    const {serveTransfer}=await import("./orchestration/task3Transfer.ts");
+    const offer=await readServiceConfig(process.env.NEGI_T35_OFFER) as Parameters<typeof serveTransfer>[0];
+    stopTransfer=await serveTransfer(offer,participants.participantStore,task3Execution);
+  }catch{console.warn("[ebi-team] T3.5 の転送を保留しました。期限、証明書、実行環境を確認してください。");}
+}
 httpServer.listen(PORT, HOST, () => {
   if(shuttingDown)return;
   startupTrace.point("http-listening");
@@ -2429,6 +2439,7 @@ httpServer.listen(PORT, HOST, () => {
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopTransfer?.();
   participants?.close();
   // Stop existing owners immediately, then drain the whole fixed startup too:
   // it may still own configuration admission or result-display storage reads.

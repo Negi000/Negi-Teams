@@ -1,3 +1,4 @@
+import { exportGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -76,7 +77,8 @@ export class Task3ExecutionHost {
   constructor(private readonly authority: Task3ExecutionAuthority, private readonly admission: () => Task3WorkflowAdmission,
     private readonly connection: AccountConnection | null, private readonly available: () => boolean,
     private readonly runtime: (worktrees: Task3WorktreeAuthority, account: ManagedSubscriptionTaskAccount)
-      => Task3WorkflowRuntime = (worktrees, account) => new Task3NativeWorkflowRuntime(worktrees, account)) {}
+      => Task3WorkflowRuntime = (worktrees, account) => new Task3NativeWorkflowRuntime(worktrees, account),
+    private readonly transferred:(id:string)=>boolean = ()=>false) {}
 
   private startHold(): Task3ExecutionView["startHold"] {
     if (this.closed || !this.available()) return "host-held";
@@ -223,7 +225,7 @@ export class Task3ExecutionHost {
     }
     const startable = saved.phase === "ready" || saved.phase === "waiting-for-capacity";
     const attention = startable && this.attention === id;
-    const startHold = startable && !attention ? this.startHold() : undefined;
+    const startHold = startable && !attention ? (this.transferred(id) ? "host-held" : this.startHold()) : undefined;
     const view = this.view(id, saved.configSha256, attention ? "attention" : saved.phase, startable && !attention && !startHold);
     return { ...view, ...(startable && saved.steps.some(step=>step.status==="completed") ? {resumable:true as const} : {}), ...(startHold ? { startHold } : {}), ...(saved.nativeProgress ? { nativeProgress: saved.nativeProgress } : {}),
       ...(saved.recovery ? { recovery: saved.recovery } : {}),
@@ -375,11 +377,39 @@ export class Task3ExecutionHost {
     return this.status(id);
   }
 
+  // Only a drained boundary with completed work is transferable. In
+  // particular, a stop request, lost connection or recovery hold is not one.
+  handoffPacket(scope:HandoffScope, checkpoint:string) {
+    return this.trackRead((async()=>{
+      const {draftId:id,config}=scope.pin;
+      const stopped=async()=>{
+        const view=await this.status(id,undefined,false);
+        check(!this.closed && !this.unresolved && !this.active && !this.resultJob && this.available() &&
+          view.id===id && view.configSha256===config && view.resumable &&
+          (view.phase==="ready" || view.phase==="waiting-for-capacity"),"no confirmed task boundary");
+      };
+      await stopped();
+      const trees=new Task3WorktreeAuthority(this.authority,"self-contained-shallow");
+      try {
+        const owned=await trees.inspect(id);
+        check(owned && owned.created.schema==="negi-task3-worktree-created/2" &&
+          owned.source.config.configSha256===config && owned.source.config.assignment.baseSha===scope.baseSha &&
+          JSON.stringify([...owned.source.source.scope.allowedPaths].sort())===JSON.stringify([...scope.allowedPaths].sort()),
+          "handoff scope differs");
+        const packet=await exportGitHandoff(scope,{repository:owned.source.repository,
+          checkout:owned.source.config.checkout},checkpoint);
+        check(await trees.inspect(id),"worktree lost");
+        await stopped();
+        return packet;
+      } finally {await trees.close();}
+    })());
+  }
+
   async start(id: string, expectedHash: string, consume?: () => void): Promise<Task3ExecutionView> {
     const connection = this.connection;
     check(connection && !this.startHold() && this.attention !== id, "Task3 execution unavailable");
     const saved = await this.readForStart(id);
-    check(!this.startHold() && this.attention !== id && saved.configSha256 === expectedHash &&
+    check(!this.transferred(id) && !this.startHold() && this.attention !== id && saved.configSha256 === expectedHash &&
       (saved.phase === "ready" || saved.phase === "waiting-for-capacity"), "original Task3 execution changed or unavailable");
     const job: Job = { id, configSha256: expectedHash, stopSha256: randomBytes(32).toString("hex"), stopRequested: false,
       runner: null, pending: null, started: performance.now(), stage: task3LiveStage("checking-account") };
