@@ -17,7 +17,7 @@ import type { Task3PlannerChoice, Task3PlannerSourceProvenance } from "./task3Pl
 import { task3PlannerMasterId } from "./task3PlannerOwners.ts";
 import { sameTask3PlannerProject } from "./task3PlannerGeneration.ts";
 import { verifyOfficialObservation } from "./officialPlanEvidence.ts";
-import { inspectOfficialRequestDispatch, prepareOfficialPlanInput, compareOfficialRequestDraft, inspectOfficialPlanningRequest, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
+import { prepareOfficialProposalCandidate, inspectOfficialRequestDispatch, prepareOfficialPlanInput, compareOfficialRequestDraft, inspectOfficialPlanningRequest, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
 import { task3PlannerInput } from "./task3PlannerSourceEvidence.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
@@ -325,6 +325,10 @@ export class Task3PlanningService {
     const original = Buffer.from(bytes), dispatch = Buffer.from(marker);
     const input = await prepareOfficialPlanInput(this.options.configuration,this.requests,projectId,requestId,facts,"");
     return verifyOfficialObservation(input,original,fingerprint,dispatch);
+  }
+
+  prepareOfficialCandidate(projectId: string, requestId: string, facts: OfficialPlanFacts, bytes: Buffer, fingerprint: string, marker: Buffer) {
+    return prepareOfficialProposalCandidate(this.options.configuration,this.requests,projectId,requestId,facts,bytes,fingerprint,marker);
   }
 
   async originalRequest(projectId:string, requestId:string) {

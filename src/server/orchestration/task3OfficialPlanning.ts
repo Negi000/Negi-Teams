@@ -2,7 +2,8 @@
 // repeat a turn, sign a proposal or start an execution.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { verifyOfficialDispatch } from "./officialPlanEvidence.ts";
+import { canonicalTaskBindingJson } from "./taskModelBinding.ts";
+import { verifyOfficialDispatch, verifyOfficialObservation } from "./officialPlanEvidence.ts";
 import { task3PlannerBaseline } from "./task3PlannerBaseline.ts";
 import { inspectPlannerReferences } from "./task3PlannerTools.ts";
 import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
@@ -16,7 +17,7 @@ import { officialPlanWorkflow, officialPlanPayload, compareOfficialPlan, type Of
 function check(value: unknown, reason: string): asserts value {
   if (!value) throw Error("Official planning inspection: " + reason);
 }
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 
 type Configuration = Pick<LocalProjectConfiguration,"withSavedExecutionSettings">;
 type VaultConfiguration = Configuration & {setup:{root:string}};
@@ -89,8 +90,8 @@ export async function inspectOfficialPlanningRequest(configuration: Configuratio
 
 // Host-only preparation. Recheck the registered vault at every preparation
 // and comparison. These reads never contact the model or grant publication.
-export async function prepareOfficialPlanInput(configuration: VaultConfiguration, requests: Requests,
-  projectId: string, requestId: string, facts: OfficialPlanFacts, cwd: string): Promise<OfficialPlanInput> {
+async function prepareSource(configuration: VaultConfiguration, requests: Requests,
+  projectId: string, requestId: string, facts: OfficialPlanFacts, cwd: string) {
   const copy = structuredClone(facts);
   check(!["implementationPlan","allowedPaths","maxAttempts","timeLimitMinutes"].some(k=>Object.hasOwn(copy,k)),
     "host fields cannot be supplied");
@@ -98,10 +99,15 @@ export async function prepareOfficialPlanInput(configuration: VaultConfiguration
     {facts:copy,knowledgeDirectory:join(configuration.setup.root,"knowledge")});
   check(baseSha, "checkout unavailable");
   const { profile_id, ...limits } = scope;
-  const input = { profile_id, cwd, workflow, model:inspection.model, effort:inspection.effort,
+  const input: OfficialPlanInput = { profile_id, cwd, workflow, model:inspection.model, effort:inspection.effort,
     task:{...copy,...limits}, request:{text,inspectionDigest:sha(JSON.stringify(["negi-official-plan-base/1",inspection.digest,baseSha]))} };
   officialPlanPayload(input);
-  return input;
+  return {input,inspection,baseSha};
+}
+
+export async function prepareOfficialPlanInput(configuration: VaultConfiguration, requests: Requests,
+  projectId: string, requestId: string, facts: OfficialPlanFacts, cwd: string): Promise<OfficialPlanInput> {
+  return (await prepareSource(configuration,requests,projectId,requestId,facts,cwd)).input;
 }
 
 export async function compareOfficialRequestDraft(configuration: VaultConfiguration, requests: Requests,
@@ -120,4 +126,33 @@ export async function inspectOfficialRequestDispatch(configuration: VaultConfigu
   const dispatch = Buffer.from(marker);
   const input = await prepareOfficialPlanInput(configuration,requests,projectId,requestId,facts,"");
   return { ...verifyOfficialDispatch(input,dispatch,fingerprint,publicKey), inspectionOnly:true as const };
+}
+
+// An App Server structured answer has no dynamic tool call. Keep a distinct
+// source format and never manufacture a call ID or a legacy planner receipt.
+// The caller must retain the pin independently of the supplied evidence.
+export async function prepareOfficialProposalCandidate(configuration: VaultConfiguration, requests: Requests,
+  projectId: string, requestId: string, facts: OfficialPlanFacts, bytes: Buffer, fingerprint: string, marker: Buffer) {
+  check(Buffer.isBuffer(bytes) && bytes.length <= 512_000 && Buffer.isBuffer(marker) && marker.length <= 16_384,
+    "invalid official planning evidence");
+  const original = Buffer.from(bytes), dispatch = Buffer.from(marker);
+  const {input,inspection,baseSha} = await prepareSource(configuration,requests,projectId,requestId,facts,"");
+  const verified = verifyOfficialObservation(input,original,fingerprint,dispatch);
+  check(verified.dispatchVerified, "signed dispatch required");
+  // Only the authenticated answer supplies actions. No separately supplied
+  // preview, proposed plan, repository path or mutable source object is used.
+  const {preview} = JSON.parse(original.toString("utf8")).record;
+  const proposal = readTaskPlannerProposal(preview.proposal);
+  const argumentsJson = canonicalTaskBindingJson(proposal);
+  check(Buffer.byteLength(argumentsJson) <= 20_000, "proposal exceeds planner source limit");
+  const source = {
+    schema:"negi-official-proposal-candidate/1" as const, diagnosticOnly:true as const,
+    projectId, requestId, baseSha, requestReceiptSha256:inspection.receiptSha256,
+    configurationHash:inspection.configurationHash, settingsHash:inspection.settingsHash,
+    profileHash:inspection.profileHash, inspectionDigest:inspection.digest, inputDigest:verified.digest,
+    fingerprint, dispatchSha256:sha(dispatch), observationSha256:sha(original),
+    previewSha256:verified.previewSha256, argumentsSha256:sha(argumentsJson),
+    planSha256:sha(proposal.task.implementationPlan.join("\n")),
+  };
+  return {source,argumentsJson,candidateSha256:sha(canonicalTaskBindingJson(source))};
 }
