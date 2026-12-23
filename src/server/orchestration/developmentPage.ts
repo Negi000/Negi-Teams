@@ -10,6 +10,9 @@ button{background:#146453;color:white;border:none;cursor:pointer}a{color:#146453
 section{border-left:4px solid #146453;padding:.5em 1em;background:#f2f6f4;margin:1em 0;overflow-wrap:anywhere}
 input{box-sizing:border-box;width:100%;padding:.6em;font:1em monospace}
 button:disabled{opacity:.6;cursor:default}
+article>small{display:block}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18em;overflow:auto;background:white;padding:.75em;unicode-bidi:plaintext}
+section:empty{display:none}
 </style>
 <a href="/planning">Task3 の計画画面へ</a><h1>正式な開発依頼</h1>
 <p>内容と計画担当を確認してください。計画作成には担当の利用枠を使います。コードの実行には別の承認が必要です。</p>
@@ -56,13 +59,90 @@ function handoff(box,r,authority){
     await load();
   };
 }
+function destinationPanel(d){
+  const box=add(main,'article','');
+  add(box,'strong','この端末で引き継ぐ　'+d.project+' ／ '+d.host+' ／ '+d.agent);
+  add(box,'small','依頼ID　'+d.taskId+'\\n転送期限　'+new Date(d.expires).toLocaleString());
+  const message=add(box,'p','初回は受信し、受信済みなら進捗を確認してください。');
+  message.setAttribute('role','status');
+  const body=add(box,'section','');
+  const first=add(box,'button','作業を受信');
+  const refresh=add(box,'button','引き継ぎ状況を確認');
+  first.onclick=()=>{if(confirm('この端末の隔離コピーに作業を受信しますか？ 元の端末では再開できなくなります。'))run('receive');};
+  refresh.onclick=()=>run('status');
+  let busy=false;
+  async function run(operation,current){
+    if(busy)return;
+    busy=true;
+    const buttons=[document.getElementById('refresh'),...box.querySelectorAll('button')];
+    for(const b of buttons)b.disabled=true;
+    message.textContent='照合中…';
+    try{
+      const res=await fetch(api+'/destination',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({registration:d.registration,operation,version:current?.version,approval:current?.approval})});
+      if(!res.ok)throw Error();
+      const result=await res.json();
+      first.hidden=true;
+      if(operation==='receive'){
+        message.textContent='受信しました。「引き継ぎ状況を確認」で次の工程を表示します。';
+        body.replaceChildren();
+      }else if(operation==='request'){
+        message.textContent='申請済みです。照合値をコピーし、管理側の「正式な開発依頼」で承認してください。';
+        const label=add(body,'label','承認用の照合値　期限 '+new Date(result.deadline).toLocaleString());
+        const field=add(label,'input','');
+        field.readOnly=true;field.value=result.approval;field.onclick=()=>field.select();
+        const copy=add(body,'button','照合値をコピー');
+        copy.onclick=async()=>{
+          try{await navigator.clipboard.writeText(field.value);copy.textContent='コピーしました';}
+          catch{field.select();copy.textContent='選択した値をコピーしてください';}
+        };
+        body.querySelector('[data-request]').hidden=true;
+      }else render(result);
+    }catch{
+      message.textContent=operation==='execute'||operation==='recover'
+        ?'完了を確認できません。再実行せずに引き継ぎ状況を確認してください。未承認なら管理側で承認してください。'
+        :'確認できません。受信状況、接続、登録内容と有効期限を確認してください。';
+      body.replaceChildren();
+    }finally{
+      busy=false;
+      for(const b of buttons)b.disabled=false;
+    }
+  }
+  function render(s){
+    body.replaceChildren();
+    const next=typeof s.next==='string'?s.next:s.next?.id;
+    add(body,'p','完了　'+(s.completed.join('、')||'なし')+(next?'\\n次の工程　'+next:''));
+    if(s.phase==='review'){
+      message.textContent='全工程が完了しました。固定検証と成果の受け入れは別途必要です。';
+    }else if(s.phase==='claimed'){
+      message.textContent='開始許可は使用済みです。完了報告が途切れた場合は受領書を照合できます。';
+      add(body,'button','再実行せず完了報告を復旧').onclick=()=>run('recover',s);
+    }else if(!s.step){
+      message.textContent='「引き継ぎ状況を確認」で次の工程を表示できます。表示されない場合は移行先の登録を確認してください。';
+    }else{
+      const edit=s.step.replaceWith!==undefined;
+      message.textContent='この端末で内容を確認し、管理側に承認を申請してください。';
+      add(body,'strong',s.step.path+(edit?'　全文置換':'　読み取りのみ'));
+      add(body,'p','現在の内容');
+      add(body,'pre',s.step.expected);
+      if(edit){add(body,'p','変更後の内容');add(body,'pre',s.step.replaceWith);}
+      const request=add(body,'button','この内容で承認を申請');
+      request.setAttribute('data-request','');
+      request.onclick=()=>run('request',s);
+      add(body,'button','承認を照合して再開').onclick=()=>{
+        if(confirm(s.step.path+' の'+(edit?'置換':'照合')+'を1回実行しますか？'))run('execute',s);
+      };
+    }
+  }
+}
 async function load(){
   note.textContent='照合中…';main.replaceChildren();
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts}=await res.json();
-    note.textContent=rows.length+' 件';
+    const {rows,catalog,authority,missing,drafts,destination}=await res.json();
+    note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
+    if(destination)destinationPanel(destination);
     for(const r of rows){
       const box=add(main,'article','');
       add(box,'strong',r.project+' ／ '+r.agent+' ／ 第'+r.revision+'版');

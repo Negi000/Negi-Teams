@@ -178,25 +178,52 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const {checkpoint}=await inspectGitHandoff(scope,source);
   const common={scope,checkpoint,port:address.port,expires:Date.now()+300000,ca:join(root,"ca.crt")};
   const client={...common,...dest,...win,hostname:"127.0.0.1",peerSha256:pi.hash};
-  let calls=0,lost=true,lostReview=true;
+  let calls=0,lost=true,lostReview=true,lostFinish=true;
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
     {requestTransferReview(...args){
       const reply=db.requestTransferReview(...args);
       if(lostReview){lostReview=false;throw Error("lost review response");}
       return reply;
-    },resumeTransfer(...args){return db.resumeTransfer(...args);},transferExecution(...args){
+    },resumeTransfer(...args){
+      if(lostFinish&&args[2].action==="finish"){lostFinish=false;throw Error("interrupted finish");}
+      return db.resumeTransfer(...args);
+    },transferExecution(...args){
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
     }},{async handoffPacket(s,c){calls++;return {packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
       {id:"check",completed:false,access:"read-only"}]};}});
   release.push(close);
+  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const {createServer:http}=await import("node:http");
+  const {createDestination}=await import("../src/server/orchestration/task3Destination.ts");
+  const edit={...client,receipt:join(root,"edit.receipt"),
+    step:{id:"edit",path:"src/b",expected:"remove\n",replaceWith:"edited\n"}};
+  const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
+  const destination=createDestination({...client,steps:[edit,last].map(({receipt,step})=>({receipt,step}))});
+  const localHandler=createTask3PlanningHttp(null,{token:"operator"},undefined,undefined,undefined,undefined,undefined,destination);
+  const local=http((req,res)=>void localHandler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(ok=>local.listen(0,"127.0.0.1",ok));
+  release.push(()=>local.close());
+  const bind=local.address();assert.ok(bind&&typeof bind==="object");
+  const home="http://127.0.0.1:"+bind.port,api=home+"/api/planning/development";
+  const localHeaders={origin:home,cookie:"ebi_auth=operator","content-type":"application/json"};
+  const info=await (await fetch(api,{headers:localHeaders})).json();
+  assert.equal(info.destination.taskId,scope.pin.taskId);
+  assert.ok(!JSON.stringify(info).includes(root));
+  const localPost=(operation:string,data={},extra={})=>fetch(api+"/destination",{method:"POST",
+    headers:{...localHeaders,...extra},body:JSON.stringify({operation,registration:info.destination.registration,...data})});
+  assert.equal((await localPost("receive",{},{cookie:""})).status,401);
+  assert.equal((await localPost("receive",{},{origin:"https://example.org"})).status,403);
+  assert.equal((await localPost("receive",{},{"x-forwarded-for":"127.0.0.1"})).status,404);
+  assert.equal((await localPost("receive",{registration:scope.pin.taskId})).status,409);
+  assert.equal((await localPost("receive",{checkout:root})).status,409);
   await assert.rejects(receiveTransfer({...client,...other}));
   await assert.rejects(receiveTransfer({...client,peerSha256:other.hash}));
   await assert.rejects(receiveTransfer({...client,checkpoint:"a".repeat(64)}));
   await assert.rejects(receiveTransfer({...client,expires:1}));
   assert.equal(calls,0);
-  await assert.rejects(receiveTransfer(client));
+  assert.equal((await localPost("receive")).status,409);
   assert.equal(calls,1);
   const before=await stat(join(dest.checkout,"src","a"));
   db.close();db=new Participants(path);
@@ -218,16 +245,12 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal((await stat(join(dest.checkout,"src","a"))).ino,before.ino);
   assert.throws(()=>db.consumeExecution(scope.pin));
   const {previewResume,requestResumeReview,executeResume,recoverResume}=await import("../src/server/orchestration/task3Resume.ts");
-  const edit={...client,receipt:join(root,"edit.receipt"),
-    step:{id:"edit",path:"src/b",expected:"remove\n",replaceWith:"edited\n"}};
   await assert.rejects(previewResume({...edit,step:{...edit.step,id:"inspect"}}));
   const preview=await previewResume(edit);
   assert.deepEqual(await runAgent(edit,"preview"),preview);
   assert.deepEqual(preview.summary.remote.completed,["inspect"]);
   await assert.rejects(executeResume({...edit,step:{...edit.step,replaceWith:"other"}},preview.approval));
   await assert.rejects(executeResume(edit,preview.approval));
-  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
-  const {createServer:http}=await import("node:http");
   const handler=createTask3PlanningHttp({
     authorityId:async()=>"auth",catalog:async()=>{throw Error();},submit:async()=>{throw Error();},status:async()=>null
   },{token:"operator"},undefined,undefined,undefined,undefined,()=>db);
@@ -252,10 +275,18 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   new Function(page.split("<script>")[1].split("</script>")[0]);
   assert.equal((await status()).review,undefined);
   assert.throws(()=>db.stageTransferReview({...preview,approval:"0".repeat(64)}));
-  await assert.rejects(requestResumeReview(edit));
+  const displayed=await (await localPost("status")).json();
+  assert.deepEqual(displayed.step,edit.step);
+  assert.ok(!JSON.stringify(displayed).includes(root));
+  const selection={approval:displayed.approval,version:displayed.version};
+  assert.equal((await localPost("request",{...selection,path:"outside"})).status,409);
+  assert.equal((await localPost("request",selection)).status,409);
   const pending=(await status()).review;
   assert.ok(pending);
   db.close();db=new Participants(path);
+  const request=await (await localPost("request",selection)).json();
+  assert.equal(request.approval,selection.approval);
+  assert.equal((await localPost("execute",selection)).status,409);
   const staged=await runAgent(edit,"request");
   assert.equal(staged.executionAuthorized,false);
   assert.deepEqual(staged.summary,preview.summary);
@@ -284,7 +315,12 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   await assert.rejects(requestResumeReview(edit));
   await assert.rejects(executeResume(edit,preview.approval));
   await assert.rejects(executeResume({...edit,receipt:join(root,"other.receipt")},staged.approval));
-  const result=await runAgent(edit,"execute",staged.approval);
+  assert.equal((await localPost("execute",{...selection,approval:"0".repeat(64)})).status,409);
+  assert.equal((await localPost("execute",selection)).status,409); // finish interrupted
+  const unconfirmed=await (await localPost("status")).json();
+  assert.equal(unconfirmed.phase,"claimed");
+  assert.equal((await localPost("execute",selection)).status,409);
+  const result=await (await localPost("recover",{version:unconfirmed.version})).json();
   assert.equal(result.next.id,"check");
   assert.equal(await readFile(join(dest.checkout,"src","b"),"utf8"),"edited\n");
   db.close();db=new Participants(path);
@@ -292,7 +328,6 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   await unlink(edit.receipt);
   assert.deepEqual(await runAgent(edit,"recover"),result); // crash after write, before receipt
   await assert.rejects(executeResume(edit,preview.approval));
-  const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
   await assert.rejects(previewResume({...last,step:{...last.step,replaceWith:"no"}}));
   const lastPreview=await previewResume(last);
   assert.throws(()=>db.stageTransferReview(preview));
@@ -309,7 +344,8 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal((await status()).review.after,null);
   assert.equal(await post({taskId:scope.pin.taskId,version:lastTicket.version,ticket:lastTicket.ticket,
     approval:lastPreview.approval}),200);
-  const end=await executeResume(last,lastPreview.approval);
+  const end=await runAgent(last,"execute",lastPreview.approval);
+  assert.equal((await (await localPost("status")).json()).phase,"review");
   assert.equal(end.phase,"review");
   assert.deepEqual(end.completed,["inspect","edit","check"]);
   assert.equal((await status()).phase,"review");

@@ -42,11 +42,12 @@ async function inspect(c:Local){
 export function previewResume(input:Local){return inspect(structuredClone(input));}
 
 // Registration does not claim the step or send file bytes. Keep preview() a pure read.
-export async function requestResumeReview(input:Local){
+export async function requestResumeReview(input:Local,expected?:string){
   const c=structuredClone(input);
   const preview=await inspect(c);
   const p=proposalFor(preview);
   const approval=proposalApproval(preview.summary.task,preview.summary.remote,p);
+  check(expected===undefined||expected===approval);
   const reply=await resumeRequest(c,"review",{"x-version":String(p.version),
     "x-approval":approval,"x-proposal":Buffer.from(JSON.stringify(p)).toString("base64url")});
   check(reply.approval===approval && Number.isSafeInteger(reply.expires) &&

@@ -389,11 +389,19 @@ const storageApi=createStorageHttp(storageConsole,authConfig,storageHost);
 const taskAuthoringApi=createTaskAuthoringHttp(taskAuthoringService,authConfig);
 const fileBridgeRoot = process.env.NEGI_FILE_BRIDGE_ROOT?.trim();
 const fileBridge = fileBridgeRoot && isAbsolute(fileBridgeRoot) ? new TransferService(fileBridgeRoot) : null;
+let handoffDestination:import("./orchestration/task3Destination.ts").LocalDestination|undefined;
+if(process.env.NEGI_T35_DESTINATION){
+  try{
+    const {createDestination}=await import("./orchestration/task3Destination.ts");
+    handoffDestination=createDestination(await readServiceConfig(process.env.NEGI_T35_DESTINATION),
+      ()=>shuttingDown||task3StorageHeld());
+  }catch{console.warn("[ebi-team] T3.5 の受信設定を確認できないため、移行先の操作を停止しました。");}
+}
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore);
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination);
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;

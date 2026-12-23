@@ -2,7 +2,8 @@ import type { Participants } from "../participants/store.ts";
 import { developmentPage } from "./developmentPage.ts";
 import { z } from "zod";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
+import type {LocalDestination} from "./task3Destination.ts";
+import { isLoopback, parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
 import { Task3PlanningRejected, type Task3PlanningService } from "./task3PlanningService.ts";
 import { parsePlanningImagePin, planningRequestId } from "./task3PlanningRequests.ts";
 import { task3PlanningPageHtml } from "./task3PlanningPage.ts";
@@ -37,7 +38,7 @@ function sameOrigin(req: IncomingMessage) {
 export function createTask3PlanningHttp(service: Service | null, auth: AuthConfig, progress?: (draftId: string) => Promise<Task3MobileProgressDetail>,
   readFollowUp?: (taskId: string, reviewSha256: string) => Promise<Task3FollowUpContext>,
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
-  participantStore?: () => Participants | undefined) {
+  participantStore?: () => Participants | undefined, destination?:LocalDestination) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -83,6 +84,17 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       res.end(developmentPage);
       return true;
     }
+    // Only the destination's authenticated local UI can inspect registered file contents.
+    const local=destination && isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
+      !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-")) ? destination : undefined;
+    if(url.pathname===root+"/development/destination"){
+      if(!local)json(res,404,{});
+      else if(req.method!=="POST")json(res,405,{});
+      else if(!sameOrigin(req))json(res,403,{});
+      else try{json(res,200,await local.run(await body(req)));}
+      catch{json(res,409,{error:"処理を確認できません。台帳の状態を確認してください。"});}
+      return true;
+    }
     if (url.pathname === root + "/development/resume") {
       if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});
@@ -98,6 +110,9 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
+      if(!store && local && req.method==="GET"){
+        json(res,200,{rows:[],destination:local.info});return true;
+      }
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
       try {
         const authority = await service?.authorityId?.();
@@ -119,7 +134,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           const catalog=await service?.catalog().catch(() => null) ?? null;
           const rows=store.listDevelopment().map(row=>authority && row.phase==="completed"
             ? {...row,transfer:store.transferReview(String(row.taskId),authority)} : row);
-          json(res,200,{rows,missing,drafts,authority,catalog});
+          json(res,200,{rows,missing,drafts,authority,catalog,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});
