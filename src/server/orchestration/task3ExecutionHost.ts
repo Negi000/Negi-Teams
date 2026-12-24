@@ -414,7 +414,7 @@ export class Task3ExecutionHost {
           });
         });
         await stopped();
-        return {packet,boundary};
+        return {packet,boundary,workflow:owned.source.config.assignment.workflow};
       } finally {await trees.close();}
     })());
   }

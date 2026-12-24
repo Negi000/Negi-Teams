@@ -1085,6 +1085,15 @@ export function checkHandoffPaths(entries: readonly Task3GitTreeEntry[], paths: 
   for(const entry of entries) registerPath(registry,entry.path,false);
   for(const path of paths) if(!exact.has(path)) registerPath(registry,path,false);
 }
+// Only a locally selected file in a stopped checkout. previewResume checks
+// the same bytes against the Git checkpoint before they can reach the UI.
+export async function readHandoffText(checkout:string,path:string) {
+  validateRelativePath(path);
+  const {preview}=await hashRegularFile(join(checkout,path),"sha256",true,65536);
+  check(preview && !preview.includes(0),"handoff needs a small text file");
+  return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(preview);
+}
+
 export async function readHandoffFile(checkout:string,path:string,size:number,sha256:string) {
   validateRelativePath(path);
   const {preview,file}=await hashRegularFile(join(checkout,path),"sha256",true,Math.max(size,1));

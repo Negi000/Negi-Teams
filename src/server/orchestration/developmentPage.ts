@@ -12,6 +12,7 @@ input{box-sizing:border-box;width:100%;padding:.6em;font:1em monospace}
 button:disabled{opacity:.6;cursor:default}
 article>small{display:block}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18em;overflow:auto;background:white;padding:.75em;unicode-bidi:plaintext}
+textarea{box-sizing:border-box;width:100%;padding:.7em;font:14px/1.5 monospace;resize:vertical}
 section:empty{display:none}
 </style>
 <a href="/planning">Task3 の計画画面へ</a><h1>正式な開発依頼</h1>
@@ -71,7 +72,7 @@ function destinationPanel(d){
   first.onclick=()=>{if(confirm('この端末の隔離コピーに作業を受信しますか？ 元の端末では再開できなくなります。'))run('receive');};
   refresh.onclick=()=>run('status');
   let busy=false;
-  async function run(operation,current){
+  async function run(operation,current,replacement){
     if(busy)return;
     busy=true;
     const buttons=[document.getElementById('refresh'),...box.querySelectorAll('button')];
@@ -79,7 +80,7 @@ function destinationPanel(d){
     message.textContent='照合中…';
     try{
       const res=await fetch(api+'/destination',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({registration:d.registration,operation,version:current?.version,approval:current?.approval})});
+        body:JSON.stringify({registration:d.registration,operation,replacement,version:current?.version,approval:current?.approval})});
       if(!res.ok)throw Error();
       const result=await res.json();
       first.hidden=true;
@@ -97,12 +98,14 @@ function destinationPanel(d){
           catch{field.select();copy.textContent='選択した値をコピーしてください';}
         };
         body.querySelector('[data-request]').hidden=true;
+        body.querySelector('[data-editor]')?.remove();
       }else render(result);
     }catch{
       message.textContent=operation==='execute'||operation==='recover'
         ?'完了を確認できません。再実行せずに引き継ぎ状況を確認してください。未承認なら管理側で承認してください。'
         :'確認できません。受信状況、接続、登録内容と有効期限を確認してください。';
-      body.replaceChildren();
+      if(operation==='prepare')message.textContent='変更案を確認できません。元の内容との差、64 KiB の上限、作業状態を確認してください。';
+      else body.replaceChildren();
     }finally{
       busy=false;
       for(const b of buttons)b.disabled=false;
@@ -112,6 +115,15 @@ function destinationPanel(d){
     body.replaceChildren();
     const next=typeof s.next==='string'?s.next:s.next?.id;
     add(body,'p','完了　'+(s.completed.join('、')||'なし')+(next?'\\n次の工程　'+next:''));
+    if(s.plan){
+      const list=add(body,'ol','');
+      for(const item of s.plan){
+        const state=s.completed.includes(item.id)?'完了':item.id===next?'現在':'待機';
+        const row=add(list,'li',state+'　'+item.id+' ／ '+item.role.id+' 第'+item.role.version+'版　'+(item.access==='workspace-write'?'編集可':'読み取り'));
+        if(item.dependsOn.length)add(row,'small','　前提 '+item.dependsOn.join('、'));
+        if(item.contextFrom.length)add(row,'small','　参照 '+item.contextFrom.join('、'));
+      }
+    }
     if(s.phase==='review'){
       message.textContent='全工程が完了しました。固定検証と成果の受け入れは別途必要です。';
     }else if(s.phase==='claimed'){
@@ -122,10 +134,28 @@ function destinationPanel(d){
     }else{
       const edit=s.step.replaceWith!==undefined;
       message.textContent='この端末で内容を確認し、管理側に承認を申請してください。';
-      add(body,'strong',s.step.path+(edit?'　全文置換':'　読み取りのみ'));
+      add(body,'strong',s.step.path+((edit||s.editable)?'　全文置換':'　読み取りのみ'));
       add(body,'p','現在の内容');
       add(body,'pre',s.step.expected);
       if(edit){add(body,'p','変更後の内容');add(body,'pre',s.step.replaceWith);}
+      if(s.editable){
+        const editor=add(body,'details','');
+        editor.setAttribute('data-editor','');
+        editor.open=!edit;
+        add(editor,'summary',edit?'変更案を修正':'変更案を作成');
+        const label=add(editor,'label','変更後の全文（64 KiBまで）');
+        const text=add(label,'textarea','');
+        text.rows=10;text.spellcheck=false;text.value=edit?s.step.replaceWith:s.step.expected;
+        add(editor,'button','変更案を確認').onclick=()=>{
+          const value=s.step.expected.includes('\\r\\n')?text.value.replaceAll('\\n','\\r\\n'):text.value;
+          if(value===s.step.expected){message.textContent='現在の内容と同じです。変更案を入力してください。';return;}
+          run('prepare',s,value);
+        };
+        if(!edit){
+          message.textContent='変更後の全文を入力してください。承認後に再開するまでファイルは変わりません。';
+          return;
+        }
+      }
       const request=add(body,'button','この内容で承認を申請');
       request.setAttribute('data-request','');
       request.onclick=()=>run('request',s);

@@ -55,10 +55,10 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         req.headers["x-checkpoint"]===c.checkpoint && !req.headers["transfer-encoding"] &&
         (req.headers["content-length"]??"0")==="0");
       if(req.method==="GET" && req.url==="/v1/packet"){
-        const {packet:data,boundary}=await host.handoffPacket(c.scope,c.checkpoint);
+        const {packet:data,boundary,workflow}=await host.handoffPacket(c.scope,c.checkpoint);
         live(c);
         check(!closed && !socket.destroyed && data.length<=limit);
-        const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer",boundary,c.peerSha256);
+        const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer",boundary,c.peerSha256,workflow);
         if(state==="transferred"){res.writeHead(204).end();return;}
         res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/octet-stream"}).end(data);
       }else if(req.url==="/v1/resume"){
@@ -111,7 +111,7 @@ async function connect(input:Destination){
         void (async()=>{
           if(res.statusCode===204){res.resume();return null;}
           const size=Number(res.headers["content-length"]);
-          check((headers || !receipt) && res.statusCode===200 && Number.isSafeInteger(size)&&size>0&&size<=(headers?65536:limit));
+          check((headers || !receipt) && res.statusCode===200 && Number.isSafeInteger(size)&&size>0&&size<=(headers?256*1024:limit));
           const chunks:Buffer[]=[];
           let total=0;
           for await(const chunk of res){total+=chunk.length;check(total<=size);chunks.push(chunk);}

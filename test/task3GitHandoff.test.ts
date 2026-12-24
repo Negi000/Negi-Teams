@@ -179,6 +179,12 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const common={scope,checkpoint,port:address.port,expires:Date.now()+300000,ca:join(root,"ca.crt")};
   const client={...common,...dest,...win,hostname:"127.0.0.1",peerSha256:pi.hash};
   let calls=0,lost=true,lostReview=true,lostFinish=true;
+  const {createWorkflowTemplate}=await import("../src/server/orchestration/executionAssignment.ts");
+  const workflow=createWorkflowTemplate({id:"walk",title:"歩数表示",version:1,
+    steps:["inspect","edit","check"].map((id,i)=>{
+      const dependsOn=i===0?[]:[i===1?"inspect":"edit"];
+      return {id,dependsOn,contextFrom:dependsOn,role:{id:"role-"+id,version:2,hash:"a".repeat(64)}};
+    })});
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
     {requestTransferReview(...args){
       const reply=db.requestTransferReview(...args);
@@ -190,17 +196,19 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     },transferExecution(...args){
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
-    }},{async handoffPacket(s,c){calls++;return {packet:await exportGitHandoff(s,source,c),boundary:[
+    }},{async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
       {id:"check",completed:false,access:"read-only"}]};}});
   release.push(close);
   const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
   const {createServer:http}=await import("node:http");
   const {createDestination}=await import("../src/server/orchestration/task3Destination.ts");
-  const edit={...client,receipt:join(root,"edit.receipt"),
+  const edit={...client,receipt:join(root,scope.pin.taskId+"-1-2.json"),
     step:{id:"edit",path:"src/b",expected:"remove\n",replaceWith:"edited\n"}};
   const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
-  const destination=createDestination({...client,steps:[edit,last].map(({receipt,step})=>({receipt,step}))});
+  assert.throws(()=>createDestination({...client,file:"other/b",receiptRoot:root}));
+  assert.throws(()=>createDestination({...edit,file:"src/b",receiptRoot:root}));
+  const destination=createDestination({...client,file:"src/b",receiptRoot:root});
   const localHandler=createTask3PlanningHttp(null,{token:"operator"},undefined,undefined,undefined,undefined,undefined,destination);
   const local=http((req,res)=>void localHandler(req,res,new URL(req.url!,"http://localhost")));
   await new Promise<void>(ok=>local.listen(0,"127.0.0.1",ok));
@@ -275,7 +283,22 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   new Function(page.split("<script>")[1].split("</script>")[0]);
   assert.equal((await status()).review,undefined);
   assert.throws(()=>db.stageTransferReview({...preview,approval:"0".repeat(64)}));
-  const displayed=await (await localPost("status")).json();
+  const initialPlan=await (await localPost("status")).json();
+  assert.deepEqual(initialPlan.plan.map((s:any)=>s.id),["inspect","edit","check"]);
+  assert.deepEqual(initialPlan.plan[1].dependsOn,["inspect"]);
+  assert.deepEqual(initialPlan.plan[2].contextFrom,["edit"]);
+  assert.equal(initialPlan.plan[1].role.version,2);
+  assert.equal(initialPlan.plan[1].access,"workspace-write");
+  assert.equal(initialPlan.step.expected,"remove\n");
+  assert.equal(initialPlan.step.replaceWith,undefined);
+  const base={version:initialPlan.version,approval:initialPlan.approval};
+  assert.equal((await localPost("request",base)).status,409);
+  const change={...base,replacement:"edited\n"};
+  assert.equal((await localPost("prepare",{...change,version:1})).status,409);
+  assert.equal((await localPost("prepare",{...change,path:"src/a"})).status,409);
+  const displayed=await (await localPost("prepare",change)).json();
+  assert.notEqual(displayed.approval,initialPlan.approval);
+  assert.equal((await localPost("request",base)).status,409);
   assert.deepEqual(displayed.step,edit.step);
   assert.ok(!JSON.stringify(displayed).includes(root));
   const selection={approval:displayed.approval,version:displayed.version};
@@ -329,6 +352,10 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.deepEqual(await runAgent(edit,"recover"),result); // crash after write, before receipt
   await assert.rejects(executeResume(edit,preview.approval));
   await assert.rejects(previewResume({...last,step:{...last.step,replaceWith:"no"}}));
+  const checkPlan=await (await localPost("status")).json();
+  assert.equal(checkPlan.editable,false);
+  assert.equal(checkPlan.step.expected,"edited\n");
+  assert.equal((await localPost("prepare",{version:checkPlan.version,approval:checkPlan.approval,replacement:"bad"})).status,409);
   const lastPreview=await previewResume(last);
   assert.throws(()=>db.stageTransferReview(preview));
   assert.equal(await post(submit),409);

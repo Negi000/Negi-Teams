@@ -186,3 +186,24 @@ test("remote review restricts fields, peer, scope, deadline and read-only bounda
   assert.ok(started.claim);
   assert.throws(()=>send(p));
 });
+
+test("T3 template must match the journal and cannot be replaced on a repeated offer",async t=>{
+  const {createWorkflowTemplate}=await import("../src/server/orchestration/executionAssignment.ts");
+  const {db,scope,taskId,accept}=setup(t);
+  const template=createWorkflowTemplate({id:"walk",version:1,title:"walk",steps:steps.map(({id},i)=>({
+    id,role:{id,version:1,hash:next},dependsOn:i?[steps[i-1].id]:[],contextFrom:[]
+  }))});
+  const offer=(workflow:typeof template,boundary=steps)=>
+    db.transferExecution(scope,owner,checkpoint,proof,"offer",boundary,peer,workflow);
+  assert.throws(()=>offer({...template,title:"tampered"}));
+  assert.throws(()=>offer(template,[steps[0],steps[2],steps[1]]));
+  assert.equal(db.transferStatus(taskId),undefined);
+  offer(template);
+  assert.equal(offer(template),"awaiting-receipt");
+  const updated=createWorkflowTemplate({id:"walk",version:2,title:"walk",steps:template.steps});
+  assert.throws(()=>offer(updated));
+  accept();
+  const preview=db.resumeTransfer(taskId,proof,{action:"preview"});
+  assert.deepEqual(preview.workflow,template);
+  assert.deepEqual(preview.access,steps.map(s=>s.access));
+});

@@ -21,12 +21,12 @@ function json(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(value));
 }
 class BodyError extends Error { constructor(readonly status: number) { super("Invalid planning request body"); } }
-async function body(req: IncomingMessage): Promise<unknown> {
+async function body(req: IncomingMessage, limit=80_000): Promise<unknown> {
   if (typeof req.headers["content-type"] !== "string" || !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"])) throw new BodyError(415);
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of req) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); size += bytes.length;
-    if (size > 80_000) throw new BodyError(413); chunks.push(bytes);
+    if (size > limit) throw new BodyError(413); chunks.push(bytes);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new BodyError(400); }
 }
@@ -91,7 +91,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       if(!local)json(res,404,{});
       else if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});
-      else try{json(res,200,await local.run(await body(req)));}
+      else try{json(res,200,await local.run(await body(req,6*65536+1024)));}
       catch{json(res,409,{error:"処理を確認できません。台帳の状態を確認してください。"});}
       return true;
     }

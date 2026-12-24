@@ -2,6 +2,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
+import {parseWorkflowTemplate,type WorkflowTemplateVersion} from "./executionAssignment.ts";
+import {orderedWorkflowSteps} from "./task3Workflow.ts";
 import { WorkContinuity } from "./workContinuity.ts";
 import type { HandoffScope } from "./task3GitHandoff.ts";
 
@@ -18,7 +20,7 @@ export type Step={id:string;completed:boolean;access:string};
 type Run={
   version:number; phase:"offered"|"received"|"claimed"|"review"|"cancelled"|"redirected";
   scope:HandoffScope; owner:Owner; evidence:string; checkpoint:string; current:string;
-  steps:Step[]; cursor:number; initial:number; claim?:string; approval?:string;
+  workflow?:WorkflowTemplateVersion; steps:Step[]; cursor:number; initial:number; claim?:string; approval?:string;
   proof?:string; replacement?:Owner & {peerSha256:string};
 };
 export type Decision={taskId:string;version:number;proof:string} & (
@@ -55,7 +57,7 @@ function verify(db:DatabaseSync,s:HandoffScope){
 }
 
 export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,owner:Owner,
-    checkpoint:string,evidence:string,action:"offer"|"accept",steps:Step[]=[],peer?:string){
+    checkpoint:string,evidence:string,action:"offer"|"accept",steps:Step[]=[],peer?:string,workflow?:WorkflowTemplateVersion){
   verify(db,scope);
   check(hash(evidence)&&hash(checkpoint));
   const {pin,target,repositoryId,baseSha,allowedPaths}=scope;
@@ -72,6 +74,10 @@ export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,
     // Legacy reservations without a journal may be received or recalled only.
     check(!steps.length || (initial>0 && new Set(steps.map(s=>s.id)).size===steps.length &&
       steps.every((s,i)=>id(s.id)&&s.completed===(i<initial)&&["workspace-write","read-only"].includes(s.access))));
+    if(workflow!==undefined){
+      workflow=parseWorkflowTemplate(workflow);
+      check(isDeepStrictEqual(orderedWorkflowSteps(workflow).map(s=>s.id),steps.map(s=>s.id)));
+    }
     const legacy=!prev&&prior;
     const epoch=prev?prior.epoch:0, version=prev?prior.version:0;
     check(scope.epoch===epoch+1);
@@ -81,7 +87,7 @@ export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,
     core.apply({...key,...owner,kind:"handoff",operation:"give-"+evidence,version:version+1,epoch:scope.epoch,
       checkpoint,target,evidence});
     const accepted=head(db,taskId).phase==="active";
-    run={scope,owner,evidence,checkpoint,current:checkpoint,steps,cursor:initial,initial,
+    run={scope,owner,evidence,checkpoint,current:checkpoint,workflow,steps,cursor:initial,initial,
       version:prev?.version??0,phase:accepted?"received":"offered"};
     save(db,run);
   }
@@ -89,7 +95,7 @@ export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,
     isDeepStrictEqual(run.scope,scope));
   // A file checkpoint alone cannot distinguish changed workflow inputs. Never
   // replay an offer against a different signed boundary or step policy.
-  if(action==="offer")check(isDeepStrictEqual(run.steps,steps));
+  if(action==="offer")check(isDeepStrictEqual(run.steps,steps) && isDeepStrictEqual(run.workflow,workflow));
   if(action==="accept" && run.phase==="offered"){
     core.apply({...key,...target,kind:"accept",operation:"take-"+evidence,version:prior.version,
       epoch:scope.epoch,checkpoint,base:baseSha});
@@ -123,7 +129,7 @@ export function acceptReturn(db:DatabaseSync,core:WorkContinuity,taskId:string,v
   // Keep the original initial cursor. Returning must not re-enable cancellation
   // or allow a previous grant/receipt to be replayed under the new owner.
   const updated:Run={scope,owner,checkpoint,current:checkpoint,evidence,version,phase:"received",
-    initial:r.initial,cursor:r.cursor,steps:r.steps.map((s,i)=>({...s,completed:i<r.cursor}))};
+    workflow:r.workflow,initial:r.initial,cursor:r.cursor,steps:r.steps.map((s,i)=>({...s,completed:i<r.cursor}))};
   save(db,updated);
   return updated;
 }
@@ -205,8 +211,10 @@ export function resumeTransfer(db:DatabaseSync,taskId:string,evidence:string,a:R
   // steps beyond the next one. Do not send provider/account metadata.
   const workflowSha256=createHash("sha256").update(JSON.stringify([
     "negi-t35-workflow/1",r.scope.pin.config,r.scope.baseSha,r.checkpoint,
-    r.steps.map(s=>[s.id,s.completed,s.access])
+    r.steps.map(s=>[s.id,s.completed,s.access]),...(r.workflow?[r.workflow.hash]:[])
   ])).digest("hex");
+  const workflow=r.workflow && parseWorkflowTemplate(r.workflow);
   return {phase:r.phase,version:r.version,checkpoint:r.current,epoch:h.epoch,workflowSha256,
+    ...(workflow?{workflow,access:r.steps.map(s=>s.access)}:{}),
     completed:r.steps.slice(0,r.cursor).map(s=>s.id),next:r.steps[r.cursor]??null};
 }

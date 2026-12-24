@@ -266,9 +266,9 @@ export class Participants {
   }
 
   transferExecution(scope:HandoffScope, owner:{host:string;agent:string}, checkpoint:string,
-      evidence:string, action:"offer"|"accept",steps?:Step[],peer?:string) {
+      evidence:string, action:"offer"|"accept",steps?:Step[],peer?:string,workflow?:import("../orchestration/executionAssignment.ts").WorkflowTemplateVersion) {
     const core=this.transferCore();
-    return this.atomic(()=>transfer(this.db,core,scope,owner,checkpoint,evidence,action,steps,peer));
+    return this.atomic(()=>transfer(this.db,core,scope,owner,checkpoint,evidence,action,steps,peer,workflow));
   }
 
   transferStatus(taskId:string){return transferState(this.db,taskId);}

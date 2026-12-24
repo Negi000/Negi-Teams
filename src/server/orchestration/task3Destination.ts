@@ -1,7 +1,10 @@
 // Registration is local, immutable for the lifetime of the service. Browser
-// actions select the current ledger step, never a path, command or new content.
+// A local editor can propose text for the current write step, never a path or command.
 import {randomUUID} from "node:crypto";
-import {isAbsolute} from "node:path";
+import {isAbsolute,join} from "node:path";
+import {parseWorkflowTemplate} from "./executionAssignment.ts";
+import {orderedWorkflowSteps} from "./task3Workflow.ts";
+import {readHandoffText} from "./task3WorktreeGit.ts";
 import {z} from "zod";
 import {receiveTransfer,resumeRequest,type Destination} from "./task3Transfer.ts";
 import {executeResume,previewResume,recoverResume,requestResumeReview} from "./task3Resume.ts";
@@ -10,6 +13,7 @@ import {proposalApproval,proposalFor,reviewPath} from "./transferProposal.ts";
 const step=z.strictObject({id:z.string().min(1),path:reviewPath,expected:z.string(),replaceWith:z.string().optional()});
 const entry=z.strictObject({step,receipt:z.string().refine(isAbsolute)});
 const registration=z.looseObject({
+  receiptRoot:z.string().refine(isAbsolute).optional(),file:reviewPath.optional(),
   repository:z.string().refine(isAbsolute),checkout:z.string().refine(isAbsolute),hooksRoot:z.string().refine(isAbsolute),
   hostname:z.string().min(1),port:z.number().int().positive(),expires:z.number().int().positive(),
   ca:z.string().refine(isAbsolute),cert:z.string().refine(isAbsolute),key:z.string().refine(isAbsolute),
@@ -20,39 +24,64 @@ const registration=z.looseObject({
     target:z.strictObject({host:z.string(),agent:z.string()}),allowedPaths:z.array(z.string())})
 });
 const action=z.strictObject({registration:z.string().uuid(),
-  operation:z.enum(["receive","status","request","execute","recover"]),
+  operation:z.enum(["receive","status","prepare","request","execute","recover"]),
+  replacement:z.string().refine(s=>Buffer.byteLength(s)<=65536 && !s.includes("\0") &&
+    Buffer.from(s).toString("utf8")===s).optional(),
   approval:z.string().regex(/^[0-9a-f]{64}$/).optional(),version:z.number().int().positive().optional()});
 
 export function createDestination(input:unknown,held:()=>boolean=()=>false){
-  const {steps,step:single,receipt,...config}=registration.parse(structuredClone(input));
+  const {steps,step:single,receipt,receiptRoot,file,...config}=registration.parse(structuredClone(input));
   if(steps!==undefined && (single!==undefined||receipt!==undefined))throw Error("Ambiguous destination");
-  const entries=z.array(entry).min(1).parse(steps??[{step:single,receipt}]);
+  const c:Destination=config;
+  const target=file??(c.scope.allowedPaths.length===1?c.scope.allowedPaths[0]:undefined);
+  if(file && !receiptRoot)throw Error("File selection requires plan mode");
+  if(receiptRoot && (steps!==undefined||single!==undefined||receipt!==undefined||!target||
+    !reviewPath.safeParse(target).success||!c.scope.allowedPaths.some(p=>target===p||target.startsWith(p+"/"))))
+    throw Error("Expected a single local file within the approved scope");
+  const entries=receiptRoot?[]:z.array(entry).min(1).parse(steps??[{step:single,receipt}]);
   if(new Set(entries.map(x=>x.step.id)).size!==entries.length ||
     new Set(entries.map(x=>x.receipt)).size!==entries.length)throw Error("Duplicate destination");
-  const c:Destination=config;
   const {taskId,project}=c.scope.pin;
   const info={registration:randomUUID(),taskId,project,host:c.scope.target.host,agent:c.scope.target.agent,expires:c.expires};
   let busy=false;
+  let draft:{version:number;replacement:string}|undefined;
   async function run(raw:unknown){
     const a=action.parse(raw);
+    if((a.operation==="prepare")!==(a.replacement!==undefined))throw Error("Unexpected edit");
     if(busy || held() || a.registration!==info.registration || Date.now()>=c.expires)throw Error("Destination held");
     busy=true;
     try{
       if(a.operation==="receive")return await receiveTransfer(c);
       const remote=await resumeRequest(c,"preview");
-      const progress={phase:remote.phase,version:remote.version,completed:remote.completed,next:remote.next?.id??null};
-      const local=entries.find(x=>x.step.id===progress.next);
-      if(a.operation==="status" && (remote.phase!=="received" || !local))return progress;
-      if(!local || held())throw Error("No registered step");
-      const cfg={...c,...local};
+      const plan=remote.workflow?orderedWorkflowSteps(parseWorkflowTemplate(remote.workflow))
+        .map((s,i)=>({...s,access:remote.access[i]})):undefined;
+      const progress={phase:remote.phase,version:remote.version,completed:remote.completed,next:remote.next?.id??null,plan};
+      const registered=entries.find(x=>x.step.id===progress.next);
+      const index=remote.completed.length;
+      const automatic=receiptRoot && target && plan && plan[index]?.id===progress.next &&
+        plan[index].access===remote.next.access &&
+        plan.slice(0,index).every((step,i)=>step.id===remote.completed[i]);
+      if(a.operation==="status" && (remote.phase!=="received" || (!registered && !automatic)))return progress;
+      if((!registered && !automatic)||held())throw Error("No registered step");
+      const version=remote.phase==="claimed"?remote.version-1:remote.version;
+      // Claiming increments the version once. Recovery must locate the pre-claim receipt.
+      const receipt=registered?.receipt??join(receiptRoot!,taskId+"-"+c.scope.epoch+"-"+version+".json");
       if(a.operation==="recover"){
         if(remote.phase!=="claimed"||remote.version!==a.version)throw Error("Not pending");
-        return await recoverResume(cfg);
+        return await recoverResume({...c,receipt});
       }
       if(remote.phase!=="received")throw Error("No pending step");
+      const editable=!!automatic && remote.next.access==="workspace-write";
+      const step=registered?.step??{id:progress.next,path:target!,expected:await readHandoffText(c.checkout,target!),
+        ...(editable && draft && draft.version===version?{replaceWith:draft.replacement}:{})};
+      const cfg={...c,receipt,step};
+      if(editable && step.replaceWith===undefined && a.operation!=="status" && a.operation!=="prepare")
+        throw Error("Edit not prepared");
       if(a.operation==="execute"){
         if(!a.approval || a.version!==remote.version)throw Error("Missing approval");
-        return await executeResume(cfg,a.approval);
+        const result=await executeResume(cfg,a.approval);
+        draft=undefined;
+        return result;
       }
       if(a.operation==="request"){
         if(!a.approval||a.version!==remote.version)throw Error("Preview changed");
@@ -62,7 +91,17 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false){
       const preview=await previewResume(cfg);
       const p=proposalFor(preview);
       if(p.version!==remote.version)throw Error("Transfer changed");
-      return {...progress,approval:proposalApproval(taskId,remote,p),step:local.step};
+      const approval=proposalApproval(taskId,remote,p);
+      if(a.operation==="prepare"){
+        if(!editable || a.version!==version || a.approval!==approval || a.replacement===undefined)
+          throw Error("Edit not allowed");
+        const edited={...step,replaceWith:a.replacement};
+        const updated=proposalFor(await previewResume({...cfg,step:edited}));
+        if(updated.version!==version)throw Error("Transfer changed");
+        draft={version,replacement:a.replacement};
+        return {...progress,approval:proposalApproval(taskId,remote,updated),step:edited,editable};
+      }
+      return {...progress,approval,step,editable};
     }finally{busy=false;}
   }
   return {info,run};

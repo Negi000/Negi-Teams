@@ -15,7 +15,7 @@ function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 resume held");}
 const absent=async(path:string)=>lstat(path).then(()=>false,(e:NodeJS.ErrnoException)=>{
   if(e.code==="ENOENT")return true;throw e;
 });
-async function storage(c:Local){
+async function storage(c:Destination & {receipt:string}){
   check(isAbsolute(c.receipt)&&resolve(c.receipt)===c.receipt&&await realpath(dirname(c.receipt))===dirname(c.receipt));
   for(const dir of [c.checkout,c.repository,c.hooksRoot]){
     const p=relative(await realpath(dir),c.receipt);
@@ -102,7 +102,7 @@ export async function executeResume(input:Local,approved:string){
   return recoverResume(c);
 }
 
-export async function recoverResume(input:Local){
+export async function recoverResume(input:Destination & {receipt:string}){
   const c=structuredClone(input);
   await storage(c);
   // A write may have reached disk just before the receipt was created.

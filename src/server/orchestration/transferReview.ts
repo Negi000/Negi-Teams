@@ -32,6 +32,7 @@ export function stageReview(db:DatabaseSync,preview:Awaited<ReturnType<typeof pr
   const r=transferState(db,s.task);
   check(r && r.phase==="received" && !grant(db,s.task,r.version));
   const remote=resumeTransfer(db,s.task,r.evidence,{action:"preview"});
+  check("next" in remote);
   const {pin,target,baseSha,allowedPaths}=r.scope;
   check(s.task===pin.taskId && s.config===pin.config && s.revision===pin.revision &&
     s.base===baseSha && isDeepStrictEqual(s.host,target) && isDeepStrictEqual(s.remote,remote));
@@ -60,6 +61,7 @@ export function requestReview(db:DatabaseSync,taskId:string,evidence:string,p:Pr
   check(db.isTransaction && r && r.phase==="received" && r.version===p.version &&
     p.expires>Date.now() && !grant(db,taskId,r.version));
   const remote=resumeTransfer(db,taskId,evidence,{action:"preview"});
+  check("next" in remote);
   const {path,before,after}=p;
   check(remote.next && r.scope.allowedPaths.some(root=>path===root||path.startsWith(root+"/")));
   if(after===null)check(p.result===r.current);
@@ -101,6 +103,7 @@ export function authorizeReview(db:DatabaseSync,core:WorkContinuity,authority:st
     .get(taskId,version,ticket,approval);
   check(pending && Number(pending.expires)>Date.now());
   const remote=resumeTransfer(db,taskId,r.evidence,{action:"preview"});
+  check("next" in remote);
   const result=String(pending.result);
   const body=JSON.stringify({action:"resume-once",channel:"management",at:Date.now(),taskId,version,ticket,
     approval,result,authority,draft:r.scope.pin.draftId,target:r.scope.target,remote,metadata:JSON.parse(String(pending.metadata))});
