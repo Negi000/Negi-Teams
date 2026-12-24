@@ -435,6 +435,8 @@ function officialPanel(plan){
       add(result,'strong',r.model+' ／ '+r.effort);
       add(result,'p','基準コミット　'+r.baseSha);
       add(result,'p','変更範囲　'+r.allowedPaths.join('、'));
+      add(result,'p',r.githubUrl?'GitHub送信先候補　'+r.githubUrl+'（接続・書き込み権限は未確認）':
+        'GitHub送信先を確認できません。ローカル作業は可能です。プッシュするには元リポジトリの origin の取得先と送信先を同じGitHub URLに設定してください。');
       add(result,'p','上限　'+r.maxAttempts+'回 ／ '+r.timeLimitMinutes+'分');
       const list=add(result,'ol','');
       for(const step of r.implementationPlan)add(list,'li',step);

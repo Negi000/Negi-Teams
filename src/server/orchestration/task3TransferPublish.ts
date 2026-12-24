@@ -13,6 +13,18 @@ export type Publication="publication"|"commit"|"remote"|"push";
 function check(ok:unknown):asserts ok{if(!ok)throw Error("Transfer publication held");}
 const oid=/^[0-9a-f]{40}$/;
 const github=/^(?:https:\/\/github\.com\/|git@github\.com:)[A-Za-z0-9-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
+// Local configuration only. Re-read at publication, never trust a UI preview.
+export async function githubDestination(repository:string){
+  const git=async(...args:string[])=>(await promisify(execFile)("git",[...VERSIONED_GIT_READ_OPTIONS,...args],{
+    cwd:repository,env:versionedGitReadEnvironment(),timeout:5000,windowsHide:true,encoding:"utf8"
+  })).stdout.trim();
+  try{
+    if(!(await git("remote")).split("\n").includes("origin"))return null;
+    if((await git("config","--name-only","--list")).split("\n").some(k=>/^url\..*\.(push)?insteadof$/i.test(k)))return null;
+    const url=await git("remote","get-url","--push","--all","origin");
+    return github.test(url)&&await git("remote","get-url","--all","origin")===url?url:null;
+  }catch{return null;}
+}
 export async function publishTransfer(input:{
   operation:Publication;previewSha256?:string;taskId:string;receiptSha256:string;application:string;
   proofs:HumanReviewProofStore;runId:string;repository:string;dir:string;checkout:string;
@@ -86,15 +98,11 @@ export async function publishTransfer(input:{
   }else check(operation!=="commit");
   check(local()===ref+" "+commit);
   const committed={branch,base,message,author,files,commit};
-  function destination(){
-    if(git(["config","--name-only","--list"]).split("\n").some(k=>/^url\..*\.(push)?insteadof$/i.test(k)))return null;
-    const url=git(["remote","get-url","--push","--all","origin"]);
-    return github.test(url)&&git(["remote","get-url","--all","origin"])===url?url:null;
-  }
-  const url=git(["remote"]).split("\n").includes("origin")?destination():null;
+  const destination=()=>githubDestination(repository);
+  const url=await destination();
   const pin=hash({binding,commit,url});
   if(operation==="publication"||operation==="commit")return {...committed,status:"committed",url,previewSha256:pin};
-  check(url && destination()===url);
+  check(url && await destination()===url);
   // Do not let a second URL rewrite redirect a literal, reviewed URL.
   check(git(["ls-remote","--get-url",url])===url);
   const network=async(args:string[])=>{
@@ -112,7 +120,7 @@ export async function publishTransfer(input:{
   if(!await remote()){
     if(operation==="remote")return {...committed,status:"push_ready",url,previewSha256:pushPin};
     await validate();
-    check(destination()===url&&local()===ref+" "+commit);
+    check(await destination()===url&&local()===ref+" "+commit);
     // An empty expected old ID means create only, even if a branch appears
     // after ls-remote. No existing tip may be advanced or replaced.
     await network(["push","--force-with-lease="+ref+":","--no-force","--no-follow-tags","--recurse-submodules=no",url,commit+":"+ref]);

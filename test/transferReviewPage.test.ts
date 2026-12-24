@@ -102,7 +102,7 @@ test("official review stays local, checks the selected receipt and does not auth
       review:async input=>{
         calls++;
         assert.deepEqual(input,row);
-        return {...row,executionAuthorized:false,allowedPaths:["a"],implementationPlan:["[edit] change"],
+        return {...row,githubUrl:null,executionAuthorized:false,allowedPaths:["a"],implementationPlan:["[edit] change"],
           model:"example",effort:"medium",settingsHash:"c".repeat(64),baseSha:"b".repeat(40),maxAttempts:1,timeLimitMinutes:10};
       }
     }});
@@ -170,4 +170,25 @@ test("official registration requires confirmation and posts only displayed hashe
   panel({},state,button,{...pin,canApprove:true,registered:true,executionAvailable:true,configSha256:"d".repeat(64)});
   assert.ok(!controls.some(el=>el.tag==="button"));
   assert.equal(controls.find(el=>el.tag==="a").href,"/task-plans/v3?id="+pin.requestId);
+});
+
+test("official review distinguishes a missing GitHub destination from an unverified candidate",async()=>{
+  const script=developmentPage.split("<script>")[1].split("</script>")[0];
+  const plan={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};
+  for(const githubUrl of [null,"https://github.com/example/trial.git"]){
+    const controls:any[]=[];
+    const panel=runInNewContext(script.slice(script.indexOf("function officialPanel"),script.indexOf("async function load()"))+";officialPanel",{
+      main:{},api:"/api/planning/development",
+      add:(_:unknown,tag:string,textContent:string)=>{const el={tag,textContent,replaceChildren(){}};controls.push(el);return el;},
+      fetch:async(url:string)=>{
+        assert.equal(url,"/api/planning/development/official-review");
+        return {ok:true,json:async()=>({...plan,githubUrl,executionAuthorized:false,allowedPaths:["a"],implementationPlan:[],canPrepare:true})};
+      }
+    });
+    panel(plan);
+    await controls.find(el=>el.tag==="button").onclick();
+    const text=controls.map(el=>el.textContent).join(" ");
+    assert.match(text,githubUrl?/example\/trial.git（接続・書き込み権限は未確認）/:/GitHub送信先を確認できません/);
+    assert.match(text,/実行準備をプレビュー/);
+  }
 });

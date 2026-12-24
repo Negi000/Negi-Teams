@@ -1,3 +1,4 @@
+import {githubDestination} from "./task3TransferPublish.ts";
 import {Task3ExecutionAuthority} from "./task3ExecutionAuthority.ts";
 import {Task3PreparationInputs} from "./task3PreparationInputs.ts";
 import {TaskExecutionAssignmentPreparation} from "./taskExecutionAssignmentPreparation.ts";
@@ -133,8 +134,10 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
       };
       await current();
       const result=await issuer.reviewForPreparation(projectId,requestId,receiptSha256);
+      const repository=(await project.current())?.projects.find(p=>p.id===projectId)?.preview.settings.repository;
+      const githubUrl=repository?await githubDestination(repository):null;
       await current();
-      return {...result,...(canPrepare?.() && {canPrepare:true})};
+      return {...result,githubUrl,...(canPrepare?.() && {canPrepare:true})};
     }
   };
 }

@@ -750,3 +750,24 @@ test("local development intake requires the operator, same origin, catalog and u
   assert.equal(rows[0].agent,"端末管理者");
   assert.match(db.claimDevelopment(String(rows[0].taskId),"walk",1,"auth","choice").text,/edit/);
 });
+
+test("plan review only shows a single matching GitHub origin and never contacts it",async t=>{
+  const {githubDestination}=await import("../src/server/orchestration/task3TransferPublish.ts");
+  const {source:{repository},git}=await fixture(t);
+  const url="https://github.com/example/trial.git";
+  assert.equal(await githubDestination(repository),null);
+  git(repository,"remote","add","origin",url);
+  assert.equal(await githubDestination(repository),url);
+  git(repository,"remote","set-url","--push","origin","git@github.com:example/other.git");
+  assert.equal(await githubDestination(repository),null);
+  git(repository,"remote","set-url","--push","origin",url);
+  git(repository,"remote","set-url","--add","--push","origin",url);
+  assert.equal(await githubDestination(repository),null);
+  git(repository,"config","--unset-all","remote.origin.pushurl");
+  git(repository,"remote","set-url","origin","https://user:private@github.com/example/trial.git");
+  assert.equal(await githubDestination(repository),null);
+  git(repository,"remote","set-url","origin","git@github.com:example/trial.git");
+  assert.equal(await githubDestination(repository),"git@github.com:example/trial.git");
+  git(repository,"config","url.https://example.invalid/.insteadOf","https://github.com/");
+  assert.equal(await githubDestination(repository),null);
+});
