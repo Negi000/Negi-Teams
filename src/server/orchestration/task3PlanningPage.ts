@@ -81,7 +81,7 @@ export function task3PlanningPageHtml(followUp?: Task3FollowUpContext,
     "参照元を開けない間も、このタブに保存した受付の状態を確認できます。" :
     "依頼を送ると、保存済みの担当が計画案をまとめます。計画案を保存することと、Taskの実行を承認することは別の操作です。"}</p></div></div>
 ${reuse ? `<div id="tp-project-flow">${task3ProjectFlowHtml({ projectId: reuse.projectId, requestId: reuse.requestId, stage: "request" })}</div>` : '<p><a href="/task-plans/v3">← ホームへ</a></p>'}
-${view.mobile ? "" : '<p><a href="/planning/development">参加者からの正式な開発依頼</a></p>'}
+${view.mobile ? "" : '<p><a href="/planning/development">正式な開発依頼を作成・確認</a></p>'}
 <p id="tp-state" class="tp-state" role="status" aria-live="polite" data-tone="neutral">保存状態を確認しています。</p>
 ${view.bridgeStatusOnly ? `<p><a href="/file-bridge?task=${encodeURIComponent(view.bridgeStatusOnly.taskId)}">資料タスクへ戻る</a></p>` : ""}
 ${liveStatusOnly ? `<p><a href="/task-plans/v3?id=${encodeURIComponent(liveStatusOnly.taskId)}">元のTask3を開く</a></p>` : ""}

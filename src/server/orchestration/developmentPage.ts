@@ -401,6 +401,11 @@ async function load(){
     }
     for(const r of rows){
       const box=add(main,'article','');
+      if(r.planningId && typeof location!=="undefined" && location.hash==="#plan-"+encodeURIComponent(r.planningId)){
+        box.id="plan-"+r.planningId;
+        box.style.borderColor="#146453";
+        requestAnimationFrame(()=>box.scrollIntoView({block:"start"}));
+      }
       add(box,'strong',r.project+' ／ '+r.agent+' ／ 第'+r.revision+'版');
       add(box,'p','目的　'+r.goal+'\\n対象外　'+r.later+'\\n受入条件　'+r.success);
       const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:'計画受付を照合中',closed:'計画受付終了'};
@@ -430,7 +435,7 @@ async function load(){
       }
       if(r.state!=='pending')continue;
       const choices=catalog?.projects.find(p=>p.id===r.project)?.choices.filter(c=>!c.handoffRequired);
-      if(!authority||!catalog.available||!choices?.length){add(box,'p','この案件の計画担当を利用できません。');continue;}
+      if(!authority||!catalog?.available||!choices?.length){add(box,'p','この案件の計画担当を利用できません。');continue;}
       const select=add(box,'select','');select.setAttribute('aria-label','計画担当');
       for(const c of choices)add(select,'option',[c.role,c.model,c.effort,'設定版'+c.version].join(' ／ ')).value=c.id;
       const button=add(box,'button','計画作成を依頼');

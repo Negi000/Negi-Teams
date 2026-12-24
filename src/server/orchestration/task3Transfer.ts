@@ -30,6 +30,10 @@ async function credentials(c:Pick<Common,"ca"|"cert"|"key">){
 }
 const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
 
+export function transferEvidence(c:Pick<Offer,"owner"|"checkpoint"|"peerSha256">){
+  return sha(JSON.stringify(["negi-transfer/1",c.owner.host,c.owner.agent,c.checkpoint,c.peerSha256]));
+}
+
 export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
     Partial<Pick<Participants,"requestTransferReview">>,
     host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff">>){
@@ -41,7 +45,7 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
       typeof v==="string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v)));
   live(c);
   const tls=await credentials(c);
-  const evidence=sha(JSON.stringify(["negi-transfer/1",c.owner.host,c.owner.agent,c.checkpoint,c.peerSha256]));
+  const evidence=transferEvidence(c);
   let busy=false,closed=false;
   const server=createServer({...tls,requestCert:true,handshakeTimeout:5000,requestTimeout:10000,
     headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{

@@ -3,7 +3,7 @@ import {z} from "zod";
 import type {Participants} from "../participants/store.ts";
 import type {Task3ExecutionHost} from "./task3ExecutionHost.ts";
 import {createDestination,discoveredOffer,type LocalDestination} from "./task3Destination.ts";
-import {discoverTransfer,serveTransfer} from "./task3Transfer.ts";
+import {discoverTransfer,serveTransfer,transferEvidence} from "./task3Transfer.ts";
 import {reviewPath} from "./transferProposal.ts";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
@@ -63,7 +63,7 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
       const pin={taskId,planningId,generation,authority,project:c.project,revision:Number(row.revision),
         draftId:String(row.draftId),config:String(row.config),approval:String(row.approval)};
       const {repositoryId,target}=c;
-      if(prior)check(!prior.verified?.acceptedAt && ["offered","received","claimed","review"].includes(prior.phase)
+      if(prior)check(prior.evidence===transferEvidence({...c,checkpoint:prior.checkpoint}) && !prior.verified?.acceptedAt && ["offered","received","claimed","review"].includes(prior.phase)
         && prior.scope.pin.generation===generation && prior.scope.repositoryId===repositoryId &&
         prior.scope.target.host===target.host && prior.scope.target.agent===target.agent &&
         prior.owner.host===c.owner.host && prior.owner.agent===c.owner.agent);

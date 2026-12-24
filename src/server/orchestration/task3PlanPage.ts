@@ -450,6 +450,11 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
       }
       if(execution?.canStart)makeButton(execution.resumable?"次の工程から再開":"実行を開始",startExecution,true).disabled=disabled;
       else if(!mobile&&execution?.phase==="ready"&&(!startHold||startHold.startsWith("connection-"))){const link=document.createElement("a");link.href="/codex-connection";link.className="md-tonal";link.textContent="Codex接続を確認";actions.append(link);}
+      if(!mobile&&execution?.resumable&&view.planningReceipt){
+        const link=document.createElement("a");
+        link.href="/planning/development#plan-"+encodeURIComponent(view.planningReceipt.requestId);
+        link.className="md-tonal";link.textContent="開発依頼で端末の引き継ぎを確認";actions.append(link);
+      }
       if(execution?.canVerify)makeButton("固定検証を実行",()=>postExecution("verify",view.configSha256,202),true).disabled=disabled;
       if(execution?.phase==="needs-reconciliation"&&hashPresent(execution.recoverySha256))
         makeButton("保存済みの結果を照合する",()=>postExecution("reconcile",execution.recoverySha256,200),true).disabled=disabled;
