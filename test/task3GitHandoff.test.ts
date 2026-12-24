@@ -723,8 +723,10 @@ test("local development intake requires the operator, same origin, catalog and u
   const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
   const {createServer}=await import("node:http");
   const db=new Participants(":memory:");
+  let hold:string|null=null;
+  const choice="a".repeat(64);
   const handler=createTask3PlanningHttp({authorityId:async()=>"auth",
-    catalog:async()=>({available:true,projects:[{id:"walk",choices:[]}]} as any),
+    catalog:async()=>({available:!hold,unavailableReason:hold,projects:[{id:"walk",choices:[{id:choice,handoffRequired:false}]}]} as any),
     submit:async()=>{throw Error("creation cannot start a model");},status:async()=>null},
     {token:"operator"},undefined,undefined,undefined,undefined,()=>db);
   const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
@@ -749,6 +751,25 @@ test("local development intake requires the operator, same origin, catalog and u
   assert.equal(rows[0].state,"pending");
   assert.equal(rows[0].agent,"端末管理者");
   assert.match(db.claimDevelopment(String(rows[0].taskId),"walk",1,"auth","choice").text,/edit/);
+
+  const endpoint=origin+"/api/planning/development";
+  const headers={cookie:"ebi_auth=operator",origin,"content-type":"application/json","x-negi-planning-authority":"auth"};
+  const view=async()=>await (await fetch(endpoint,{headers})).json();
+  const offline={requestId:crypto.randomUUID(),goal:"save offline"};
+  for(hold of ["storage-held","host-held","runtime-held","busy"]){
+    assert.equal((await view()).canCreate,false);
+    assert.equal((await submit({},offline)).status,409);
+  }
+  hold="subscription-held";
+  assert.equal((await view()).canCreate,true);
+  assert.equal((await submit({},{...offline,project:"other"})).status,409);
+  assert.equal((await submit({},offline)).status,200);
+  assert.equal((await submit({},offline)).status,409);
+  const saved=db.listDevelopment().find(r=>r.goal===offline.goal)!;
+  assert.equal((await fetch(endpoint,{method:"POST",headers,body:JSON.stringify({
+    taskId:saved.taskId,revision:1,project:"walk",selectionId:choice})})).status,409);
+  hold=null;
+  assert.equal((await view()).rows.find((r:{taskId:string})=>r.taskId===saved.taskId).state,"pending");
 });
 
 test("plan review only shows a single matching GitHub origin and never contacts it",async t=>{

@@ -545,7 +545,11 @@ async function load(){
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
     for(const plan of plans||[])officialPanel(plan);
-    if(canCreate&&catalog?.available&&catalog.projects?.length)requestForm(catalog,authority);
+    if(canCreate&&catalog?.projects?.length){
+      if(catalog.unavailableReason==='subscription-held')
+        add(main,'p','Codexの接続を確認できません。依頼は保存できます。接続後に画面を更新し、「計画作成を依頼」を押してください。自動では送信されません。');
+      requestForm(catalog,authority);
+    }
     if(destination)destinationPanel(destination);
     else if(peer?.mode==='receive'){
       const find=add(main,'article','');

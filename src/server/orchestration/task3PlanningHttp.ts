@@ -16,6 +16,11 @@ import { maxTask3BridgeImageBytes, maxTask3BridgeInputBytes, parseTask3PlanningR
 import { parseTask3MobileProgress } from "../../shared/task3MobileProgress.ts";
 import { parseMobileExecutionDetail, parseMobileProcessExit, parseMobileStartupStage, type Task3MobileProgressDetail } from "./task3MobileProgress.ts";
 
+// Intake only saves a pending request. Dispatch still requires an available planner.
+function acceptsLocalRequest(catalog: Awaited<ReturnType<Task3PlanningService["catalog"]>>) {
+  return catalog.available || catalog.unavailableReason === "subscription-held";
+}
+
 type Service = Pick<Task3PlanningService, "catalog" | "submit" | "status"> & Partial<Pick<Task3PlanningService, "closeMissing" | "authorityId" | "overview">>;
 function json(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -136,7 +141,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           if(url.pathname.endsWith("/create")){
             const catalog=await service.catalog();
             const {project}=z.object({project:z.string()}).parse(input);
-            if(!catalog.available||!catalog.projects.some(p=>p.id===project))throw Error();
+            if(!acceptsLocalRequest(catalog)||!catalog.projects.some(p=>p.id===project))throw Error();
             json(res,200,store.submitLocalDevelopment(input));
           }else{
             if(!pair||peer?.mode!=="send")throw Error();
@@ -233,7 +238,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           const catalog=await service?.catalog().catch(() => null) ?? null;
           const rows=store.listDevelopment().map(row=>authority && row.phase==="completed"
             ? {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer:store.transferReview(String(row.taskId),authority)} : row);
-          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,canCreate:operator&&!!authority,transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
+          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});
