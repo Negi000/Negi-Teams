@@ -138,6 +138,27 @@ test("offline operator CLI passes bytes only by a separate packet and refuses ov
   assert.deepEqual(run("restore",checkpoint,packet),{checkpoint,files:1,executionAuthorized:false});
 });
 
+test("handoff exposes only recognized Codex model and effort from the signed editor",async()=>{
+  const {projectHandoffContext}=await import("../src/server/orchestration/task3HandoffContext.ts");
+  const {TASK3_NATIVE_CODEC}=await import("../src/server/orchestration/task3NativePolicy.ts");
+  const {TASK3_PLANNER_CODEC}=await import("../src/server/orchestration/codexExecutionCatalog.ts");
+  function project(profile:Record<string,unknown>){
+    const role={id:"editor"};
+    const assignment={roles:[{definition:role,binding:{profile:{model:"gpt-6.1-sol",parameters:{effort:"medium"},
+      accountRef:"private-account",...profile}}}],workflow:{hash:"workflow",steps:[{id:"edit",role,contextFrom:[]}]}};
+    const input={source:{objective:"guide",acceptance:["check"]},config:{configSha256:"config",assignment}};
+    const output=projectHandoffContext(input as any,"edit",new Map());
+    assert(!JSON.stringify(output).includes("private-account"));
+    return [output.model,output.effort];
+  }
+  for(const codec of [TASK3_NATIVE_CODEC,TASK3_PLANNER_CODEC]){
+    assert.deepEqual(project(codec),["gpt-6.1-sol","medium"]);
+    for(const override of [{adapterId:"other"},{adapterVersion:"future"},{providerId:"other"},
+      {parameters:{}},{parameters:{effort:"medium",extra:true}}])
+      assert.deepEqual(project({...codec,...override}),[null,null]);
+  }
+});
+
 test("mTLS pull, interrupted receipt, durable source fencing and verified restart",async t=>{
   const {serveTransfer,receiveTransfer}=await import("../src/server/orchestration/task3Transfer.ts");
   const {Participants}=await import("../src/server/participants/store.ts");
@@ -207,7 +228,7 @@ esac
   const {projectHandoffContext}=await import("../src/server/orchestration/task3HandoffContext.ts");
   const fixtureContext={source:{objective:"edit file",acceptance:["confirmed"],secret:"not forwarded"},
     config:{configSha256:scope.pin.config,assignment:{workflow,roles:[{definition:{id:"role-check"},binding:{profile:{}}},{definition:{id:"role-edit"},binding:{profile:{
-      adapterId:"codex-app-server",providerId:"openai",adapterVersion:"negi-codex-adapter.1",model:"gpt-6.3-astra",
+      adapterId:"codex-app-server",providerId:"openai",adapterVersion:"negi-codex-task3.1",model:"gpt-6.3-astra",
       parameters:{effort:"medium"},accountRef:"not forwarded"}}}]}}} as any;
   const evidence=new Map<string,any>([
     ["inspect",{outcome:{status:"completed",outputs:[{name:"note",text:"edit the sample"}]},outputRef:"not forwarded"}],

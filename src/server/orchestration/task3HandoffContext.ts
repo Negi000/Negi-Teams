@@ -1,5 +1,7 @@
 // Only the signed outputs explicitly referenced by this workflow step may
 // cross the transfer connection. Never serialize a journal or a role binding.
+import {TASK3_PLANNER_CODEC} from "./codexExecutionCatalog.ts";
+import {TASK3_NATIVE_CODEC} from "./task3NativePolicy.ts";
 import {z} from "zod";
 import {createHash} from "node:crypto";
 import type {Task3WorktreeSource} from "./task3ExecutionAuthority.ts";
@@ -20,7 +22,10 @@ export function projectHandoffContext({config,source}:Pick<Task3WorktreeSource,"
   const role=assignment.roles.find(r=>r.definition.id===step?.role.id);
   if(!role||!step||evidence.has(id))throw Error("Step unavailable");
   const profile=role.binding.profile;
-  const codex=profile.adapterId==="codex-app-server"&&profile.providerId==="openai"&&profile.adapterVersion==="negi-codex-adapter.1"&&
+  // The signed editor uses the native execution profile. Earlier handoffs
+  // used the planner profile. Only forward settings the Pi can reproduce.
+  const codex=[TASK3_NATIVE_CODEC,TASK3_PLANNER_CODEC].some(codec=>
+    profile.adapterId===codec.adapterId&&profile.providerId===codec.providerId&&profile.adapterVersion===codec.adapterVersion)&&
     typeof profile.parameters.effort==="string"&&Object.keys(profile.parameters).length===1;
   return handoffContext.parse({config:config.configSha256,workflow:assignment.workflow.hash,
     step:id,role:role.definition.id,objective:source.objective,acceptance:source.acceptance,
