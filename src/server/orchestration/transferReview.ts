@@ -82,7 +82,7 @@ export function reviewStatus(db:DatabaseSync,taskId:string,authority:string){
   const r=transferState(db,taskId);
   if(!r || r.scope.pin.authority!==authority)return;
   const {version,phase,steps,cursor,scope}=r;
-  const status={version,phase,from:r.owner,to:scope.target,completed:steps.slice(0,cursor).map(s=>s.id),
+  const status={version,phase,...(r.verified?{verified:r.verified}:{}),from:r.owner,to:scope.target,completed:steps.slice(0,cursor).map(s=>s.id),
     next:steps[cursor]?.id??null,checkpoint:r.current};
   if(phase!=="received"||!r.initial)return status;
   const active=grant(db,taskId,version);

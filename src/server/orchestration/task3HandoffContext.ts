@@ -13,7 +13,8 @@ export const handoffContext=z.strictObject({
 });
 
 export function projectHandoffContext({config,source}:Pick<Task3WorktreeSource,"config"|"source">,id:string,
-    evidence:Awaited<ReturnType<Task3WorkflowJournal["completedEvidence"]>>){
+    evidence:Awaited<ReturnType<Task3WorkflowJournal["completedEvidence"]>>,
+    results:readonly import("./transferLedger.ts").StepResult[]=[]){
   const assignment=config.assignment;
   const step=assignment.workflow.steps.find(s=>s.id===id);
   const role=assignment.roles.find(r=>r.definition.id===step?.role.id);
@@ -25,6 +26,12 @@ export function projectHandoffContext({config,source}:Pick<Task3WorktreeSource,"
     step:id,role:role.definition.id,objective:source.objective,acceptance:source.acceptance,
     model:codex?profile.model:null,effort:codex?profile.parameters.effort:null,
     predecessors:step.contextFrom.map(stepId=>{
+      const local=results.find(r=>r.stepId===stepId);
+      if(local){
+        if(evidence.has(stepId))throw Error("Conflicting step results");
+        return {stepId,outputs:[{name:"handoff",text:local.changed?"承認済みの編集を反映しました。":"ファイルを照合しました。"},
+          {name:"checkpoint",text:local.checkpoint}]};
+      }
       const result=evidence.get(stepId)?.outcome;
       if(result?.status!=="completed")throw Error("Predecessor is not confirmed");
       return {stepId,outputs:result.outputs};

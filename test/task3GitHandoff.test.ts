@@ -145,6 +145,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const {X509Certificate}=await import("node:crypto");
   const {scope,source,dest,release}=await fixture(t);
   const root=join(source.repository,"..");
+  await writeFile(join(source.checkout,"src/a"),"changed\n"); // git diff --check rejects the CRLF transport fixture
   const openssl=(...args:string[])=>execFileSync("openssl",args,{cwd:root,stdio:"pipe"});
   openssl("req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=TestCA",
     "-keyout","ca.key","-out","ca.crt","-addext","basicConstraints=critical,CA:TRUE");
@@ -187,7 +188,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     })});
   const {projectHandoffContext}=await import("../src/server/orchestration/task3HandoffContext.ts");
   const fixtureContext={source:{objective:"edit file",acceptance:["confirmed"],secret:"not forwarded"},
-    config:{configSha256:scope.pin.config,assignment:{workflow,roles:[{definition:{id:"role-edit"},binding:{profile:{
+    config:{configSha256:scope.pin.config,assignment:{workflow,roles:[{definition:{id:"role-check"},binding:{profile:{}}},{definition:{id:"role-edit"},binding:{profile:{
       adapterId:"codex-app-server",providerId:"openai",adapterVersion:"negi-codex-adapter.1",model:"gpt-6.3-astra",
       parameters:{effort:"medium"},accountRef:"not forwarded"}}}]}}} as any;
   const evidence=new Map<string,any>([
@@ -195,6 +196,9 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     ["unrelated",{outcome:{status:"completed",outputs:[{name:"private",text:"not forwarded"}]}}]
   ]);
   assert.throws(()=>projectHandoffContext(fixtureContext,"edit",new Map()));
+  const {verificationPolicy}=await import("../src/server/orchestration/task3TransferVerification.ts");
+  const verification=[{requirement:"edited example",program:await realpath(process.execPath),args:["-e",
+    "if(require('node:fs').readFileSync('src/b','utf8').trim()!=='edited')process.exit(1)"],timeoutMs:10000}];
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
     {requestTransferReview(...args){
       const reply=db.requestTransferReview(...args);
@@ -206,7 +210,8 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     },transferExecution(...args){
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
-    }},{async handoffContext(_scope,id){return projectHandoffContext(fixtureContext,id,evidence);},
+    }},{async handoffContext(_scope,id,results){return projectHandoffContext(fixtureContext,id,evidence,results);},
+      async handoffPolicy(){return verificationPolicy(["edited example"],verification);},
       async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
       {id:"check",completed:false,access:"read-only"}]};}});
@@ -220,6 +225,8 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.throws(()=>createDestination({...client,file:"other/b",receiptRoot:root}));
   assert.throws(()=>createDestination({...edit,file:"src/b",receiptRoot:root}));
   let dispatches=0,selectionRef="selected";
+  const profile={active:true,project:"walk",repository:dest.repository,allowedPaths:["src"],config:{verification}};
+  assert.throws(()=>createDestination({...client,verification,file:"src/b",receiptRoot:root}));
   const newDestination=()=>createDestination({...client,file:"src/b",receiptRoot:root},()=>false,{
     status:()=>({phase:"ready",account:"chatgpt",selectedAccount:{ready:true,selectionRef}} as any),
     async suggestHandoff(input,beforeSend){
@@ -231,7 +238,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
       dispatches++;
       return "edited\n";
     }
-  });
+  },[profile]);
   const destination=newDestination();
   const localHandler=createTask3PlanningHttp(null,{token:"operator"},undefined,undefined,undefined,undefined,undefined,destination);
   const local=http((req,res)=>void localHandler(req,res,new URL(req.url!,"http://localhost")));
@@ -401,6 +408,9 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal(checkPlan.editable,false);
   assert.equal(checkPlan.step.expected,"edited\n");
   assert.equal((await localPost("prepare",{version:checkPlan.version,approval:checkPlan.approval,replacement:"bad"})).status,409);
+  const referenced=await (await localPost("context",{version:checkPlan.version,approval:checkPlan.approval})).json();
+  assert.deepEqual(referenced.context.predecessors,[{stepId:"edit",outputs:[
+    {name:"handoff",text:"承認済みの編集を反映しました。"},{name:"checkpoint",text:result.checkpoint}]}]);
   const lastPreview=await previewResume(last);
   assert.throws(()=>db.stageTransferReview(preview));
   assert.equal(await post(submit),409);
@@ -423,6 +433,36 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal((await status()).phase,"review");
   assert.equal((await status()).review,undefined);
   assert.equal(end.next,null);
+  const final={version:end.version};
+  const mismatched=createDestination({...client,file:"src/b",receiptRoot:root},undefined,undefined,
+    [{...profile,config:{verification:[{...verification[0],args:["-v"]}]}}]);
+  for(const profiles of [[{...profile,active:false}],[{...profile,allowedPaths:["other"]}],[profile,profile]]){
+    const unbound=createDestination({...client,file:"src/b",receiptRoot:root},undefined,undefined,profiles);
+    await assert.rejects(unbound.run({...final,registration:unbound.info.registration,operation:"final"}));
+  }
+  await assert.rejects(mismatched.run({...final,registration:mismatched.info.registration,operation:"final"}));
+  const reviewed=await (await localPost("final",final)).json();
+  assert.equal(reviewed.final.preview.find((x:any)=>x.path==="src/b").after,"edited\n");
+  const verify={...final,approval:reviewed.final.approval};
+  assert.equal((await localPost("verify",final)).status,409);
+  assert.equal((await localPost("verify",{...verify,commands:[]})).status,409);
+  await writeFile(join(dest.checkout,"src/b"),"changed");
+  assert.equal((await localPost("verify",verify)).status,409);
+  await writeFile(join(dest.checkout,"src/b"),"edited\n");
+  const verified=await (await localPost("verify",verify)).json();
+  assert.ok(verified.final?.verified?.digest,JSON.stringify(verified));
+  assert.equal((await localPost("verify",verify)).status,409);
+  const report=await status();
+  const accept=async(data:object,extra={})=>(await fetch(url+"/accept-transfer",{
+    method:"POST",headers:{...headers,...extra},body:JSON.stringify(data)})).status;
+  const approvalInput={taskId:scope.pin.taskId,version:report.version,digest:verified.final.verified.digest};
+  assert.equal(await accept({...approvalInput,digest:"0".repeat(64)}),409);
+  assert.equal(await accept(approvalInput,{"x-negi-planning-authority":"other"}),409);
+  assert.equal(await accept(approvalInput),200);
+  assert.equal(await accept(approvalInput),409);
+  db.close();db=new Participants(path);
+  assert.ok((await status()).verified.acceptedAt);
+  assert.equal(await readFile(join(dest.repository,"src/b"),"utf8"),"remove\n");
   await unlink(last.receipt);
   await assert.rejects(recoverResume(last)); // unchanged bytes cannot establish a completed read
   await assert.rejects(recoverResume(edit));
@@ -480,4 +520,16 @@ test("one T3 ledger accepts the edited return once and requires a fresh check gr
   const end=db.resumeTransfer(taskId,r.evidence,{action:"finish",version:6,claim:claim.claim!,result:checkpoint});
   assert.equal(end.phase,"review");
   assert.equal(end.version,7);
+});
+
+test("destination compares portable Node checks without relaxing the arguments or scope",async()=>{
+  const {verificationPolicy}=await import("../src/server/orchestration/task3TransferVerification.ts");
+  const command={requirement:"steps",program:join(tmpdir(),"pi","node"),args:["test.mjs"],timeoutMs:5000};
+  const pin=(values:Partial<typeof command>)=>verificationPolicy(["steps"],[{...command,...values}]);
+  assert.equal(pin({}),pin({program:join(tmpdir(),"win","node.exe")}));
+  assert.notEqual(pin({}),pin({program:join(tmpdir(),"other.exe")}));
+  assert.notEqual(pin({}),pin({args:["other.mjs"]}));
+  assert.notEqual(pin({}),pin({timeoutMs:9000}));
+  assert.throws(()=>pin({requirement:"different"}));
+  assert.throws(()=>pin({program:"node"}));
 });

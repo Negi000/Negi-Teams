@@ -95,6 +95,18 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       catch{json(res,409,{error:"処理を確認できません。台帳の状態を確認してください。"});}
       return true;
     }
+    if (url.pathname === root + "/development/accept-transfer") {
+      if(req.method!=="POST")json(res,405,{});
+      else if(!sameOrigin(req))json(res,403,{});
+      else try {
+        const input=z.strictObject({taskId:z.string().uuid(),version:z.number().int().positive(),
+          digest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(await body(req));
+        const authority=await service?.authorityId?.(),store=participantStore?.();
+        if(!authority || !store || req.headers["x-negi-planning-authority"]!==authority)throw Error();
+        json(res,200,store.acceptTransferResult(authority,input.taskId,input.version,input.digest));
+      }catch{json(res,409,{error:"成果の版と検証結果を確認してください。"});}
+      return true;
+    }
     if (url.pathname === root + "/development/resume") {
       if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});

@@ -15,7 +15,7 @@ function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 resume held");}
 const absent=async(path:string)=>lstat(path).then(()=>false,(e:NodeJS.ErrnoException)=>{
   if(e.code==="ENOENT")return true;throw e;
 });
-async function storage(c:Destination & {receipt:string}){
+export async function storage(c:Destination & {receipt:string}){
   check(isAbsolute(c.receipt)&&resolve(c.receipt)===c.receipt&&await realpath(dirname(c.receipt))===dirname(c.receipt));
   for(const dir of [c.checkout,c.repository,c.hooksRoot]){
     const p=relative(await realpath(dir),c.receipt);

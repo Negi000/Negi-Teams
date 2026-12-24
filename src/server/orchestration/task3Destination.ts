@@ -1,6 +1,7 @@
 // Registration is local, immutable for the lifetime of the service. Browser
 // A local editor can propose text for the current write step, never a path or command.
 import type {CodexSubscriptionConnection} from "./codexSubscription.ts";
+import {localChecks,reviewTransfer} from "./task3TransferVerification.ts";
 import {handoffContext,handoffPrompt} from "./task3HandoffContext.ts";
 import {lstat,open} from "node:fs/promises";
 import {createHash,randomUUID} from "node:crypto";
@@ -16,6 +17,7 @@ import {proposalApproval,proposalFor,reviewPath} from "./transferProposal.ts";
 const step=z.strictObject({id:z.string().min(1),path:reviewPath,expected:z.string(),replaceWith:z.string().optional()});
 const entry=z.strictObject({step,receipt:z.string().refine(isAbsolute)});
 const registration=z.looseObject({
+  verification:z.never().optional(),
   receiptRoot:z.string().refine(isAbsolute).optional(),file:reviewPath.optional(),
   repository:z.string().refine(isAbsolute),checkout:z.string().refine(isAbsolute),hooksRoot:z.string().refine(isAbsolute),
   hostname:z.string().min(1),port:z.number().int().positive(),expires:z.number().int().positive(),
@@ -27,14 +29,16 @@ const registration=z.looseObject({
     target:z.strictObject({host:z.string(),agent:z.string()}),allowedPaths:z.array(z.string())})
 });
 const action=z.strictObject({registration:z.string().uuid(),
-  operation:z.enum(["receive","status","context","suggest","prepare","request","execute","recover"]),
+  operation:z.enum(["final","verify","receive","status","context","suggest","prepare","request","execute","recover"]),
   replacement:z.string().refine(s=>Buffer.byteLength(s)<=65536 && !s.includes("\0") &&
     Buffer.from(s).toString("utf8")===s).optional(),
   consent:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   approval:z.string().regex(/^[0-9a-f]{64}$/).optional(),version:z.number().int().positive().optional()});
 
 export function createDestination(input:unknown,held:()=>boolean=()=>false,
-    connection?:Pick<CodexSubscriptionConnection,"status"|"suggestHandoff">){
+    connection?:Pick<CodexSubscriptionConnection,"status"|"suggestHandoff">,
+    profiles:readonly {active:boolean;project:string;repository:string;allowedPaths:string[];
+      config:{verification:import("./vaultRunConfig.ts").VerificationCommand[]}}[]=[]){
   const {steps,step:single,receipt,receiptRoot,file,...config}=registration.parse(structuredClone(input));
   if(steps!==undefined && (single!==undefined||receipt!==undefined))throw Error("Ambiguous destination");
   const c:Destination=config;
@@ -47,6 +51,11 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
   if(new Set(entries.map(x=>x.step.id)).size!==entries.length ||
     new Set(entries.map(x=>x.receipt)).size!==entries.length)throw Error("Duplicate destination");
   const {taskId,project}=c.scope.pin;
+  // Reuse exactly one active local project. Registration files and peers
+  // cannot introduce executables or expand the approved project scope.
+  const matches=profiles.filter(p=>p.active && p.project===project && p.repository===c.repository &&
+    c.scope.allowedPaths.every(path=>p.allowedPaths.some(root=>path===root||path.startsWith(root+"/"))));
+  const verification=matches.length===1?localChecks.parse(matches[0].config.verification):undefined;
   const info={registration:randomUUID(),taskId,project,host:c.scope.target.host,agent:c.scope.target.agent,expires:c.expires};
   let busy=false;
   let draft:{version:number;replacement:string}|undefined;
@@ -61,6 +70,14 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
       const plan=remote.workflow?orderedWorkflowSteps(parseWorkflowTemplate(remote.workflow))
         .map((s,i)=>({...s,access:remote.access[i]})):undefined;
       const progress={phase:remote.phase,version:remote.version,completed:remote.completed,next:remote.next?.id??null,plan};
+      if(remote.phase==="review" && plan && receiptRoot && verification){
+        if(a.operation==="status")return {...progress,canReview:true,verified:remote.verified};
+        if(a.operation==="final" || a.operation==="verify"){
+          if(a.version!==remote.version || (a.operation==="verify" && !a.approval))throw Error("Review changed");
+          const final=await reviewTransfer(c,receiptRoot,verification,remote,a.operation==="verify"?a.approval:undefined,held);
+          return {...progress,final};
+        }
+      }
       const registered=entries.find(x=>x.step.id===progress.next);
       const index=remote.completed.length;
       const automatic=receiptRoot && target && plan && plan[index]?.id===progress.next &&
@@ -73,7 +90,8 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
       const receipt=registered?.receipt??join(receiptRoot!,taskId+"-"+c.scope.epoch+"-"+version+".json");
       if(a.operation==="recover"){
         if(remote.phase!=="claimed"||remote.version!==a.version)throw Error("Not pending");
-        return await recoverResume({...c,receipt});
+        const result=await recoverResume({...c,receipt});
+        return result.phase==="review" ? {...result,canReview:!!(plan && verification && receiptRoot)} : result;
       }
       if(remote.phase!=="received")throw Error("No pending step");
       const editable=!!automatic && remote.next.access==="workspace-write";
@@ -86,7 +104,7 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
         if(!a.approval || a.version!==remote.version)throw Error("Missing approval");
         const result=await executeResume(cfg,a.approval);
         draft=undefined;
-        return result;
+        return result.phase==="review" ? {...result,canReview:!!(plan && verification && receiptRoot)} : result;
       }
       if(a.operation==="request"){
         if(!a.approval||a.version!==remote.version)throw Error("Preview changed");

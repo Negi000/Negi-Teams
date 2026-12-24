@@ -17,7 +17,10 @@ CREATE TABLE IF NOT EXISTS transfer_approvals(
 ) STRICT;`;
 type Owner=HandoffScope["target"];
 export type Step={id:string;completed:boolean;access:string};
+export type StepResult={stepId:string;changed:boolean;checkpoint:string};
 type Run={
+  results?:StepResult[];
+  verified?:{digest:string;policy:string;at:number;acceptedAt?:number};
   version:number; phase:"offered"|"received"|"claimed"|"review"|"cancelled"|"redirected";
   scope:HandoffScope; owner:Owner; evidence:string; checkpoint:string; current:string;
   workflow?:WorkflowTemplateVersion; steps:Step[]; cursor:number; initial:number; claim?:string; approval?:string;
@@ -26,7 +29,7 @@ type Run={
 export type Decision={taskId:string;version:number;proof:string} & (
   {action:"approve";approval:string;result:string}|{action:"cancel"}|{action:"redirect";target:Owner & {peerSha256:string}}|
   {action:"not-started";claim:string;checkpoint:string});
-export type ResumeAction={action:"preview"}|{action:"claim";version:number;approval:string;checkpoint:string}|
+export type ResumeAction={action:"preview"}|{action:"verified";version:number;checkpoint:string;digest:string;policy:string}|{action:"claim";version:number;approval:string;checkpoint:string}|
   {action:"finish";version:number;claim:string;result:string};
 
 function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 stale or unconfirmed handoff");}
@@ -129,7 +132,7 @@ export function acceptReturn(db:DatabaseSync,core:WorkContinuity,taskId:string,v
   // Keep the original initial cursor. Returning must not re-enable cancellation
   // or allow a previous grant/receipt to be replayed under the new owner.
   const updated:Run={scope,owner,checkpoint,current:checkpoint,evidence,version,phase:"received",
-    workflow:r.workflow,initial:r.initial,cursor:r.cursor,steps:r.steps.map((s,i)=>({...s,completed:i<r.cursor}))};
+    results:r.results,workflow:r.workflow,initial:r.initial,cursor:r.cursor,steps:r.steps.map((s,i)=>({...s,completed:i<r.cursor}))};
   save(db,updated);
   return updated;
 }
@@ -195,12 +198,18 @@ export function resumeTransfer(db:DatabaseSync,taskId:string,evidence:string,a:R
     save(db,r);
     return {claim:r.claim,version:r.version};
   }
-  if(a.action==="finish"){
+  if(a.action==="verified"){
+    check(r.phase==="review" && r.workflow && !r.verified && r.version===a.version &&
+      r.current===a.checkpoint && hash(a.digest) && hash(a.policy));
+    r.verified={digest:a.digest,policy:a.policy,at:Date.now()};
+    save(db,r);
+  }else if(a.action==="finish"){
     check(hash(a.result)&&hash(a.claim)&&a.claim===r.claim);
     if(r.phase==="claimed"){
       check(db.prepare("SELECT 1 FROM transfer_approvals WHERE taskId=? AND version=? AND approval=? AND result=?")
         .get(taskId,r.version-1,r.approval!,a.result));
       check(a.version===r.version && (r.steps[r.cursor].access==="workspace-write"||r.current===a.result));
+      (r.results??=[]).push({stepId:r.steps[r.cursor].id,changed:r.current!==a.result,checkpoint:a.result});
       r.current=a.result;
       r.cursor++;
       r.phase=r.cursor===r.steps.length?"review":"received";
@@ -215,6 +224,18 @@ export function resumeTransfer(db:DatabaseSync,taskId:string,evidence:string,a:R
   ])).digest("hex");
   const workflow=r.workflow && parseWorkflowTemplate(r.workflow);
   return {phase:r.phase,version:r.version,checkpoint:r.current,epoch:h.epoch,workflowSha256,
-    ...(workflow?{workflow,access:r.steps.map(s=>s.access)}:{}),
+    ...(r.verified?{verified:r.verified}:{}),
+    ...(workflow?{workflow,results:r.results??[],access:r.steps.map(s=>s.access)}:{}),
     completed:r.steps.slice(0,r.cursor).map(s=>s.id),next:r.steps[r.cursor]??null};
+}
+
+/** Accept the exact snapshot reported by the pinned peer. No repository write or native T3 receipt. */
+export function acceptTransferResult(db:DatabaseSync,authority:string,taskId:string,version:number,digest:string){
+  const r=transferState(db,taskId);
+  check(r && r.scope.pin.authority===authority && r.phase==="review" && r.version===version &&
+    r.verified && !r.verified.acceptedAt && r.verified.digest===digest);
+  resumeTransfer(db,taskId,r.evidence,{action:"preview"});
+  r.verified.acceptedAt=Date.now();
+  save(db,r);
+  return {version:r.version,acceptedAt:r.verified.acceptedAt};
 }

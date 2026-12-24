@@ -32,7 +32,7 @@ const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex"
 
 export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
     Partial<Pick<Participants,"requestTransferReview">>,
-    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext">>){
+    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy">>){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
   check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
@@ -67,10 +67,25 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         const snapshot=current();
         check("next" in snapshot && snapshot.phase==="received" && snapshot.next && snapshot.workflow &&
           String(snapshot.version)===req.headers["x-version"]);
-        const context=await host.handoffContext(c.scope,snapshot.next.id);
+        const context=await host.handoffContext(c.scope,snapshot.next.id,snapshot.results??[]);
         live(c);
         const data=Buffer.from(JSON.stringify(context));
         check(!closed && data.length<=256*1024 && current().version===snapshot.version);
+        res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/json"}).end(data);
+      }else if(req.url==="/v1/resume" && ["policy","verified"].includes(String(req.headers["x-action"]))){
+        const task=c.scope.pin.taskId;
+        const state=store.resumeTransfer(task,evidence,{action:"preview"});
+        check("next" in state && state.phase==="review" && state.workflow && host.handoffPolicy &&
+          String(state.version)===req.headers["x-version"]);
+        const policy=await host.handoffPolicy(c.scope);
+        live(c);
+        check(!closed && !socket.destroyed);
+        const report=req.headers["x-action"]==="verified";
+        check(report ? req.method==="POST" && req.headers["x-policy"]===policy &&
+          req.headers["x-current"]===state.checkpoint && typeof req.headers["x-digest"]==="string" : req.method==="GET");
+        const reply=report?store.resumeTransfer(task,evidence,{action:"verified",version:state.version,
+          checkpoint:state.checkpoint,policy,digest:String(req.headers["x-digest"])}):{policy};
+        const data=Buffer.from(JSON.stringify(reply));
         res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/json"}).end(data);
       }else if(req.url==="/v1/resume"){
         const action=req.headers["x-action"];
@@ -137,9 +152,9 @@ async function connect(input:Destination){
   return exchange;
 }
 
-export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish"|"review"|"context",fields:Record<string,string>={}){
+export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish"|"review"|"context"|"policy"|"verified",fields:Record<string,string>={}){
   const exchange=await connect(c);
-  const reply=await exchange(action!=="preview"&&action!=="context",{...fields,"x-action":action});
+  const reply=await exchange(action!=="preview"&&action!=="context"&&action!=="policy",{...fields,"x-action":action});
   check(reply);
   return JSON.parse(reply.toString("utf8"));
 }

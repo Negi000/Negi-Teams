@@ -27,11 +27,31 @@ function handoff(box,r,authority){
   const t=r.transfer,p=t.review,area=add(box,'section','');
   const labels={offered:'受信待ち',received:'受信済み',claimed:'開始許可を使用済み・完了を照合中',
     review:'工程完了・成果の確認待ち',cancelled:'取消済み',redirected:'再指名済み'};
-  add(area,'strong','端末間の引き継ぎ　'+labels[t.phase]+'（第'+t.version+'版）');
+  const phase=t.verified?.acceptedAt?'受け入れ済み':t.verified?'固定検証合格・受け入れ待ち':labels[t.phase];
+  add(area,'strong','端末間の引き継ぎ　'+phase+'（第'+t.version+'版）');
   const who=x=>x.host+' ／ '+x.agent;
   add(area,'p',who(t.from)+' → '+who(t.to)+'\\n完了　'+(t.completed.join('、')||'なし')+
     (t.next && !['cancelled','redirected'].includes(t.phase)?'\\n次の工程　'+t.next:''));
   if(t.authorizedUntil)add(area,'p','承認済み・開始待ち　期限 '+new Date(t.authorizedUntil).toLocaleString());
+  if(t.verified){
+    const v=t.verified;
+    add(area,'strong',v.acceptedAt?'引き継ぎ成果を受け入れ済み':'移行先から固定検証の合格報告が届きました');
+    add(area,'p','検証記録　'+v.digest+'\\n対象の作業状態　'+t.checkpoint);
+    if(v.acceptedAt){add(area,'p','元のリポジトリには反映していません。');return;}
+    add(area,'p','移行先で変更内容と検証記録を確認し、依頼の受け入れ条件を満たすか判断してください。');
+    const accept=add(area,'button','検証済みの引き継ぎ成果を受け入れる');
+    accept.onclick=async()=>{
+      if(!confirm('移行先で確認した成果を受け入れますか？ 元のリポジトリは変更しません。'))return;
+      accept.disabled=true;
+      try{
+        const res=await fetch(api+'/accept-transfer',{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
+          body:JSON.stringify({taskId:r.taskId,version:t.version,digest:v.digest})});
+        if(!res.ok)throw Error();
+      }catch{alert('受け入れを確認できません。最新の状態を確認してください。');}
+      await load();
+    };
+    return;
+  }
   if(!p){
     if(t.phase==='received'&&!t.authorizedUntil)add(area,'p','承認できるプレビューはありません。移行先と管理端末で状態を確認してください。');
     return;
@@ -131,7 +151,8 @@ function destinationPanel(d){
       message.textContent=operation==='execute'||operation==='recover'
         ?'完了を確認できません。再実行せずに引き継ぎ状況を確認してください。未承認なら管理側で承認してください。'
         :'確認できません。受信状況、接続、登録内容と有効期限を確認してください。';
-      if(operation==='prepare')message.textContent='変更案を確認できません。元の内容との差、64 KiB の上限、作業状態を確認してください。';
+      if(operation==='verify'||operation==='final')message.textContent='検証結果を確認できません。作業状態と固定検証の設定を確認してください。自動再実行はしません。';
+      else if(operation==='prepare')message.textContent='変更案を確認できません。元の内容との差、64 KiB の上限、作業状態を確認してください。';
       else if(operation==='context')message.textContent='参照工程の完了記録を確認できません。自動でモデルには送信しません。';
       else if(operation==='suggest')message.textContent='提案を確認できません。送信済みの可能性があるため自動再送しません。引き継ぎ状況を確認してください。';
       else body.replaceChildren();
@@ -154,7 +175,35 @@ function destinationPanel(d){
       }
     }
     if(s.phase==='review'){
-      message.textContent='全工程が完了しました。固定検証と成果の受け入れは別途必要です。';
+      const f=s.final,v=f?.verified||s.verified;
+      message.textContent=v?.acceptedAt?'引き継ぎ成果を受け入れ済みです。':v?'固定検証に合格しました。管理画面で成果を受け入れられます。':'全工程が完了しました。次は固定検証と成果の受け入れです。';
+      if(v)add(body,'p','検証記録　'+v.digest);
+      if(!f){
+        if(s.canReview)add(body,'button','変更内容と固定検証を確認').onclick=()=>run('final',s);
+        else add(body,'p','この端末で対象のプロジェクト設定を一つに特定できません。登録先と編集範囲を確認してください。');
+        return;
+      }
+      for(const file of f.preview){
+        add(body,'strong',file.path);
+        add(body,'p','変更前');add(body,'pre',file.before??'（新規）');
+        add(body,'p','変更後');add(body,'pre',file.after??'（削除）');
+      }
+      add(body,'strong','固定検証の内容');
+      for(const c of f.commands){
+        add(body,'p',c.requirement);
+        add(body,'pre',JSON.stringify([c.program,...c.args]));
+      }
+      add(body,'p','git diff --check と変更範囲の確認');
+      if(v)return;
+      if(f.attempted){
+        for(const name of f.failures??[])add(body,"p","不合格　"+name);
+        message.textContent=f.failed?'固定検証に失敗しました。受け入れはできません。':'検証の開始記録があります。結果を確認するまで再実行できません。';
+        return;
+      }
+      add(body,'button','固定検証を実行').onclick=()=>{
+        if(confirm('この端末の隔離コピーで表示中の検証コマンドを実行し、合格時に検証記録の照合値を管理側へ送信しますか？'))
+          run('verify',{version:s.version,approval:f.approval});
+      };
     }else if(s.phase==='claimed'){
       message.textContent='開始許可は使用済みです。完了報告が途切れた場合は受領書を照合できます。';
       add(body,'button','再実行せず完了報告を復旧').onclick=()=>run('recover',s);

@@ -1,3 +1,4 @@
+import {verificationPolicy} from "./task3TransferVerification.ts";
 import {projectHandoffContext} from "./task3HandoffContext.ts";
 import { exportGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -378,7 +379,14 @@ export class Task3ExecutionHost {
     return this.status(id);
   }
 
-  handoffContext(scope:HandoffScope,step:string) {
+  handoffPolicy(scope:HandoffScope){
+    return this.trackRead(this.authority.withRegisteredWorktreeRead(scope.pin.draftId,async ({config,source,verification})=>{
+      check(!this.closed && config.configSha256===scope.pin.config,"registration changed");
+      return verificationPolicy(source.verification,verification);
+    }));
+  }
+
+  handoffContext(scope:HandoffScope,step:string,results:import("./transferLedger.ts").StepResult[]) {
     const {draftId,config}=scope.pin;
     return this.trackRead((async()=>{
       const original=await this.authority.withRegisteredWorktreeRead(draftId,async ({config,source})=>({config,source}));
@@ -386,7 +394,7 @@ export class Task3ExecutionHost {
       return this.readWithJournal(draftId,async(view,journal)=>{
         check(journal && view.configSha256===config && !this.closed && !this.active && !this.resultJob &&
           !this.unresolved && (view.phase==="ready"||view.phase==="waiting-for-capacity"),"no confirmed boundary");
-        return projectHandoffContext(original,step,await journal.completedEvidence());
+        return projectHandoffContext(original,step,await journal.completedEvidence(),results);
       });
     })());
   }

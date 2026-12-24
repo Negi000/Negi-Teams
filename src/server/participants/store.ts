@@ -1,3 +1,4 @@
+import {acceptTransferResult} from "../orchestration/transferLedger.ts";
 import {reviewSchema,requestReview,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
 import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
@@ -296,6 +297,10 @@ export class Participants {
 
   transferReview(taskId:string,authority:string) {
     return this.atomic(()=>reviewStatus(this.db,taskId,authority));
+  }
+
+  acceptTransferResult(authority:string,taskId:string,version:number,digest:string){
+    return this.atomic(()=>acceptTransferResult(this.db,authority,taskId,version,digest));
   }
 
   approveTransferReview(authority:string,input:Parameters<typeof authorizeReview>[3]) {
