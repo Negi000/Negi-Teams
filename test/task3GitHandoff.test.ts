@@ -660,3 +660,25 @@ test("destination compares portable Node checks without relaxing the arguments o
   assert.throws(()=>pin({requirement:"different"}));
   assert.throws(()=>pin({program:"node"}));
 });
+
+test("registered offer restores its exact file scope after pause without caller-supplied paths",async t=>{
+  const {inspectRegisteredHandoff}=await import("../src/server/orchestration/task3RegisteredHandoff.ts");
+  const {scope,source,dest}=await fixture(t);
+  const {pin,epoch,target,repositoryId,baseSha}=scope;
+  const config={checkout:source.checkout,configSha256:pin.config,assignment:{baseSha}};
+  const contract={baseSha,scope:{allowedPaths:["src/a"]}};
+  const authority={
+    readRegistration:async()=>({config,hash:pin.approval}),
+    withRegisteredWorktreeRead:async (_:string,read:Function)=>read({config,repository:source.repository,source:contract})
+  } as unknown as Parameters<typeof inspectRegisteredHandoff>[0];
+  const request={pin,epoch,target,repositoryId};
+  const offer=await inspectRegisteredHandoff(authority,request);
+  assert.deepEqual(offer.scope.allowedPaths,["src/a"]);
+  const bytes=await exportGitHandoff(offer.scope,source,offer.checkpoint);
+  await restoreGitHandoff(offer.scope,dest,offer.checkpoint,bytes);
+  assert.deepEqual(await readFile(join(dest.checkout,"src/a")),await readFile(join(source.checkout,"src/a")));
+  await assert.rejects(inspectRegisteredHandoff(authority,{...request,pin:{...pin,approval:"other"}}));
+  await assert.rejects(inspectRegisteredHandoff(authority,{...request,pin:{...pin,config:"other"}}));
+  contract.baseSha="0".repeat(40);
+  await assert.rejects(inspectRegisteredHandoff(authority,request));
+});
