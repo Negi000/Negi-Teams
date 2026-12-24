@@ -1,3 +1,4 @@
+import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
 import { developmentPage } from "./developmentPage.ts";
 import { z } from "zod";
@@ -143,7 +144,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             json(res,200,{ok:true});
           }
         }
-      }catch{json(res,409,{error:"登録内容または端末の状態を確認してください。"});}
+      }catch(error){
+        if(error instanceof HandoffNotPaused)json(res,409,{code:error.reason});
+        else json(res,409,{error:"登録内容または端末の状態を確認してください。"});
+      }
       return true;
     }
     if(url.pathname===root+"/development/destination"){

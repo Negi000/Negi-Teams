@@ -2,6 +2,12 @@ import type {DevelopmentPin} from "./developmentExecution.ts";
 import type {Task3ExecutionAuthority} from "./task3ExecutionAuthority.ts";
 import {inspectGitHandoff,type HandoffScope} from "./task3GitHandoff.ts";
 
+export class HandoffNotPaused extends Error {
+  constructor(readonly reason: "step-failed" | "still-running" | "not-paused") {
+    super("Pause between completed steps first");
+  }
+}
+
 // Build the complete offer from the original signed registration. Callers
 // select a destination, never a base commit or a list of writable files.
 export async function inspectRegisteredHandoff(

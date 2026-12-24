@@ -241,3 +241,42 @@ test("official plan reads saved steps without preparing, approving or starting a
   await button.onclick();
   assert.equal(paths.at(-1),root+"/status");
 });
+
+test("handoff distinguishes a failed step from a paused run without contacting the peer",async t=>{
+  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const {Task3ExecutionHost}=await import("../src/server/orchestration/task3ExecutionHost.ts");
+  const {Participants}=await import("../src/server/participants/store.ts");
+  const {createServer}=await import("node:http");
+  const db=new Participants(":memory:");
+  let phase="failed",config="config";
+  const pair={info:()=>({mode:"send" as const,project:"walk",target:{host:"pi",agent:"codex"}}),
+    receiver:()=>undefined,close(){},async start(){
+      await Task3ExecutionHost.prototype.registeredOffer.call({
+        status:async()=>({id:"draft",configSha256:config,phase})
+      } as any,{pin:{draftId:"draft",config:"config"}} as any);
+    }};
+  const handler=createTask3PlanningHttp({authorityId:async()=>"auth"} as any,{token:"local"},
+    undefined,undefined,undefined,undefined,()=>db,undefined,undefined,{pair});
+  const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
+  t.after(()=>{server.close();db.close();});
+  await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
+  const address=server.address();assert.ok(address&&typeof address==="object");
+  const origin="http://127.0.0.1:"+address.port;
+  const script=developmentPage.split("<script>")[1].split("</script>")[0];
+  const message={textContent:""};
+  let calls=0;
+  const manage=runInNewContext(script.slice(script.indexOf("async function manage"),script.indexOf("function requestForm"))+";manage",{
+    api:origin+"/api/planning/development",add:()=>message,fetch:(url:string,init:RequestInit)=>{
+      calls++;return fetch(url,{...init,headers:{...init.headers,cookie:"ebi_auth=local",origin}});
+    }
+  });
+  for(const [state,expected] of [["failed",/工程が失敗/],["running",/まだ処理中/],["needs-reconciliation",/再開できる状態/]] as const){
+    phase=state;
+    await manage({},"pair",{},"auth");
+    assert.match(message.textContent,expected);
+  }
+  config="changed";phase="failed";
+  await manage({},"pair",{},"auth");
+  assert.match(message.textContent,/引き継ぎを確認できません/);
+  assert.equal(calls,4);
+});

@@ -343,6 +343,13 @@ async function manage(button,operation,input,authority){
   try{
     const response=await fetch(api+'/'+operation,{method:'POST',headers:{'Content-Type':'application/json',
       ...(authority?{'X-Negi-Planning-Authority':authority}:{})},body:JSON.stringify(input)});
+    if(operation==='pair'&&response.status===409){
+      const {code}=await response.json();
+      const reasons={'step-failed':'工程が失敗したため引き継げません。実行画面で工程ログを確認してください。',
+        'still-running':'まだ処理中です。工程の完了と停止を確認してから引き継いでください。',
+        'not-paused':'引き継ぎには、工程が完了し、次の工程を再開できる状態での停止が必要です。'};
+      if(Object.hasOwn(reasons,code)){msg.textContent=reasons[code];return;}
+    }
     if(!response.ok)throw Error();
     await load();
   }catch{
