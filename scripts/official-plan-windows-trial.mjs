@@ -31,7 +31,7 @@ await mkdir(base);
 assert.equal(await realpath(base),resolve(base));
 const executable=await locateSubscriptionCodex(cli);
 const probe=await probeOfficialCli("codex",executable);
-assert(probe.ok);
+if (!probe.ok) throw Error("Codex preflight failed: "+probe.reason+" / "+(probe.detail??"unknown"));
 const saved=await readSavedManagedSubscriptionSelection(connectionRoot);
 assert(saved);
 const subscription=new CodexSubscriptionConnection({executable,dataRoot:connectionRoot});

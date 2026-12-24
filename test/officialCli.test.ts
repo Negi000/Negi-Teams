@@ -119,3 +119,32 @@ test("a candidate rejection uses only the working baseline for account and model
     assert.doesNotMatch(calls, /broken live|probe account|turn\/start/);
   } finally { await service.stop(); await f.close(); }
 });
+
+test("Codex preflight separates handshake drift, refusal and abnormal exit without exposing provider text", unix, async () => {
+  const f=await fixture();
+  try {
+    const path=await f.cli("diagnostic","0.180.0","0.179.0");
+    assert.deepEqual(await probeOfficialCli("codex",path),{ok:false,reason:"initialize",detail:"version-mismatch"});
+    for(const [mode,detail] of [["reject","initialize-rejected"],["exit","abnormal-exit"],["request","unexpected-request"]] as const){
+      const line=mode==="reject"?{id:1,error:{code:-1,message:"private provider message"}}:
+        mode==="request"?{id:1,method:"foreign",params:{}}:{id:1,result:{userAgent:"negi_teams_connection/0.180.0"}};
+      await writeFile(path,`#!${process.execPath}
+if(process.argv[2]==="--version"){console.log("codex-cli 0.180.0");process.exit(0)}
+process.stdin.once("data",()=>console.log(${JSON.stringify(JSON.stringify(line))}));
+process.stdin.on("end",()=>process.exitCode=1);
+`);
+      assert.deepEqual(await probeOfficialCli("codex",path),{ok:false,reason:"initialize",detail});
+    }
+  } finally { await f.close(); }
+});
+
+test("a slow Codex startup can finish one handshake without a second launch or account access", unix, async () => {
+  const f = await fixture();
+  try {
+    const path = await f.cli("slow","0.180.0");
+    const code = await readFile(path,"utf8");
+    await writeFile(path,code.replace('console.log(JSON.stringify({id,result}));','setTimeout(()=>console.log(JSON.stringify({id,result})),5100);'));
+    assert.deepEqual(await probeOfficialCli("codex",path),{ok:true,version:"0.180.0",level:"initialize"});
+    assert.equal(await f.calls(),"slow probe initialize\nslow probe initialized\n");
+  } finally { await f.close(); }
+});

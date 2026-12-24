@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { AppServerTransport } from "../master/appServerTransport.ts";
+import { AppServerRemoteError, AppServerTimeoutError, AppServerTransport } from "../master/appServerTransport.ts";
 import { BACKEND_TRAITS } from "./profiles.ts";
 import type { BackendId } from "./types.ts";
 
@@ -42,29 +42,37 @@ export function cliEnvironment(executable: string, home: string, temp: string): 
     LOCALAPPDATA: join(home, "AppData", "Local"), TEMP: temp, TMP: temp, RUST_LOG: "off", OTEL_SDK_DISABLED: "true" };
 }
 
+type ProbeDetail = "version-timeout" | "version-format" | "initialize-timeout" | "initialize-rejected" |
+  "protocol" | "version-mismatch" | "unexpected-request" | "shutdown-timeout" | "abnormal-exit";
 type Probe = { ok: true; version: string; level: "version" | "initialize" }
-  | { ok: false; reason: "executable" | "version" | "initialize" | "cleanup" | "version-policy" };
+  | { ok: false; reason: "executable" | "version" | "initialize" | "cleanup" | "version-policy"; detail?: ProbeDetail };
 
-async function handshake(path: string, cwd: string, env: NodeJS.ProcessEnv, version: string) {
+async function handshake(path: string, cwd: string, env: NodeJS.ProcessEnv, version: string): Promise<ProbeDetail | undefined> {
   const child = spawn(path, codexConnectionArgs(), { cwd, env, windowsHide: true, stdio: "pipe" });
   const closed = new Promise<boolean>(resolve => child.once("close", code => resolve(code === 0)));
   child.stderr.resume();
   let unexpected = false;
-  const rpc = new AppServerTransport(child.stdout, child.stdin, { timeoutMs: 5000,
+  const rpc = new AppServerTransport(child.stdout, child.stdin, { timeoutMs: 20_000,
     onServerRequest() { unexpected = true; rpc.close(); } });
   child.once("error", () => rpc.close());
-  let matched = false;
+  let failure: ProbeDetail | undefined;
   try {
     const response = await rpc.request("initialize", codexInitialize()) as { userAgent?: unknown };
-    matched = matchesCodexVersion(response?.userAgent, version);
-    if (matched) rpc.notify("initialized", {});
+    if (matchesCodexVersion(response?.userAgent, version)) rpc.notify("initialized", {});
+    else failure = "version-mismatch";
+  } catch (error) {
+    failure = error instanceof AppServerTimeoutError ? "initialize-timeout" :
+      error instanceof AppServerRemoteError ? "initialize-rejected" : "protocol";
   } finally {
     child.stdin.end();
-    const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
-    try { matched = await closed && matched; }
+    const timer = setTimeout(() => {
+      failure ??= "shutdown-timeout";
+      child.kill("SIGKILL");
+    }, 8000);
+    try { if (!await closed) failure ??= "abnormal-exit"; }
     finally { clearTimeout(timer); rpc.close(); }
   }
-  return matched && !unexpected;
+  return unexpected ? "unexpected-request" : failure;
 }
 
 // Only run trusted native binaries. Temporary homes isolate configuration, not hostile code.
@@ -82,9 +90,9 @@ export async function probeOfficialCli(id: BackendId, path: string, newerThan?: 
     const args = [...BACKEND_TRAITS[id].preflight.versionArgs];
     if (nodeEntry) args.unshift(path);
     const { stdout } = await exec(nodeEntry ? process.execPath : path, args,
-      { cwd, env, timeout: id === "gemini" ? 20000 : 4000, killSignal: "SIGKILL", maxBuffer: 8192, windowsHide: true });
+      { cwd, env, timeout: id === "claude" ? 4000 : 20_000, killSignal: "SIGKILL", maxBuffer: 8192, windowsHide: true });
     const version = officialVersion(id, stdout);
-    if (!version) return { ok: false, reason };
+    if (!version) return id === "codex" ? { ok: false, reason, detail: "version-format" } : { ok: false, reason };
     if (id !== "codex") return { ok: true, version, level: "version" };
     if (newerThan) {
       const [a, b, c] = newerThan.split(".").map(Number);
@@ -92,9 +100,14 @@ export async function probeOfficialCli(id: BackendId, path: string, newerThan?: 
       if (a !== x || y < b || y === b && z <= c) return { ok: false, reason: "version-policy" };
     }
     reason = "initialize";
-    if (!await handshake(path, cwd, env, version)) return { ok: false, reason };
+    const detail = await handshake(path, cwd, env, version);
+    if (detail) return { ok: false, reason, detail };
     return { ok: true, version, level: "initialize" };
-  } catch { return { ok: false, reason }; }
+  } catch (error) {
+    if (id === "codex" && reason === "version" && (error as { killed?: boolean })?.killed)
+      return { ok: false, reason, detail: "version-timeout" };
+    return { ok: false, reason };
+  }
   finally {
     if (root) {
       try { await rm(root, { recursive: true, force: true, maxRetries: 3 }); }
