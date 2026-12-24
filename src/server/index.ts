@@ -401,15 +401,27 @@ let handoffPair:import("./orchestration/task3Pair.ts").Task3Pair|undefined;
 if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI_T35_DESTINATION){
   try{
     const {createPair}=await import("./orchestration/task3Pair.ts");
-    handoffPair=createPair(await readServiceConfig(process.env.NEGI_T35_PAIR),
-      ()=>shuttingDown||task3StorageHeld(),task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
+    const peer=await readServiceConfig(process.env.NEGI_T35_PAIR);
+    const held=()=>shuttingDown||task3StorageHeld();
+    if(process.env.NEGI_T35_PI_PROFILE){
+      if(codexSubscription||projectConfiguration)throw Error("Separate receiver required");
+      const {createPiReceiver}=await import("./orchestration/task3PiReceiver.ts");
+      handoffPair=await createPiReceiver(peer,await readServiceConfig(process.env.NEGI_T35_PI_PROFILE),held);
+    }else handoffPair=createPair(peer,held,task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の端末ペア設定を確認してください。");}
+}
+let officialReview:import("./orchestration/task3OfficialReview.ts").OfficialReview|undefined;
+if(process.env.NEGI_T3_OFFICIAL_REVIEW){
+  try{
+    const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
+    officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW));
+  }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,handoffPair);
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,handoffPair,officialReview);
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;

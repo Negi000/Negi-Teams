@@ -40,7 +40,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  pair?:import("./task3Pair.ts").Task3Pair) {
+  pair?:import("./task3Pair.ts").Task3Pair,official?:import("./task3OfficialReview.ts").OfficialReview) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -89,6 +89,14 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     // Only the destination's authenticated local UI can inspect registered file contents.
     const operator=isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
       !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-"));
+    if(url.pathname===root+"/development/official-review"){
+      if(!operator||!official)json(res,404,{});
+      else if(req.method!=="POST")json(res,405,{});
+      else if(!sameOrigin(req))json(res,403,{});
+      else try{json(res,200,await official.review(await body(req,2048)));}
+      catch{json(res,409,{error:"署名・設定・仕様・基準コミットの一致を確認できません。"});}
+      return true;
+    }
     const local=operator?(destination??pair?.receiver()):undefined;
     const peer=operator?pair?.info():undefined;
     if(url.pathname===root+"/development/pair" || url.pathname===root+"/development/create"){
@@ -171,8 +179,9 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
-      if(!store && (local||peer?.mode==="receive") && req.method==="GET"){
-        json(res,200,{rows:[],destination:local?.info,peer});return true;
+      const plans=operator && official && req.method==="GET"?await official.list().catch(()=>null):undefined;
+      if(!store && (local||peer?.mode==="receive"||plans!==undefined) && req.method==="GET"){
+        json(res,200,{rows:[],destination:local?.info,peer,plans});return true;
       }
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
       try {
@@ -195,7 +204,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           const catalog=await service?.catalog().catch(() => null) ?? null;
           const rows=store.listDevelopment().map(row=>authority && row.phase==="completed"
             ? {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer:store.transferReview(String(row.taskId),authority)} : row);
-          json(res,200,{rows,missing,drafts,authority,catalog,peer,canCreate:operator&&!!authority,transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
+          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,canCreate:operator&&!!authority,transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});

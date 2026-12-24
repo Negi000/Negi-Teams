@@ -162,6 +162,11 @@ try {
   const reopened=new Task3OfficialIssuer(configuration,await Task3PlanningRequests.open(requestsPath),
     await HumanReviewProofStore.openExisting(plansPath,100_000));
   assert.deepEqual(await reopened.read(projectId,requestId),issued);
+  const review=await reopened.reviewForPreparation(projectId,requestId,issued.receiptSha256);
+  assert.equal(review.executionAuthorized,false);
+  assert.deepEqual(review.implementationPlan,issued.proposal.task.implementationPlan);
+  assert.equal(review.baseSha,git("rev-parse","HEAD").toString().trim());
+  await save("preparation-review.json",JSON.stringify(review));
   await assert.rejects(reopened.admit(intent,facts));
   assert.equal(git("status","--porcelain").toString().trim(),"");
   await save("result.json",JSON.stringify(issued));

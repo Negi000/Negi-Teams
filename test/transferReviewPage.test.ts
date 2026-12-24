@@ -77,3 +77,35 @@ test("accepted transfer requests only its pinned receipt and shows a blocked tar
   assert.equal(posts,1);
   assert.ok(elements.some(e=>e.textContent?.includes("反映を保留")));
 });
+
+test("official review stays local, checks the selected receipt and does not authorize a start",async t=>{
+  const {createServer}=await import("node:http");
+  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const row={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};
+  let calls=0;
+  const handler=createTask3PlanningHttp(null,{token:"local"},undefined,undefined,undefined,undefined,
+    undefined,undefined,undefined,undefined,{
+      list:async()=>[{...row,title:"Walk"}],
+      review:async input=>{
+        calls++;
+        assert.deepEqual(input,row);
+        return {...row,executionAuthorized:false,allowedPaths:["a"],implementationPlan:["[edit] change"],
+          model:"example",effort:"medium",settingsHash:"c".repeat(64),baseSha:"b".repeat(40),maxAttempts:1,timeLimitMinutes:10};
+      }
+    });
+  const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
+  t.after(()=>{server.close();});
+  const address=server.address();assert.ok(address&&typeof address==="object");
+  const origin="http://127.0.0.1:"+address.port,api=origin+"/api/planning/development";
+  const headers={cookie:"ebi_auth=local",origin,"content-type":"application/json"};
+  const send=(extra={},data={})=>fetch(api+"/official-review",{method:"POST",headers:{...headers,...extra},
+    body:JSON.stringify({...row,...data})});
+  assert.equal((await (await fetch(api,{headers})).json()).plans[0].requestId,row.requestId);
+  assert.equal((await send({cookie:""})).status,401);
+  assert.equal((await send({origin:"https://other.invalid"})).status,403);
+  assert.equal((await send({forwarded:"host=localhost"})).status,404);
+  assert.equal(calls,0);
+  assert.equal((await (await send()).json()).executionAuthorized,false);
+  assert.equal((await send({},{receiptSha256:"d".repeat(64)})).status,409);
+});

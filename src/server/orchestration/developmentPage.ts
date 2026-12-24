@@ -384,13 +384,42 @@ function offerPanel(box,r,peer,authority){
       manage(send,'pair',{taskId:r.taskId,planningId:r.planningId,generation:r.generation},authority);
   };
 }
+function officialPanel(plan){
+  const box=add(main,'article','');
+  const {projectId,requestId,receiptSha256}=plan;
+  add(box,'strong','署名付き計画　'+projectId+' ／ '+plan.title);
+  add(box,'p','計画ID　'+requestId);
+  const button=add(box,'button','実行準備の前に計画を照合');
+  const state=add(box,'p','計画作成後に設定や仕様が変わっていないか確認します。');
+  const result=add(box,'section','');
+  button.onclick=async()=>{
+    button.disabled=true;result.replaceChildren();state.textContent='照合中…';
+    try{
+      const response=await fetch(api+'/official-review',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({projectId,requestId,receiptSha256})});
+      if(!response.ok)throw Error();
+      const r=await response.json();
+      if(r.requestId!==requestId||r.projectId!==projectId||r.receiptSha256!==receiptSha256||r.executionAuthorized!==false)throw Error();
+      add(result,'strong',r.model+' ／ '+r.effort);
+      add(result,'p','基準コミット　'+r.baseSha);
+      add(result,'p','変更範囲　'+r.allowedPaths.join('、'));
+      const list=add(result,'ol','');
+      for(const step of r.implementationPlan)add(list,'li',step);
+      add(result,'small','署名付き記録　'+receiptSha256);
+      state.textContent='計画・設定・仕様・基準コミットが一致しました。実行は未承認です。';
+    }catch{result.replaceChildren();state.textContent='照合できません。設定、仕様、作業状態と依頼の最新版を確認してください。';}
+    finally{button.disabled=false;}
+  };
+}
 async function load(){
   note.textContent='照合中…';main.replaceChildren();
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,canCreate}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,canCreate}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
+    if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
+    for(const plan of plans||[])officialPanel(plan);
     if(canCreate&&catalog?.available&&catalog.projects?.length)requestForm(catalog,authority);
     if(destination)destinationPanel(destination);
     else if(peer?.mode==='receive'){

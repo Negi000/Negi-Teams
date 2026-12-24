@@ -190,6 +190,21 @@ Private vault body
     assert.deepEqual(result.proposal,preview.proposal);
     const reopened=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000));
     assert.deepEqual(await reopened.read(projectId,requestId),result);
+    const review=()=>reopened.reviewForPreparation(projectId,requestId,result.receiptSha256);
+    const ready=await review();
+    assert.equal(ready.executionAuthorized,false);
+    assert.deepEqual(ready.implementationPlan,preview.proposal.task.implementationPlan);
+    assert.equal(ready.baseSha,base);
+    await assert.rejects(reopened.reviewForPreparation(projectId,requestId,"0".repeat(64)));
+    await writeFile(spec,source+"changed");
+    await assert.rejects(review());
+    await writeFile(spec,source);
+    git("commit","--allow-empty","-qm","changed baseline");
+    await assert.rejects(review());
+    assert.deepEqual(await reopened.read(projectId,requestId),result);
+    git("checkout","-q","--detach",base);
+    assert.deepEqual(await review(),ready);
+    assert.equal(turns,1);
     await assert.rejects(reopened.read("other",requestId));
     const wrongAuthority=new Task3OfficialIssuer(f.configuration,{...requests,async authorityId(){return "b".repeat(64);}},
       await HumanReviewProofStore.openExisting(path,100_000));

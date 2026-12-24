@@ -113,6 +113,28 @@ export class Task3OfficialIssuer {
   // History is independent of today's checkout. Revalidating a plan against a
   // newer working tree or authorizing execution requires a separate decision.
   async read(projectId:string,requestId:string) {
+    return (await this.verified(projectId,requestId)).plan;
+  }
+
+  // Use only the signed plan as input. A historical receipt stays readable
+  // after a checkout change, but must not become a fresh preparation.
+  async reviewForPreparation(projectId:string,requestId:string,receiptSha256:string){
+    const {plan,source}=await this.verified(projectId,requestId);
+    check(plan.receiptSha256===receiptSha256);
+    const {implementationPlan,allowedPaths,maxAttempts,timeLimitMinutes,...facts}=plan.proposal.task;
+    const input=await prepareOfficialPlanInput(this.configuration,this.requests,projectId,requestId,facts,"");
+    const {digest,fixed,steps,execution}=officialPlanPayload(input);
+    check(execution && digest===source.inputDigest && execution.settingsHash===source.settingsHash &&
+      input.request?.inspectionDigest===hash(JSON.stringify(["negi-official-plan-base/1",source.inspectionDigest,source.baseSha])) &&
+      canonicalTaskBindingJson({...fixed,task:{...fixed.task,implementationPlan}})===canonicalTaskBindingJson(plan.proposal) &&
+      steps.length===implementationPlan.length && steps.every((id,i)=>implementationPlan[i].startsWith("["+id+"] ")));
+    check((await this.read(projectId,requestId)).receiptSha256===receiptSha256);
+    return {projectId,requestId,receiptSha256,baseSha:String(source.baseSha),settingsHash:execution.settingsHash,
+      model:input.model,effort:input.effort,allowedPaths,maxAttempts,timeLimitMinutes,implementationPlan,
+      executionAuthorized:false as const};
+  }
+
+  private async verified(projectId:string,requestId:string) {
     const pin=await this.record(requestId,pinCase), plan=await this.record(requestId,planCase);
     const {candidate,schema,pinSha256}=plan.value;
     const key=pin.value;
@@ -127,7 +149,7 @@ export class Task3OfficialIssuer {
       hash(argumentsJson)===source.argumentsSha256);
     const proposal=readTaskPlannerProposal(JSON.parse(argumentsJson));
     check(canonicalTaskBindingJson(proposal)===argumentsJson && hash(proposal.task.implementationPlan.join("\n"))===source.planSha256);
-    return {schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
-      executionAuthorized:false as const};
+    return {source,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
+      executionAuthorized:false as const}};
   }
 }

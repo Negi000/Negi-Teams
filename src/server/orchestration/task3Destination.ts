@@ -37,7 +37,7 @@ const action=z.strictObject({registration:z.string().uuid(),
   approval:z.string().regex(/^[0-9a-f]{64}$/).optional(),version:z.number().int().positive().optional()});
 
 export function createDestination(input:unknown,held:()=>boolean=()=>false,
-    connection?:Pick<CodexSubscriptionConnection,"status"|"suggestHandoff">,
+    connection?:Pick<CodexSubscriptionConnection,"suggestHandoff"> & {status():{selectedAccount?:{selectionRef:string}}},
     profiles:readonly {active:boolean;project:string;repository:string;allowedPaths:string[];
       config:{verification:import("./vaultRunConfig.ts").VerificationCommand[]}}[]=[]){
   const {steps,step:single,receipt,receiptRoot,file,...config}=registration.parse(structuredClone(input));
