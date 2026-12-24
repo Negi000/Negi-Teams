@@ -28,6 +28,7 @@ const registration=z.looseObject({
       planningId:z.string(),authority:z.string(),draftId:z.string(),config:z.string(),approval:z.string(),generation:z.number().int().positive()}),
     target:z.strictObject({host:z.string(),agent:z.string()}),allowedPaths:z.array(z.string())})
 });
+export const discoveredOffer=registration.pick({scope:true,checkpoint:true,expires:true}).strict();
 const action=z.strictObject({registration:z.string().uuid(),
   operation:z.enum(["collect","final","verify","receive","status","context","suggest","prepare","request","execute","recover"]),
   replacement:z.string().refine(s=>Buffer.byteLength(s)<=65536 && !s.includes("\0") &&

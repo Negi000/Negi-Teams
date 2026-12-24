@@ -336,14 +336,69 @@ function destinationPanel(d){
     }
   }
 }
+async function manage(button,operation,input,authority){
+  button.disabled=true;
+  const msg=add(button.parentNode,'p','照合中…');
+  try{
+    const response=await fetch(api+'/'+operation,{method:'POST',headers:{'Content-Type':'application/json',
+      ...(authority?{'X-Negi-Planning-Authority':authority}:{})},body:JSON.stringify(input)});
+    if(!response.ok)throw Error();
+    await load();
+  }catch{
+    msg.textContent=operation==='create'?'依頼一覧を更新して登録状況を確認してください。':
+      '引き継ぎを確認できません。状態を更新し、工程間での停止と相手の待受状態を確認してください。';
+  }
+}
+function requestForm(catalog,authority){
+  const panel=add(main,'details','');
+  add(panel,'summary','開発依頼を作成');
+  const form=add(panel,'form','');
+  const select=add(add(form,'label','プロジェクト　'),'select','');
+  for(const p of catalog.projects)add(select,'option',p.id).value=p.id;
+  const fields={};
+  for(const [key,label] of [['goal','目的'],['later','今回の対象外'],['success','受け入れ条件']]){
+    const field=add(add(form,'label',label),'textarea','');
+    field.required=true;field.maxLength=600;field.rows=2;fields[key]=field;
+  }
+  const submit=add(form,'button','依頼を登録');
+  const requestId=crypto.randomUUID();
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const text=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value.trim()]));
+    if(Object.values(text).some(v=>!v)){alert('各項目を入力してください。');return;}
+    if(confirm(select.value+' に依頼を登録しますか？ 計画担当への送信は次の操作です。'))
+      manage(submit,'create',{version:1,op:'submitDevelopment',operation:'plan',executionBudgetMicros:0,
+        revision:1,confirm:true,requestId,project:select.value,...text},authority);
+  };
+}
+function offerPanel(box,r,peer,authority){
+  if(!r.generation || peer?.mode!=='send' || peer.project!==r.project || r.transfer?.verified?.acceptedAt)return;
+  const name=peer.target.host+' ／ '+peer.target.agent;
+  if(peer.taskId){
+    if(peer.taskId===r.taskId)add(box,'p',name+' の受信待ち・通信中　'+new Date(peer.expires).toLocaleTimeString()+' まで');
+    return;
+  }
+  const send=add(box,'button',name+' への引き継ぎを開く');
+  send.onclick=()=>{
+    if(confirm('依頼 '+r.taskId+' を '+name+' に公開しますか？ 工程間で停止した作業を1時間受け付けます。相手が受信を始めるとこの端末での実行は止まります。'))
+      manage(send,'pair',{taskId:r.taskId,planningId:r.planningId,generation:r.generation},authority);
+  };
+}
 async function load(){
   note.textContent='照合中…';main.replaceChildren();
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,canCreate}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
+    if(canCreate&&catalog?.available&&catalog.projects?.length)requestForm(catalog,authority);
     if(destination)destinationPanel(destination);
+    else if(peer?.mode==='receive'){
+      const find=add(main,'article','');
+      add(find,'strong',peer.project+' ／ '+peer.target.host);
+      const button=add(find,'button','引き継ぎ可能な依頼を確認');
+      button.onclick=()=>manage(button,'pair',{});
+    }
     for(const r of rows){
       const box=add(main,'article','');
       add(box,'strong',r.project+' ／ '+r.agent+' ／ 第'+r.revision+'版');
@@ -351,6 +406,7 @@ async function load(){
       const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:'計画受付を照合中',closed:'計画受付終了'};
       add(box,'small','依頼ID　'+r.taskId+'\\n'+state[r.state]+'　受付期限 '+new Date(r.expiresAt).toLocaleString());
       if(r.planningId) add(box,'p','計画ID　'+r.planningId+'　'+(r.phase||'未確認・再送禁止'));
+      offerPanel(box,r,peer,authority);
       if(r.transfer)handoff(box,r,authority,transferReceipts);
       if(r.state==='planning' && missing.includes(r.planningId)){
         const close=add(box,'button','受付記録がない計画IDを終了');

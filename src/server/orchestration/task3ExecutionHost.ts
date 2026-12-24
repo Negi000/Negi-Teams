@@ -1,3 +1,4 @@
+import {inspectRegisteredHandoff} from "./task3RegisteredHandoff.ts";
 import {collectTransfer,transferApplication,type TransferAction} from "./task3TransferApplication.ts";
 import {recordTransferAcceptance} from "./task3TransferAcceptance.ts";
 import {verificationPolicy} from "./task3TransferVerification.ts";
@@ -426,6 +427,13 @@ export class Task3ExecutionHost {
 
   // Only a drained boundary with completed work is transferable. In
   // particular, a stop request, lost connection or recovery hold is not one.
+  async registeredOffer(request:Parameters<typeof inspectRegisteredHandoff>[1]){
+    const view=await this.status(request.pin.draftId,undefined,false);
+    check(this.availableToReview() && view.resumable && view.configSha256===request.pin.config &&
+      (view.phase==="ready"||view.phase==="waiting-for-capacity"),"Pause between completed steps first");
+    return inspectRegisteredHandoff(this.authority,request);
+  }
+
   handoffPacket(scope:HandoffScope, checkpoint:string) {
     return this.trackRead((async()=>{
       const {draftId:id,config}=scope.pin;

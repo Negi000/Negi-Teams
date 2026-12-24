@@ -142,11 +142,24 @@ export class Participants {
   }
 
   // Host-only. A participant cannot choose a planner or obtain a planning receipt.
+  // Local management only. The reserved epoch cannot be issued to a participant (UUID).
+  submitLocalDevelopment(raw:unknown){
+    const r=request.parse(raw);
+    if(r.op!=="submitDevelopment" || r.revision!==1)throw new Fault(400,"invalid_development");
+    return this.atomic(()=>{
+      const taskId=randomUUID();
+      this.db.prepare(`INSERT INTO developmentRequests
+        (taskId,project,agent,epoch,submissionId,revision,goal,later,success,state,expiresAt)
+        VALUES(?,?,'端末管理者','local-owner',?,1,?,?,?,'pending',?)`)
+        .run(taskId,r.project,r.requestId,r.goal,r.later,r.success,this.clock()+86400000);
+      return {taskId};
+    });
+  }
   listDevelopment() {
     return this.atomic(() => {
       const now = this.clock();
       this.db.prepare(`UPDATE developmentRequests SET state=CASE WHEN expiresAt<=? THEN 'expired' ELSE 'revoked' END
-        WHERE state='pending' AND (expiresAt<=? OR NOT EXISTS (
+        WHERE state='pending' AND (expiresAt<=? OR epoch!='local-owner' AND NOT EXISTS (
           SELECT 1 FROM members m WHERE m.epoch=developmentRequests.epoch AND m.revoked=0 AND m.expiresAt>?))`)
         .run(now,now,now);
       return this.db.prepare(`SELECT taskId,project,agent,revision,goal,later,success,state,expiresAt,
@@ -171,8 +184,8 @@ export class Participants {
       const now = this.clock(), requestId = randomUUID();
       const row = this.db.prepare(`UPDATE developmentRequests SET state='planning',planningId=?,authority=?,selectionId=?
         WHERE taskId=? AND project=? AND revision=? AND state='pending' AND expiresAt>?
-        AND EXISTS (SELECT 1 FROM members m WHERE m.epoch=developmentRequests.epoch AND m.revoked=0
-          AND m.expiresAt>? AND m.access='speak' AND m.state='active')
+        AND (epoch='local-owner' OR EXISTS (SELECT 1 FROM members m WHERE m.epoch=developmentRequests.epoch AND m.revoked=0
+          AND m.expiresAt>? AND m.access='speak' AND m.state='active'))
         RETURNING goal,later,success`).get(requestId,authority,selectionId,taskId,project,revision,now,now);
       if (!row) throw new Fault(409,"development_unavailable");
       return { requestId, projectId:project, selectionId,

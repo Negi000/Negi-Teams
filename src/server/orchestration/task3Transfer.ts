@@ -14,7 +14,7 @@ type Common={
   scope:HandoffScope; checkpoint:string; expires:number; port:number;
   ca:string; cert:string; key:string; peerSha256:string;
 };
-type Offer=Common & {bind:string; owner:{host:string;agent:string}};
+type Offer=Common & {discoverable?:boolean;bind:string; owner:{host:string;agent:string}};
 export type Destination=Common & {hostname:string;repository:string;checkout:string;hooksRoot:string};
 const limit=24*1024*1024;
 function check(ok:unknown):asserts ok {if(!ok)throw Error("T3.5 transfer held");}
@@ -23,8 +23,8 @@ function live(c:Common){
     /^[0-9a-f]{64}$/.test(c.checkpoint)&&/^[0-9a-f]{64}$/.test(c.peerSha256)&&
     Number.isInteger(c.port)&&c.port>0&&c.port<=65535&&Number.isSafeInteger(c.scope.epoch)&&c.scope.epoch>=1);
 }
-async function credentials(c:Common){
-  live(c);
+type Peer=Pick<Common,"ca"|"cert"|"key"|"peerSha256"|"port"> & {hostname:string};
+async function credentials(c:Pick<Common,"ca"|"cert"|"key">){
   const [ca,cert,key]=await Promise.all([c.ca,c.cert,c.key].map(path=>readFile(path)));
   return {ca,cert,key,minVersion:"TLSv1.3" as const,rejectUnauthorized:true};
 }
@@ -39,6 +39,7 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
   check(c.owner.host!==c.scope.target.host &&
     [c.owner.host,c.owner.agent,c.scope.target.host,c.scope.target.agent].every(v=>
       typeof v==="string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v)));
+  live(c);
   const tls=await credentials(c);
   const evidence=sha(JSON.stringify(["negi-transfer/1",c.owner.host,c.owner.agent,c.checkpoint,c.peerSha256]));
   let busy=false,closed=false;
@@ -52,7 +53,15 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
     try{
       live(c);
       check(!closed && socket.authorized && sha(socket.getPeerCertificate().raw)===c.peerSha256 &&
-        req.headers["x-checkpoint"]===c.checkpoint && !req.headers["transfer-encoding"]);
+        !req.headers["transfer-encoding"]);
+      if(c.discoverable===true && req.method==="GET" && req.url==="/v1/offer"){
+        check((req.headers["content-length"]??"0")==="0");
+        const body=Buffer.from(JSON.stringify({scope:c.scope,checkpoint:c.checkpoint,expires:c.expires}));
+        check(body.length<=65536);
+        res.writeHead(200,{"Content-Length":body.length,"Content-Type":"application/json"}).end(body);
+        return;
+      }
+      check(req.headers["x-checkpoint"]===c.checkpoint);
       if(req.method==="POST" && req.url==="/v1/result"){
         const size=Number(req.headers["content-length"]);
         check(host.collectHandoff && Number.isSafeInteger(size) && size>0 && size<=limit);
@@ -139,15 +148,42 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
   return close;
 }
 
+function verifyPeer(c:Peer):typeof checkServerIdentity {
+  return (name,cert)=>checkServerIdentity(name,cert) ??
+    (sha(cert.raw)===c.peerSha256?undefined:Error("unexpected transfer peer"));
+}
+
+// Only a locally configured peer can discover the currently offered checkpoint.
+// No TLS settings, credentials or local paths are exchanged.
+export async function discoverTransfer(c:Peer):Promise<unknown>{
+  const tls=await credentials(c);
+  return new Promise((resolve,reject)=>{
+    const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
+      checkServerIdentity:verifyPeer(c),method:"GET",path:"/v1/offer",signal:AbortSignal.timeout(10000)},res=>{
+      void (async()=>{
+        const size=Number(res.headers["content-length"]);
+        check(res.statusCode===200 && Number.isSafeInteger(size) && size>0 && size<=65536);
+        const chunks:Buffer[]=[];
+        let total=0;
+        for await(const chunk of res){total+=chunk.length;check(total<=size);chunks.push(chunk);}
+        check(res.complete && total===size);
+        return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      })().then(resolve,e=>{res.destroy();reject(e);});
+    });
+    req.on("error",reject);
+    req.end();
+  });
+}
+
 async function connect(input:Destination){
   const c=structuredClone(input);
+  live(c);
   const tls=await credentials(c);
   function exchange(receipt:boolean,headers?:Record<string,string>,packet?:Buffer){
     live(c);
     return new Promise<Buffer|null>((resolve,reject)=>{
       const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
-        checkServerIdentity:(name,cert)=>checkServerIdentity(name,cert) ??
-          (sha(cert.raw)===c.peerSha256?undefined:Error("unexpected transfer peer")),
+        checkServerIdentity:verifyPeer(c),
         method:receipt?"POST":"GET",path:packet?"/v1/result":headers?"/v1/resume":receipt?"/v1/receipt":"/v1/packet",
         headers:{"x-checkpoint":c.checkpoint,...headers,...(packet?{"content-length":packet.length}:{})},signal:AbortSignal.timeout(120000)},res=>{
         void (async()=>{

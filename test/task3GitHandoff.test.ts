@@ -217,6 +217,40 @@ esac
   const {verificationPolicy}=await import("../src/server/orchestration/task3TransferVerification.ts");
   const verification=[{requirement:"edited example",program:await realpath(process.execPath),args:["-e",
     "if(require('node:fs').readFileSync('src/b','utf8').trim()!=='edited')process.exit(1)"],timeoutMs:10000}];
+  const {createPair}=await import("../src/server/orchestration/task3Pair.ts");
+  const {discoverTransfer}=await import("../src/server/orchestration/task3Transfer.ts");
+  const pair={project:"walk",repositoryId:"walk",target:scope.target,port:address.port,ca:common.ca};
+  const sender=createPair({...pair,mode:"send",cert:pi.cert,key:pi.key,peerSha256:win.hash,
+    bind:"127.0.0.1",owner:{host:"pi",agent:"codex"}},()=>false,{
+    readOnly:false,async registeredOffer(input){
+      assert.deepEqual(input.pin,scope.pin);
+      return {scope,checkpoint};
+    },async handoffPacket(){throw Error("discovery must not start a transfer");}
+  } as any,undefined);
+  const input={taskId:scope.pin.taskId,planningId:req.requestId,generation:1};
+  await assert.rejects(sender.start({...input,bind:"127.0.0.1"},db,"auth"));
+  await assert.rejects(sender.start({...input,generation:2},db,"auth"));
+  await assert.rejects(sender.start(input,db,"different"));
+  await sender.start(input,db,"auth");
+  try{
+    await assert.rejects(sender.start(input,db,"auth"));
+    const receiverConfig={...pair,mode:"receive",hostname:"127.0.0.1",cert:win.cert,key:win.key,
+      peerSha256:pi.hash,repository:dest.repository,checkoutRoot:root,hooksRoot:dest.hooksRoot,receiptRoot:root,file:"src/b"};
+    const profile={active:true,project:"walk",repository:dest.repository,allowedPaths:["src"],config:{verification}};
+    const receiver=createPair(receiverConfig,()=>false,null,undefined,[profile]);
+    await assert.rejects(receiver.start({hostname:"localhost"}));
+    await assert.rejects(discoverTransfer({...receiverConfig,...other}));
+    await assert.rejects(discoverTransfer({...receiverConfig,peerSha256:other.hash}));
+    await assert.rejects(createPair({...receiverConfig,project:"other"},()=>false,null,undefined,[profile]).start({}));
+    await assert.rejects(createPair(receiverConfig,()=>false,null,undefined,[]).start({}));
+    await receiver.start({});
+    assert.equal(receiver.receiver()?.info.taskId,input.taskId);
+    assert.ok(!JSON.stringify(receiver.receiver()?.info).includes(root));
+    assert.equal(db.transferStatus(input.taskId),undefined);
+    await assert.rejects(receiver.start({}));
+    receiver.close();
+    assert.equal(receiver.receiver(),undefined);
+  }finally{sender.close();}
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
     {requestTransferReview(...args){
       const reply=db.requestTransferReview(...args);
@@ -235,6 +269,7 @@ esac
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
       {id:"check",completed:false,access:"read-only"}]};}});
   release.push(close);
+  await assert.rejects(discoverTransfer(client));
   const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
   const {createServer:http}=await import("node:http");
   const {createDestination}=await import("../src/server/orchestration/task3Destination.ts");
@@ -681,4 +716,37 @@ test("registered offer restores its exact file scope after pause without caller-
   await assert.rejects(inspectRegisteredHandoff(authority,{...request,pin:{...pin,config:"other"}}));
   contract.baseSha="0".repeat(40);
   await assert.rejects(inspectRegisteredHandoff(authority,request));
+});
+
+test("local development intake requires the operator, same origin, catalog and unique submission",async t=>{
+  const {Participants}=await import("../src/server/participants/store.ts");
+  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const {createServer}=await import("node:http");
+  const db=new Participants(":memory:");
+  const handler=createTask3PlanningHttp({authorityId:async()=>"auth",
+    catalog:async()=>({available:true,projects:[{id:"walk",choices:[]}]} as any),
+    submit:async()=>{throw Error("creation cannot start a model");},status:async()=>null},
+    {token:"operator"},undefined,undefined,undefined,undefined,()=>db);
+  const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
+  t.after(()=>{server.close();db.close();});
+  await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
+  const bind=server.address();assert.ok(bind&&typeof bind==="object");
+  const origin="http://127.0.0.1:"+bind.port;
+  const submit=(headers={},extra={})=>fetch(origin+"/api/planning/development/create",{method:"POST",
+    headers:{cookie:"ebi_auth=operator",origin,"content-type":"application/json","x-negi-planning-authority":"auth",...headers},
+    body:JSON.stringify({op:"submitDevelopment",version:1,project:"walk",requestId:submission,goal:"edit",
+      later:"no push",success:"test",operation:"plan",revision:1,confirm:true,executionBudgetMicros:0,...extra})});
+  const submission=crypto.randomUUID();
+  assert.equal((await submit({cookie:""})).status,401);
+  assert.equal((await submit({origin:"https://foreign.invalid"})).status,403);
+  assert.equal((await submit({"x-forwarded-for":"127.0.0.1"})).status,404);
+  assert.equal((await submit({}, {project:"other"})).status,409);
+  assert.equal((await submit({}, {executionBudgetMicros:1})).status,409);
+  assert.equal((await submit()).status,200);
+  assert.equal((await submit()).status,409);
+  const rows=db.listDevelopment();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].state,"pending");
+  assert.equal(rows[0].agent,"端末管理者");
+  assert.match(db.claimDevelopment(String(rows[0].taskId),"walk",1,"auth","choice").text,/edit/);
 });

@@ -397,11 +397,19 @@ if(process.env.NEGI_T35_DESTINATION){
       ()=>shuttingDown||task3StorageHeld(),codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の受信設定を確認できないため、移行先の操作を停止しました。");}
 }
+let handoffPair:import("./orchestration/task3Pair.ts").Task3Pair|undefined;
+if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI_T35_DESTINATION){
+  try{
+    const {createPair}=await import("./orchestration/task3Pair.ts");
+    handoffPair=createPair(await readServiceConfig(process.env.NEGI_T35_PAIR),
+      ()=>shuttingDown||task3StorageHeld(),task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
+  }catch{console.warn("[ebi-team] T3.5 の端末ペア設定を確認してください。");}
+}
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined);
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,handoffPair);
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;
@@ -2447,6 +2455,7 @@ httpServer.listen(PORT, HOST, () => {
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  handoffPair?.close();
   stopTransfer?.();
   participants?.close();
   // Stop existing owners immediately, then drain the whole fixed startup too:
