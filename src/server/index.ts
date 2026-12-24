@@ -253,6 +253,16 @@ const readServiceConfig=async(path:string,limit=256_000)=>{
   const bytes=await readFile(path);if(bytes.length>limit)throw Error("Service config exceeds local size limit");
   return JSON.parse(bytes.toString("utf8")) as unknown;
 };
+let officialReview:Awaited<ReturnType<typeof import("./orchestration/task3OfficialReview.ts").openOfficialReview>>|undefined;
+if(process.env.NEGI_T3_OFFICIAL_REVIEW){
+  try{
+    const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
+    officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
+      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
+      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?()=>!executionHeld()&&!shuttingDown:undefined,
+      projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup}:undefined);
+  }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
+}
 try{
   // Capture the trusted catalog before opening any runtime service, so its
   // read-only maintenance registration survives a later storage failure.
@@ -266,7 +276,7 @@ try{
     if(versionedRequested&&(!setupStartup||!projectConfiguration||!bootConfiguration||configurationStartupHeld||storageMode!=="indexed"))
       throw Error("V2 startup requires a verified indexed saved setup");
     if (versionedRequested && storageMaintenance) {
-      const participants = await existingVersionedSchedulerParticipants({ configuration: projectConfiguration!, bootHash: bootConfiguration!.hash,
+      const participants = await existingVersionedSchedulerParticipants({ official:officialReview?.history,configuration: projectConfiguration!, bootHash: bootConfiguration!.hash,
         registration, reviewProofDirectory: setupStartup!.reviews.storageRoot });
       storageConsole = new LocalStorageConsole({ ...registration, masterId: "negi-master" }, storageHost, participants);
     }
@@ -278,7 +288,7 @@ try{
       }else await startupTrace.measure("legacy-storage-admission",()=>storageConsole!.assertLegacyExecutionAllowed());
     }
     if(versionedRequested&&!storageMaintenance){
-      versionedStartup=await startupTrace.measure("versioned-open",()=>openVersionedTaskStartup({configuration:projectConfiguration!,bootHash:bootConfiguration!.hash,trace:startupTrace,
+      versionedStartup=await startupTrace.measure("versioned-open",()=>openVersionedTaskStartup({official:officialReview?.history,configuration:projectConfiguration!,bootHash:bootConfiguration!.hash,trace:startupTrace,
         registration,openReviews:()=>LocalReviewService.open(setupStartup!.reviews),
         reviewProofDirectory:setupStartup!.reviews.storageRoot,
         admitStorage:async participants=>{
@@ -326,7 +336,7 @@ try{
       task3PlannerRuntime=await verifyTask3ResidentPlannerRuntime();
     }catch{/* The exact planner binary is optional. Keep the planning intake held. */}
     if(versionedStartup&&projectConfiguration)task3Startup=await startupTrace.measure("task3-authoring-open",()=>openTask3AuthoringStartup({
-      configuration:projectConfiguration!,conversations:versionedStartup!.conversations,turnRoot:versionedStartup!.turnRoot,
+      official:officialReview?.history,configuration:projectConfiguration!,conversations:versionedStartup!.conversations,turnRoot:versionedStartup!.turnRoot,
       masterId:"negi-master",legacyPlanner:versionedStartup!.planner,plannerReadsShareStorage:true,
       planning:{root:task3OwnerRoot!,hostHold:()=>{
         if(task3StorageHeld())return "storage-held";
@@ -409,15 +419,6 @@ if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI
       handoffPair=await createPiReceiver(peer,await readServiceConfig(process.env.NEGI_T35_PI_PROFILE),held);
     }else handoffPair=createPair(peer,held,task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の端末ペア設定を確認してください。");}
-}
-let officialReview:import("./orchestration/task3OfficialReview.ts").OfficialReview|undefined;
-if(process.env.NEGI_T3_OFFICIAL_REVIEW){
-  try{
-    const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
-    officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
-      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
-      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?()=>!executionHeld()&&!shuttingDown:undefined);
-  }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,

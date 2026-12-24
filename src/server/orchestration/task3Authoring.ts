@@ -4,7 +4,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { LocalProjectConfiguration } from "./projectConfiguration.ts";
 import type { Task3PlannerSourceProvenance } from "./task3PlannerSourceProvenance.ts";
-import { Task3PreparationInputs } from "./task3PreparationInputs.ts";
+import { Task3PreparationInputs, preparationParticipants, type Original, type OfficialHistory } from "./task3PreparationInputs.ts";
 import { TaskExecutionAssignmentPreparation } from "./taskExecutionAssignmentPreparation.ts";
 import type { Task3ExecutionHost } from "./task3ExecutionHost.ts";
 import { Task3ExecutionAuthority, type Task3PlannerReadScope } from "./task3ExecutionAuthority.ts";
@@ -43,12 +43,10 @@ export class Task3Authoring {
     readonly inputs: Task3PreparationInputs, readonly preparation: TaskExecutionAssignmentPreparation,
     readonly authority: Task3ExecutionAuthority, private readonly assertWritable: () => void) {}
   static async open(options: { configuration: LocalProjectConfiguration; planner: Task3PlannerSourceProvenance;
-    assertWritable: () => void; withPlannerRead?: Task3PlannerReadScope }) {
+    assertWritable: () => void; official?:OfficialHistory; withPlannerRead?: Task3PlannerReadScope }) {
     options.assertWritable();
-    const inputs = new Task3PreparationInputs(options);
-    const preparation = await TaskExecutionAssignmentPreparation.open(options.configuration,
-      { verifyPlanner: options.planner.verifyPreparation, verifyInputs: inputs.verifyInputs,
-        ...(options.withPlannerRead ? { withPlannerObservation: options.planner.withPreparationObservation } : {}) });
+    const {inputs,verifier}=preparationParticipants(options.configuration,options.planner,options.official,!!options.withPlannerRead);
+    const preparation=await TaskExecutionAssignmentPreparation.open(options.configuration,verifier);
     const authority = await Task3ExecutionAuthority.open(options.configuration, preparation, "initialize", options.withPlannerRead);
     options.assertWritable(); return new Task3Authoring(options.configuration, options.planner, inputs, preparation, authority, options.assertWritable);
   }
@@ -56,15 +54,15 @@ export class Task3Authoring {
     task3PreparationRequestId(id); const original = await this.planner.recoverDraft(id);
     if (!original) throw Error("Task3 signed source unavailable"); return original;
   }
-  private view(original: Awaited<ReturnType<Task3Authoring["original"]>>, phase: Task3AuthoringPhase,
+  private view(original: Original, phase: Task3AuthoringPhase,
     assignment?: SourcedExecutionAssignment, pins: Pick<Task3AuthoringView, "preparationSha256" | "approvalSha256" | "configSha256"> = {}): Task3AuthoringView {
     const data = original.receipt.data, task = readTaskPlannerProposal(JSON.parse(data.argumentsJson)).task;
     // A resident conversation can retain its original request ID across turns.
     // The signed work ID belongs to the specific planning receipt for this Task.
-    const requestId = data.planner.workId.startsWith("master-") ? data.planner.workId.slice("master-".length) : "", projectId = data.projectId;
+    const requestId = "kind" in data.planner ? data.planner.requestId : data.planner.workId.startsWith("master-") ? data.planner.workId.slice("master-".length) : "", projectId = data.projectId;
     const result: Task3AuthoringView = { schema: "negi-task-authoring/3", id: original.receipt.id, phase,
       title: task.title, project: original.project.preview.settings.title, objective: task.objective,
-      ...(task3PlanningProjectId.test(projectId) && task3PlanningRequestId.test(requestId) && data.planner.masterId === task3PlannerMasterId(projectId)
+      ...(task3PlanningProjectId.test(projectId) && task3PlanningRequestId.test(requestId) && ("kind" in data.planner || data.planner.masterId === task3PlannerMasterId(projectId))
         ? { planningReceipt: { projectId, requestId } } : {}),
       scope: { in: task.inScope, out: task.outOfScope, allowedPaths: task.allowedPaths }, plan: task.implementationPlan,
       acceptance: task.acceptance, invariants: task.invariants, escalation: task.escalation,
@@ -178,18 +176,24 @@ export class Task3Authoring {
     this.assertWritable(); const request = await this.request(id), confirmed = await this.preparation.confirm(request, expectedHash);
     this.assertWritable(); return this.view(await this.original(id), "prepared", confirmed.preview.assignment, { preparationSha256: confirmed.preview.hash });
   }
+  // Official approvals require the local development screen's receipt pins
+  // and availability checks. Reject this route before any publication.
+  private async requireResidentPreparation(id:string) {
+    if ("kind" in (await this.preparation.read(id)).preview.assignment.planner)
+      throw Error("Official plan requires its registered approval route");
+  }
   async previewApproval(id: string) {
-    this.assertWritable(); const preview = await this.authority.preview(id); this.assertWritable();
+    this.assertWritable(); await this.requireResidentPreparation(id); const preview = await this.authority.preview(id); this.assertWritable();
     return this.view(await this.original(id), "approval-preview", preview.subject.config.assignment,
       { preparationSha256: preview.subject.preparation.hash, approvalSha256: preview.hash });
   }
   async confirm(id: string, expectedHash: string) {
-    this.assertWritable(); const approved = await this.authority.confirm(id, expectedHash); this.assertWritable();
+    this.assertWritable(); await this.requireResidentPreparation(id); const approved = await this.authority.confirm(id, expectedHash); this.assertWritable();
     return this.view(await this.original(id), "approved", approved.config.assignment,
       { preparationSha256: approved.subject.preparation.hash, approvalSha256: approved.hash, configSha256: approved.config.configSha256 });
   }
   async register(id: string, expectedHash: string) {
-    this.assertWritable(); const registered = await this.authority.register(id, expectedHash); this.assertWritable();
+    this.assertWritable(); await this.requireResidentPreparation(id); const registered = await this.authority.register(id, expectedHash); this.assertWritable();
     return this.view(await this.original(id), "registered", registered.config.assignment,
       { preparationSha256: registered.subject.preparation.hash, approvalSha256: registered.hash, configSha256: registered.config.configSha256 });
   }

@@ -356,5 +356,26 @@ test("official plan preview, separate approval and registration survive replay w
     assert.deepEqual(await reopened.confirm(id,conditions.hash),approved);
     assert.deepEqual(await reopened.register(id,approved.config.configSha256),registered);
     assert.deepEqual(await reopened.readRegistration(id),registered);
+    const {Task3Authoring}=await import("../src/server/orchestration/task3Authoring.ts");
+    const source={project,inputSchema:"negi-official-plan/1" as const,receipt:{id,at,data}};
+    const runtime=await Task3Authoring.open({configuration:f.configuration,assertWritable:()=>{},
+      planner:new Proxy({} as import("../src/server/orchestration/task3PlannerSourceProvenance.ts").Task3PlannerSourceProvenance,
+        {get(){throw Error("unexpected resident planner read");}}),
+      official:async()=>source,withPlannerRead:read=>read()});
+    await assert.rejects(runtime.confirm(id,conditions.hash),/registered approval route/);
+    await assert.rejects(runtime.register(id,registered.config.configSha256),/registered approval route/);
+    const status=await runtime.status(id);
+    assert.equal(status.phase,"registered");
+    assert.equal(status.configSha256,registered.config.configSha256);
+    assert.equal(status.planningReceipt?.requestId,id);
+    const detail=await runtime.detail(id,async(taskId,display)=>{
+      const result=await runtime.authority.withStatusRegistration(taskId,async registration=>({
+        value:{id:taskId,configSha256:registration.config.configSha256,phase:"ready" as const,
+          schema:"negi-task3-execution-view/1" as const,canStart:false},recheck:true}),display);
+      return result.value;
+    });
+    assert.equal(detail.execution?.configSha256,status.configSha256);
+    source.receipt.data.planner.receiptSha256="0".repeat(64);
+    await assert.rejects(runtime.status(id));
   }finally{await f.close();}
 });

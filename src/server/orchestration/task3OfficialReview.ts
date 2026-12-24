@@ -19,12 +19,16 @@ const approval=prepared.extend({approvalSha256:digest});
 
 // The registered stores, never a browser-supplied location, define the source.
 // Only the current request per project may be advanced to a fresh review.
-export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:()=>boolean){
+export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:()=>boolean,
+  runtime?:{configuration:LocalProjectConfiguration;available:()=>boolean}){
   const config=z.strictObject({setup:path,requests:path,plans:path}).parse(raw);
   const project=await LocalProjectConfiguration.openExisting(await LocalProjectSetup.openExisting(config.setup));
   await HumanReviewProofStore.openExisting(config.requests,100_000);
   const requests=await Task3PlanningRequests.open(config.requests);
   const issuer=new Task3OfficialIssuer(project,requests,await HumanReviewProofStore.openExisting(config.plans,100_000));
+  const connected=runtime?.configuration.setup.root===project.setup.root?runtime:undefined;
+  const history:import("./task3PreparationInputs.ts").OfficialHistory|undefined=connected?
+    preview=>issuer.historicalSource(connected.configuration,preview):undefined;
   async function prepare({projectId,requestId,receiptSha256}:z.infer<typeof selection>){
       if(!canPrepare)throw Error("Preparation disabled");
       const reference="official-plan:"+requestId+"#sha256="+receiptSha256;
@@ -47,6 +51,13 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
           assertTask3PlannerPreparedSource(preview.assignment,original.receipt.data,bytes);
         }
       });
+      if(await store.proofs.read(requestId)){
+        // Reopen the signed bytes. Execution conditions still get a fresh
+        // semantic check under the existing authority before any approval.
+        const {preview}=await store.readWithPlannerEvidence(requestId);
+        await current();
+        return {request:null,store,preview,current};
+      }
       const request=await inputs.stage(reference,configurationHash);
       const preview=await store.preview(request);
       await issuer.reviewForPreparation(projectId,requestId,receiptSha256);
@@ -54,11 +65,12 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
       return {request,store,preview,current};
   }
   return {
+    history,
     ...(canPrepare && {
       async preview(input:unknown){
         const pin=selection.parse(input);
-        const {preview}=await prepare(pin);
-        return {...pin,preparationSha256:preview.hash,
+        const {preview,request}=await prepare(pin);
+        return {...pin,preparationSaved:request===null,preparationSha256:preview.hash,
           roles:preview.assignment.roles.map(r=>r.binding.role.id),executionAuthorized:false};
       },
       async savePreparation(input:unknown){
@@ -66,7 +78,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         const {request,store,preview,current}=await prepare(pin);
         if(preview.hash!==preparationSha256)throw Error("Preparation changed");
         await current();
-        await store.confirm(request,preparationSha256);
+        if(request)await store.confirm(request,preparationSha256);
         await current();
         const authority=await Task3ExecutionAuthority.open(project,store);
         const {subject,hash}=await authority.preview(pin.requestId);
@@ -78,7 +90,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         if(approved && approved.hash!==hash)throw Error("Approval changed");
         await current();
         return {...pin,preparationSha256,approvalSha256:hash,executionAuthorized:!!approved,
-          canApprove:!!canApprove?.(),registered:!!registration,configSha256:approved?.config.configSha256,
+          executionAvailable:!!connected?.available(),canApprove:!!canApprove?.(),registered:!!registration,configSha256:approved?.config.configSha256,
           roles:roles.map(({definition,binding})=>({id:definition.id,model:binding.profile.model,access:definition.access})),
           filesystem:policy.filesystem,network:policy.network,tools:policy.tools,
           verification:subject.verification.map(v=>v.requirement)};
@@ -102,7 +114,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         const registered=await authority.register(pin.requestId,approved.config.configSha256);
         await current();
         return {...pin,configSha256:registered.config.configSha256,runId:registered.config.runId,
-          registered:registered.registered,dispatchHeld:registered.dispatchHeld};
+          executionAvailable:!!connected?.available(),registered:registered.registered,dispatchHeld:registered.dispatchHeld};
       }
     }),
     async list(){
@@ -125,4 +137,4 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
     }
   };
 }
-export type OfficialReview=Awaited<ReturnType<typeof openOfficialReview>>;
+export type OfficialReview=Omit<Awaited<ReturnType<typeof openOfficialReview>>,"history">;

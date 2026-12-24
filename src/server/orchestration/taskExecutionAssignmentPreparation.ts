@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { HumanReviewProofStore } from "./humanReviewProof.ts";
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
-import type { Task3SavedPlannerSource } from "./task3PlannerSourceProvenance.ts";
+import type { Original as Task3SavedPlannerSource } from "./task3PreparationInputs.ts";
 import { withTaskAuthoringWriter } from "./taskAuthoringWriter.ts";
 import { readTaskArtifactRef } from "./taskExecutionReceipts.ts";
 import { canonicalTaskBindingHash as canonicalSourceHash } from "./taskModelBinding.ts";

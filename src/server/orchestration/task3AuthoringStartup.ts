@@ -12,7 +12,7 @@ import { Task3PlannerSession, type Task3PlannerAdapterContext } from "./task3Pla
 import type { MasterBrain, MasterEvent } from "../master/brain.ts";
 import type { Task3PlannerChoice } from "./task3PlannerSourceProvenance.ts";
 import { Task3PlanningService } from "./task3PlanningService.ts";
-import { Task3PreparationInputs } from "./task3PreparationInputs.ts";
+import { preparationParticipants, type OfficialHistory } from "./task3PreparationInputs.ts";
 import { TaskExecutionAssignmentPreparation } from "./taskExecutionAssignmentPreparation.ts";
 import { Task3ExecutionAuthority } from "./task3ExecutionAuthority.ts";
 import { Task3StepScheduler } from "./task3StepScheduling.ts";
@@ -30,7 +30,7 @@ async function directory(path: string) {
 /** Existing history joins the same indexed scheduler before storage admission.
  * A fresh setup has no Task3 binding and does not need proof initialization. */
 export async function existingTask3SchedulerHistory(configuration: LocalProjectConfiguration,
-  registration: TaskStorageRegistration): Promise<{ task3Source: FileScheduler; task3Authority: Task3ExecutionAuthority | null }> {
+  registration: TaskStorageRegistration,official?:OfficialHistory): Promise<{ task3Source: FileScheduler; task3Authority: Task3ExecutionAuthority | null }> {
   const authoringRoot = join(configuration.setup.root, "authoring"), executionRoot = join(authoringRoot, "task3-execution");
   const exists = async (name: string) => {
     try { await lstat(join(executionRoot, name)); return true; }
@@ -54,9 +54,8 @@ export async function existingTask3SchedulerHistory(configuration: LocalProjectC
     configuration, proofs, masterId, conversations, projectConversations,
     turnRoot: registration.turnRoot, choice: async () => { throw Error("Task3 history cannot issue planner choices"); },
   });
-  const inputs = new Task3PreparationInputs({ configuration, planner });
-  const preparation = await TaskExecutionAssignmentPreparation.open(configuration,
-    { verifyPlanner: planner.verifyPreparation, verifyInputs: inputs.verifyInputs, withPlannerObservation: planner.withPreparationObservation }, "existing");
+  const {verifier}=preparationParticipants(configuration,planner,official,true);
+  const preparation=await TaskExecutionAssignmentPreparation.open(configuration,verifier,"existing");
   const authority = await Task3ExecutionAuthority.open(configuration, preparation, "existing",
     (read, reuseHelper) => conversations.withStorage(read, reuseHelper));
   new Task3StepScheduler(authority, scheduler);
@@ -67,7 +66,7 @@ export async function existingTask3SchedulerHistory(configuration: LocalProjectC
 export async function openTask3AuthoringStartup(options: { configuration: LocalProjectConfiguration;
   conversations: MasterConversationAuthority; turnRoot: string; masterId: string;
   legacyPlanner: PlannerProvenanceParticipant; assertWritable: () => void;
-  plannerReadsShareStorage?: true;
+  official?:OfficialHistory; plannerReadsShareStorage?: true;
   planning?: { root: string; conversations: (masterId: string) => MasterConversationAuthority;
     createAdapter: (context: Task3PlannerAdapterContext, account?: ManagedSubscriptionTaskAccount) => MasterBrain;
     hostHold?: () => Task3PlanningHostHold | null; subscription?: Pick<CodexSubscriptionConnection, "status" | "withSelectedAccount"> &
@@ -95,7 +94,7 @@ export async function openTask3AuthoringStartup(options: { configuration: LocalP
     configuration: options.configuration, conversations: options.conversations, turnRoot: options.turnRoot, masterId: options.masterId,
     proofs, choice, reviewAvailable: true, projectConversations: options.planning?.conversations });
   const planner = makePlanner(async () => { throw Error("Task3 source selection requires its original fixed turn input"); });
-  const authoring = await Task3Authoring.open({ configuration: options.configuration, planner, assertWritable,
+  const authoring = await Task3Authoring.open({ configuration: options.configuration, planner, assertWritable, official:options.official,
     ...(options.plannerReadsShareStorage ? { withPlannerRead: (read, reuseHelper) => options.conversations.withStorage(read, reuseHelper) } : {}) });
   const router: PlannerProvenanceParticipant = {
     async record(call, authority, context, accountReference) {

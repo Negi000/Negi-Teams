@@ -208,6 +208,14 @@ Private vault body
     git("commit","--allow-empty","-qm","changed baseline");
     await assert.rejects(review());
     assert.deepEqual(await reopened.read(projectId,requestId),result);
+    const historical=(receiptSha256:string)=>reopened.historicalSource({
+      async readHistoricalExecutionSources(){
+        return {revision:f.current,saved:{settings:f.settings,source:f.intent.choice.source}};
+      }
+    },{requestId,assignment:{projectId,planner:{...original.receipt.data.planner,receiptSha256},
+      settingsSource:f.intent.choice.source,configuration:f.intent.choice.source.configuration}} as import("../src/server/orchestration/taskExecutionAssignmentEvidence.ts").Task3AssignmentPreparation);
+    assert.deepEqual(await historical(result.receiptSha256),original);
+    await assert.rejects(historical("0".repeat(64)));
     git("checkout","-q","--detach",base);
     assert.deepEqual(await review(),ready);
     assert.equal(turns,1);

@@ -33,7 +33,7 @@ export function versionedTaskStartupEnabled(value: string | undefined): boolean 
  * no provider/catalog admission, writable proof store, runner, review service,
  * queued recovery or scheduler pump is opened. Proof reads are lazy. */
 export async function existingVersionedSchedulerParticipants(options: {
-  configuration: LocalProjectConfiguration; bootHash: string; registration: TaskStorageRegistration;
+  configuration: LocalProjectConfiguration; bootHash: string; official?:import("./task3PreparationInputs.ts").OfficialHistory; registration: TaskStorageRegistration;
   reviewProofDirectory: string; coordinator?: ExecutionProfileVersion; drafts?: TaskPlannerDraftAuthority;
   modelGenerations?: RuntimeModelGenerations;
 }): Promise<SchedulerRecoveryParticipants & { task3Authority: Task3ExecutionAuthority | null }> {
@@ -65,7 +65,7 @@ export async function existingVersionedSchedulerParticipants(options: {
       proofs, planner, versionedTasks: true, knowledgeProofDirectory, modelGenerations: options.modelGenerations });
     return versionedTaskRevisionReader({ proofs, humanProofs, loadRun: runId => authoring.authority.loadRegistered(runId) });
   })();
-  const { task3Source, task3Authority } = await existingTask3SchedulerHistory(options.configuration, registration);
+  const { task3Source, task3Authority } = await existingTask3SchedulerHistory(options.configuration, registration,options.official);
   const participants: SchedulerRecoveryParticipants = { task3Source, versionedTasks: true,
     verifyResultRevision: async request => (await readExisting()).verifyScheduler(request),
     verifyRevisionCandidateAbandon: async request => (await readExisting()).verifySchedulerCandidateAbandon(request),
@@ -73,7 +73,7 @@ export async function existingVersionedSchedulerParticipants(options: {
   return { ...participants, task3Authority };
 }
 export async function openVersionedTaskStartup(options: {
-  configuration: LocalProjectConfiguration; bootHash: string;
+  configuration: LocalProjectConfiguration; bootHash: string; official?:import("./task3PreparationInputs.ts").OfficialHistory;
   registration: TaskStorageRegistration; openReviews: () => Promise<LocalReviewService>;
   reviewProofDirectory: string;
   admitStorage: (participants: SchedulerRecoveryParticipants) => Promise<void>;

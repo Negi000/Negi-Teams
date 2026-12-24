@@ -136,25 +136,46 @@ export class Task3OfficialIssuer {
   }
 
   async preparationSource(projectId:string,requestId:string,receiptSha256:string) {
-    const review=await this.reviewForPreparation(projectId,requestId,receiptSha256);
-    const {source,plan,at}=await this.verified(projectId,requestId);
-    const intent=await this.requests.read(requestId);
+    await this.reviewForPreparation(projectId,requestId,receiptSha256);
+    const {source,plan,at,intent}=await this.verified(projectId,requestId);
     check(intent && intent.choice.projectId===projectId && plan.receiptSha256===receiptSha256);
     return this.configuration.withSavedExecutionSettings(intent.choice,async(saved,current)=>{
+      return this.materialize(intent,source,plan,at,saved,current);
+    });
+  }
+
+  // Execution history is read inside the scheduler's existing configuration
+  // lease. Reconstruct the signed source at its original revision, even after
+  // a later plan or a changed checkout. Fresh admission is checked separately.
+  async historicalSource(configuration:Pick<import("./projectConfiguration.ts").LocalProjectConfiguration,"readHistoricalExecutionSources">,
+    preview:import("./taskExecutionAssignmentEvidence.ts").Task3AssignmentPreparation){
+    const {assignment,requestId}=preview;
+    const {projectId,planner}=assignment;
+    check("kind" in planner && planner.requestId===requestId);
+    const {source,plan,at,intent}=await this.verified(projectId,requestId);
+    const {revision,saved}=await configuration.readHistoricalExecutionSources(assignment.configuration,assignment.settingsSource);
+    check(saved && revision && plan.receiptSha256===planner.receiptSha256 &&
+      canonicalTaskBindingJson(intent.choice.source)===canonicalTaskBindingJson(saved.source));
+    return this.materialize(intent,source,plan,at,saved,revision).original;
+  }
+
+  private materialize(intent:Task3PlanningIntent,source:{baseSha:string;profileHash:string;planSha256:string;inputDigest:string},
+    plan:Awaited<ReturnType<Task3OfficialIssuer["read"]>>,at:string,
+    saved:import("./savedProjectConfigurationEvidence.ts").SavedExecutionSettings,current:import("./projectConfiguration.ts").ProjectConfiguration){
+      const {projectId,requestId,receiptSha256}=plan;
       const project=current.projects.find(p=>p.id===projectId);
       const resolved=resolveExecutionSettings(saved.settings,projectId);
       const binding=[...resolved.sources.project,...resolved.sources.global].find(b=>b.role.id===resolved.planner.id);
       check(project && current.hash===intent.choice.configurationHash && binding && binding.profile.hash===source.profileHash);
       const original={
         project,inputSchema:"negi-official-plan/1",receipt:{id:requestId,at,data:{
-          runId:"task-"+requestId,projectId,projectExecutionId:project.executionId,baseSha:review.baseSha,
+          runId:"task-"+requestId,projectId,projectExecutionId:project.executionId,baseSha:source.baseSha,
           settingsSource:saved.source,argumentsJson:canonicalTaskBindingJson(plan.proposal),planSha256:source.planSha256,
           planner:{kind:"official-plan",requestId,receiptSha256,role:binding.role,
             profileHash:binding.profile.hash,inputDigest:String(source.inputDigest)}
         }}
       } satisfies import("./task3PreparationInputs.ts").OfficialPreparationSource;
       return {original,configurationHash:current.hash};
-    });
   }
 
   private async verified(projectId:string,requestId:string) {
@@ -172,7 +193,7 @@ export class Task3OfficialIssuer {
       hash(argumentsJson)===source.argumentsSha256);
     const proposal=readTaskPlannerProposal(JSON.parse(argumentsJson));
     check(canonicalTaskBindingJson(proposal)===argumentsJson && hash(proposal.task.implementationPlan.join("\n"))===source.planSha256);
-    return {source,at:plan.at,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
+    return {source,intent:observed.intent,at:plan.at,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
       executionAuthorized:false as const}};
   }
 }

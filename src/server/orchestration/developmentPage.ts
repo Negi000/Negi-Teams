@@ -386,11 +386,16 @@ function offerPanel(box,r,peer,authority){
 }
 function registrationPanel(result,state,button,a){
   const {projectId,requestId,receiptSha256,preparationSha256,approvalSha256}=a;
-  const show=hash=>{
+  const show=(hash,available)=>{
     state.textContent='実行承認・登録済みです。作業開始は別操作です。';
     add(result,'small','登録設定のハッシュ　'+hash);
+    if(available){
+      const link=add(result,'a','実行画面で開始・停止・再開を確認');
+      link.href='/task-plans/v3?id='+encodeURIComponent(requestId);
+      link.style.display='block';
+    }else add(result,'p','実行画面は、この依頼と同じプロジェクト設定で実行管理を起動すると利用できます。');
   };
-  if(a.registered){show(a.configSha256);return;}
+  if(a.registered){show(a.configSha256,a.executionAvailable);return;}
   state.textContent=a.executionAuthorized?'実行承認済みです。登録が残っています。':'準備記録を保存しました。実行は未承認です。';
   if(!a.canApprove)return;
   const approve=add(result,'button',a.executionAuthorized?'承認済みの設定を登録':'この条件で実行を承認して登録');
@@ -406,7 +411,7 @@ function registrationPanel(result,state,button,a){
       if(r.projectId!==projectId||r.requestId!==requestId||r.receiptSha256!==receiptSha256||
         r.preparationSha256!==preparationSha256||r.approvalSha256!==approvalSha256||
         r.registered!==true||r.dispatchHeld!==true)throw Error();
-      show(r.configSha256);
+      show(r.configSha256,r.executionAvailable);
     }catch{state.textContent='登録結果を確認できません。計画を再照合して実行条件と登録状況を確認してください。';}
     finally{button.disabled=false;}
   };
@@ -451,7 +456,7 @@ function officialPanel(plan){
             add(result,'p','担当　'+p.roles.join('、'));
             add(result,'small','準備内容のハッシュ　'+p.preparationSha256);
             state.textContent='準備内容を確認できます。承認・登録状況は実行条件と一緒に表示します。';
-            const save=add(result,'button','準備記録を保存して実行条件を確認');
+            const save=add(result,'button',p.preparationSaved?'保存済みの実行条件を確認':'準備記録を保存して実行条件を確認');
             save.onclick=async()=>{
               button.disabled=save.disabled=true;
               state.textContent='準備記録と実行条件を確認中…';

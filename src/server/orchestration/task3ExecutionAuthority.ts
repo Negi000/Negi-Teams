@@ -9,7 +9,7 @@ import { HumanReviewProofStore, type HumanReviewReceipt } from "./humanReviewPro
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { ProjectSettings } from "./projectSetup.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
-import type { Task3SavedPlannerSource } from "./task3PlannerSourceProvenance.ts";
+import type { Original as Task3SavedPlannerSource } from "./task3PreparationInputs.ts";
 import { assertSourcedAssignmentSavedSettings } from "./sourcedExecutionAssignment.ts";
 import { TaskExecutionAssignmentPreparation } from "./taskExecutionAssignmentPreparation.ts";
 import { parseTask3AssignmentPreparation, task3PreparationRequestId, type Task3AssignmentPreparation } from "./taskExecutionAssignmentEvidence.ts";
