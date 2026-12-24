@@ -4,6 +4,10 @@
 
 [Negi-Navi ソース](https://github.com/Negi000/Negi-Navi) ｜ [Naviの接続設定](https://github.com/Negi000/Negi-Navi/blob/main/PARTICIPANT.md) ｜ [通信仕様](T1.md) ｜ [責務](ARCHITECTURE.md) ｜ [Teamsの計画](ROADMAP.md) ｜ [Naviの計画](https://github.com/Negi000/Negi-Navi/blob/main/ROADMAP.md)
 
+## 端末をまたいだ成果の保存
+
+「正式な開発依頼」で引き継ぎ成果を受け入れ、元端末で差分を確認して反映する。GitHubに残す場合は「コミット・送信先を確認」から、依頼専用のブランチに保存して送信する。「反映を取り消す」で戻るのは元端末の作業ファイルだけで、作成済みのコミットと送信済みのブランチは残る。[操作手順と制限](T3.5.md#専用ブランチへのコミットとgithub送信)を参照。
+
 ## どこを変更するか
 
 | 担当 | 決めること・保存先 |
