@@ -394,7 +394,7 @@ if(process.env.NEGI_T35_DESTINATION){
   try{
     const {createDestination}=await import("./orchestration/task3Destination.ts");
     handoffDestination=createDestination(await readServiceConfig(process.env.NEGI_T35_DESTINATION),
-      ()=>shuttingDown||task3StorageHeld());
+      ()=>shuttingDown||task3StorageHeld(),codexSubscription??undefined);
   }catch{console.warn("[ebi-team] T3.5 の受信設定を確認できないため、移行先の操作を停止しました。");}
 }
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,

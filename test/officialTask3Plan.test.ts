@@ -24,6 +24,12 @@ function setup(fault = "", request: OfficialPlanInput = input) {
         isolatedDynamicTools:fault!=="isolation", sandbox:{type:"readOnly",networkAccess:fault==="network"}};
     }
     assert.equal(method,"turn/start");
+    if(args.outputSchema.required[0]==="replacement"){
+      const text=JSON.stringify({replacement:"export const x=1;\n"});
+      p.observe("item/completed",{threadId:"t",turnId:"turn",item:{type:fault==="tool"?"commandExecution":"agentMessage",text}});
+      p.observe("turn/completed",{threadId:"t",turn:{id:"turn",status:"completed"}});
+      return {turn:{id:"turn"}};
+    }
     assert.deepEqual(args.outputSchema.required,request.steps ?? ["edit-document"]);
     if (request.workflow) {
       const text = args.input[0].text, { execution } = JSON.parse(text);
@@ -39,7 +45,8 @@ function setup(fault = "", request: OfficialPlanInput = input) {
     if (fault!=="timeout") p.observe("turn/completed",{threadId:"t",turn:{id:"turn",status:"completed"}});
     return {turn:{id:"turn"}};
   }};
-  return {calls,run:()=>p.run(rpc,request,async digest=>{
+  return {calls,draft:()=>p.draft(rpc,{...input,text:"sample",digest:"x"},async()=>{calls.push("marker");},30),
+    run:()=>p.run(rpc,request,async digest=>{
     assert.match(digest,/^[a-f0-9]{64}$/); calls.push("marker");
     if (fault==="marker") throw Error("marker exists");
   },30)};
@@ -82,4 +89,16 @@ test("registered workflow pins the draft and rejects conflicting or changed sett
   const changed=setup("",request);
   await assert.rejects(changed.run(),/hash differs/);
   assert.deepEqual(changed.calls,[]);
+});
+
+test("handoff draft accepts only one tool-free subscription turn",async()=>{
+  const f=setup();
+  assert.equal(await f.draft(),"export const x=1;\n");
+  assert.deepEqual(f.calls.slice(-2),["marker","turn/start"]);
+  await assert.rejects(f.draft());
+  for(const fault of ["key","network","effort","instructions","isolation","tool"]){
+    const rejected=setup(fault);
+    await assert.rejects(rejected.draft());
+    if(fault!=="tool")assert.ok(!rejected.calls.includes("marker"));
+  }
 });

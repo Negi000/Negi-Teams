@@ -185,6 +185,16 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
       const dependsOn=i===0?[]:[i===1?"inspect":"edit"];
       return {id,dependsOn,contextFrom:dependsOn,role:{id:"role-"+id,version:2,hash:"a".repeat(64)}};
     })});
+  const {projectHandoffContext}=await import("../src/server/orchestration/task3HandoffContext.ts");
+  const fixtureContext={source:{objective:"edit file",acceptance:["confirmed"],secret:"not forwarded"},
+    config:{configSha256:scope.pin.config,assignment:{workflow,roles:[{definition:{id:"role-edit"},binding:{profile:{
+      adapterId:"codex-app-server",providerId:"openai",adapterVersion:"negi-codex-adapter.1",model:"gpt-6.3-astra",
+      parameters:{effort:"medium"},accountRef:"not forwarded"}}}]}}} as any;
+  const evidence=new Map<string,any>([
+    ["inspect",{outcome:{status:"completed",outputs:[{name:"note",text:"edit the sample"}]},outputRef:"not forwarded"}],
+    ["unrelated",{outcome:{status:"completed",outputs:[{name:"private",text:"not forwarded"}]}}]
+  ]);
+  assert.throws(()=>projectHandoffContext(fixtureContext,"edit",new Map()));
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
     {requestTransferReview(...args){
       const reply=db.requestTransferReview(...args);
@@ -196,7 +206,8 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     },transferExecution(...args){
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
-    }},{async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
+    }},{async handoffContext(_scope,id){return projectHandoffContext(fixtureContext,id,evidence);},
+      async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
       {id:"check",completed:false,access:"read-only"}]};}});
   release.push(close);
@@ -208,7 +219,20 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const last={...edit,receipt:join(root,"check.receipt"),step:{id:"check",path:"src/b",expected:"edited\n"}};
   assert.throws(()=>createDestination({...client,file:"other/b",receiptRoot:root}));
   assert.throws(()=>createDestination({...edit,file:"src/b",receiptRoot:root}));
-  const destination=createDestination({...client,file:"src/b",receiptRoot:root});
+  let dispatches=0,selectionRef="selected";
+  const newDestination=()=>createDestination({...client,file:"src/b",receiptRoot:root},()=>false,{
+    status:()=>({phase:"ready",account:"chatgpt",selectedAccount:{ready:true,selectionRef}} as any),
+    async suggestHandoff(input,beforeSend){
+      assert.equal(input.model,"gpt-6.3-astra");
+      assert.equal(input.effort,"medium");
+      assert.doesNotMatch(input.text,/not forwarded/);
+      assert.equal(JSON.parse(input.text).content,"remove\n");
+      await beforeSend();
+      dispatches++;
+      return "edited\n";
+    }
+  });
+  const destination=newDestination();
   const localHandler=createTask3PlanningHttp(null,{token:"operator"},undefined,undefined,undefined,undefined,undefined,destination);
   const local=http((req,res)=>void localHandler(req,res,new URL(req.url!,"http://localhost")));
   await new Promise<void>(ok=>local.listen(0,"127.0.0.1",ok));
@@ -296,7 +320,28 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const change={...base,replacement:"edited\n"};
   assert.equal((await localPost("prepare",{...change,version:1})).status,409);
   assert.equal((await localPost("prepare",{...change,path:"src/a"})).status,409);
-  const displayed=await (await localPost("prepare",change)).json();
+  const infoForModel=await (await localPost("context",base)).json();
+  assert.deepEqual(infoForModel.context.predecessors,[{stepId:"inspect",outputs:[{name:"note",text:"edit the sample"}]}]);
+  assert.doesNotMatch(JSON.stringify(infoForModel),/not forwarded/);
+  const suggestion={...base,consent:infoForModel.consent};
+  assert.equal((await localPost("suggest",base)).status,409);
+  assert.equal((await localPost("suggest",{...suggestion,model:"other"})).status,409);
+  selectionRef="another";
+  assert.equal((await localPost("suggest",suggestion)).status,409);
+  selectionRef="selected";
+  assert.equal(dispatches,0);
+  const displayed=await (await localPost("suggest",suggestion)).json();
+  assert.equal(dispatches,1);
+  assert.equal((await localPost("suggest",suggestion)).status,409);
+  const restarted=newDestination();
+  const afterRestart={registration:restarted.info.registration,...base};
+  const previous=await restarted.run({...afterRestart,operation:"context"}) as any;
+  assert.equal(previous.attempted,true);
+  assert.equal(previous.consent,null);
+  await assert.rejects(restarted.run({...afterRestart,operation:"suggest",...suggestion}),/Suggestion held/);
+  assert.equal(dispatches,1);
+  assert.equal((await status()).review,undefined);
+  assert.equal(await readFile(join(dest.checkout,"src/b"),"utf8"),"remove\n");
   assert.notEqual(displayed.approval,initialPlan.approval);
   assert.equal((await localPost("request",base)).status,409);
   assert.deepEqual(displayed.step,edit.step);

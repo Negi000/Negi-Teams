@@ -1,3 +1,4 @@
+import {projectHandoffContext} from "./task3HandoffContext.ts";
 import { exportGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -376,6 +377,20 @@ export class Task3ExecutionHost {
     });
     return this.status(id);
   }
+
+  handoffContext(scope:HandoffScope,step:string) {
+    const {draftId,config}=scope.pin;
+    return this.trackRead((async()=>{
+      const original=await this.authority.withRegisteredWorktreeRead(draftId,async ({config,source})=>({config,source}));
+      check(original.config.configSha256===config,"registration changed");
+      return this.readWithJournal(draftId,async(view,journal)=>{
+        check(journal && view.configSha256===config && !this.closed && !this.active && !this.resultJob &&
+          !this.unresolved && (view.phase==="ready"||view.phase==="waiting-for-capacity"),"no confirmed boundary");
+        return projectHandoffContext(original,step,await journal.completedEvidence());
+      });
+    })());
+  }
+
 
   // Only a drained boundary with completed work is transferable. In
   // particular, a stop request, lost connection or recovery hold is not one.

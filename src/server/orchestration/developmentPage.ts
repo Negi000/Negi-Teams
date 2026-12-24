@@ -80,11 +80,35 @@ function destinationPanel(d){
     message.textContent='照合中…';
     try{
       const res=await fetch(api+'/destination',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({registration:d.registration,operation,replacement,version:current?.version,approval:current?.approval})});
+        body:JSON.stringify({registration:d.registration,operation,replacement,consent:current?.consent,version:current?.version,approval:current?.approval})});
       if(!res.ok)throw Error();
       const result=await res.json();
       first.hidden=true;
-      if(operation==='receive'){
+      if(operation==='context'){
+        const c=result.context;
+        const contextBox=body.querySelector('[data-context]');
+        contextBox.replaceChildren();
+        add(contextBox,'strong','目的と受け入れ条件');
+        add(contextBox,'p',[c.objective,...c.acceptance].join('\\n'));
+        for(const prior of c.predecessors){
+          add(contextBox,'strong','参照する工程　'+prior.stepId);
+          for(const output of prior.outputs){
+            add(contextBox,'p',output.name);
+            add(contextBox,'pre',output.text);
+          }
+        }
+        if(result.consent){
+          const model=c.model+' ／ '+c.effort;
+          message.textContent='送信内容を確認してください。ファイルはまだ変更されません。';
+          add(contextBox,'p',model+' に上記の目的・条件・参照結果と、現在のファイルの相対パス・全文、役割、工程名を送ります。');
+          add(contextBox,'button','Codexに変更案を依頼').onclick=()=>{
+            if(confirm('ChatGPTの利用枠で '+model+' に1回送信しますか？ 入力中の変更案は送信せず、応答後に生成案を表示します。'))
+              run('suggest',{...current,consent:result.consent});
+          };
+        }else if(result.attempted){
+          message.textContent='この工程ではすでに送信手続きを開始しました。二重送信を防ぐため再送できません。変更案は手入力できます。';
+        }else message.textContent='参照結果を表示しました。変更案の生成には編集工程と対応モデル、選択済みのChatGPTアカウントが必要です。';
+      }else if(operation==='receive'){
         message.textContent='受信しました。「引き継ぎ状況を確認」で次の工程を表示します。';
         body.replaceChildren();
       }else if(operation==='request'){
@@ -99,12 +123,17 @@ function destinationPanel(d){
         };
         body.querySelector('[data-request]').hidden=true;
         body.querySelector('[data-editor]')?.remove();
-      }else render(result);
+      }else{
+        render(result);
+        if(operation==='suggest')message.textContent='Codexの提案です。変更前後を確認し、必要なら修正してから申請してください。';
+      }
     }catch{
       message.textContent=operation==='execute'||operation==='recover'
         ?'完了を確認できません。再実行せずに引き継ぎ状況を確認してください。未承認なら管理側で承認してください。'
         :'確認できません。受信状況、接続、登録内容と有効期限を確認してください。';
       if(operation==='prepare')message.textContent='変更案を確認できません。元の内容との差、64 KiB の上限、作業状態を確認してください。';
+      else if(operation==='context')message.textContent='参照工程の完了記録を確認できません。自動でモデルには送信しません。';
+      else if(operation==='suggest')message.textContent='提案を確認できません。送信済みの可能性があるため自動再送しません。引き継ぎ状況を確認してください。';
       else body.replaceChildren();
     }finally{
       busy=false;
@@ -138,6 +167,11 @@ function destinationPanel(d){
       add(body,'p','現在の内容');
       add(body,'pre',s.step.expected);
       if(edit){add(body,'p','変更後の内容');add(body,'pre',s.step.replaceWith);}
+      if(s.hasContext){
+        const panel=add(body,'section','');
+        panel.setAttribute('data-context','');
+        add(panel,'button','前工程の結果と送信内容を確認').onclick=()=>run('context',s);
+      }
       if(s.editable){
         const editor=add(body,'details','');
         editor.setAttribute('data-editor','');

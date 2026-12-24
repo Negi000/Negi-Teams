@@ -32,7 +32,7 @@ const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex"
 
 export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
     Partial<Pick<Participants,"requestTransferReview">>,
-    host:Pick<Task3ExecutionHost,"handoffPacket">){
+    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext">>){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
   check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
@@ -61,6 +61,17 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer",boundary,c.peerSha256,workflow);
         if(state==="transferred"){res.writeHead(204).end();return;}
         res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/octet-stream"}).end(data);
+      }else if(req.url==="/v1/resume" && req.headers["x-action"]==="context"){
+        check(req.method==="GET" && host.handoffContext);
+        const current=()=>store.resumeTransfer(c.scope.pin.taskId,evidence,{action:"preview"});
+        const snapshot=current();
+        check("next" in snapshot && snapshot.phase==="received" && snapshot.next && snapshot.workflow &&
+          String(snapshot.version)===req.headers["x-version"]);
+        const context=await host.handoffContext(c.scope,snapshot.next.id);
+        live(c);
+        const data=Buffer.from(JSON.stringify(context));
+        check(!closed && data.length<=256*1024 && current().version===snapshot.version);
+        res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/json"}).end(data);
       }else if(req.url==="/v1/resume"){
         const action=req.headers["x-action"];
         const version=Number(req.headers["x-version"]);
@@ -126,9 +137,9 @@ async function connect(input:Destination){
   return exchange;
 }
 
-export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish"|"review",fields:Record<string,string>={}){
+export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish"|"review"|"context",fields:Record<string,string>={}){
   const exchange=await connect(c);
-  const reply=await exchange(action!=="preview",{...fields,"x-action":action});
+  const reply=await exchange(action!=="preview"&&action!=="context",{...fields,"x-action":action});
   check(reply);
   return JSON.parse(reply.toString("utf8"));
 }

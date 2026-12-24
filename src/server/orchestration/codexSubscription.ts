@@ -417,6 +417,37 @@ export class CodexSubscriptionConnection {
       this.clearLogin(); this.state.phase = "disconnected"; return this.status();
     });
   }
+  // A user-requested suggestion only. Same exclusive account lease as Task3;
+  // fresh, tool-free connection, no workspace access or API key fallback.
+  async suggestHandoff(input:{model:string;effort:string;text:string;digest:string},beforeSend:()=>Promise<void>){
+    const {OfficialTask3Plan}=await import("./officialTask3Plan.ts");
+    const result=await this.withSelectedAccount(async(account,signal)=>{
+      const selected=readManagedSubscriptionTaskAccount(account);
+      const turn=new OfficialTask3Plan();
+      const session=await this.openNative({notification:turn.observe,closed:turn.reject},true,true);
+      const abort=()=>{turn.reject();session.transport.close();};
+      signal.addEventListener("abort",abort,{once:true});
+      try{
+        selected.assertActive();
+        const init=codexInitialize();
+        init.capabilities.experimentalApi=true;
+        const reply=row(await session.transport.request("initialize",init));
+        if(typeof reply.userAgent!=="string" || (this.selection&&!matchesCodexVersion(reply.userAgent,this.selection.version)))
+          throw Error("CLI changed");
+        session.transport.notify("initialized",{});
+        return await turn.draft(session.transport,{...input,cwd:join(this.options.dataRoot,"smoke")},async()=>{
+          await readManagedAccountEnrollment(selected.enrollment);
+          selected.assertActive();
+          await beforeSend();
+          selected.assertActive();
+        });
+      }catch{return null;}
+      finally{signal.removeEventListener("abort",abort);await session.stop();}
+    });
+    if(result===null)throw Error("Handoff suggestion unconfirmed");
+    return result;
+  }
+
   async smoke(model: string): Promise<SubscriptionStatus> {
     return this.operation(async () => {
       if (this.state.smoke?.outcome === "unknown") throw Error("前回の結果が不明です。自動で再実行しません。");
@@ -503,7 +534,7 @@ export class CodexSubscriptionConnection {
     if (this.selectedWorkUncertain) throw Error("Selected account Task drain unconfirmed");
   }
 
-  private async openNative(handlers: { notification: (method: string, params: unknown) => void; closed: () => void }, existingOnly = false) {
+  private async openNative(handlers: { notification: (method: string, params: unknown) => void; closed: () => void }, existingOnly = false, draft=false) {
     // Lock the choice for this service lifetime. A failed live request must never
     // switch executables or retry against another login.
     if (this.options.managedVersion && !this.selection) {
@@ -521,7 +552,7 @@ export class CodexSubscriptionConnection {
     if (this.closed) throw Error("Connection closed during startup");
     const root = this.options.dataRoot;
     const env = cliEnvironment(executable, join(root, "home"), join(root, "tmp"));
-    const child: ChildProcessWithoutNullStreams = spawn(executable, codexConnectionArgs(),
+    const child: ChildProcessWithoutNullStreams = spawn(executable, draft?[...codexConnectionArgs(),"-c",'forced_login_method="chatgpt"' ]:codexConnectionArgs(),
       { cwd: join(root, "smoke"), env, windowsHide: true, stdio: "pipe" });
     const exited = new Promise<void>(yes => { child.once("exit", () => yes()); child.once("error", () => yes()); });
     let failure: string | undefined;

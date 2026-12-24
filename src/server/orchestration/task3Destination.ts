@@ -1,6 +1,9 @@
 // Registration is local, immutable for the lifetime of the service. Browser
 // A local editor can propose text for the current write step, never a path or command.
-import {randomUUID} from "node:crypto";
+import type {CodexSubscriptionConnection} from "./codexSubscription.ts";
+import {handoffContext,handoffPrompt} from "./task3HandoffContext.ts";
+import {lstat,open} from "node:fs/promises";
+import {createHash,randomUUID} from "node:crypto";
 import {isAbsolute,join} from "node:path";
 import {parseWorkflowTemplate} from "./executionAssignment.ts";
 import {orderedWorkflowSteps} from "./task3Workflow.ts";
@@ -24,12 +27,14 @@ const registration=z.looseObject({
     target:z.strictObject({host:z.string(),agent:z.string()}),allowedPaths:z.array(z.string())})
 });
 const action=z.strictObject({registration:z.string().uuid(),
-  operation:z.enum(["receive","status","prepare","request","execute","recover"]),
+  operation:z.enum(["receive","status","context","suggest","prepare","request","execute","recover"]),
   replacement:z.string().refine(s=>Buffer.byteLength(s)<=65536 && !s.includes("\0") &&
     Buffer.from(s).toString("utf8")===s).optional(),
+  consent:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   approval:z.string().regex(/^[0-9a-f]{64}$/).optional(),version:z.number().int().positive().optional()});
 
-export function createDestination(input:unknown,held:()=>boolean=()=>false){
+export function createDestination(input:unknown,held:()=>boolean=()=>false,
+    connection?:Pick<CodexSubscriptionConnection,"status"|"suggestHandoff">){
   const {steps,step:single,receipt,receiptRoot,file,...config}=registration.parse(structuredClone(input));
   if(steps!==undefined && (single!==undefined||receipt!==undefined))throw Error("Ambiguous destination");
   const c:Destination=config;
@@ -75,7 +80,7 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false){
       const step=registered?.step??{id:progress.next,path:target!,expected:await readHandoffText(c.checkout,target!),
         ...(editable && draft && draft.version===version?{replaceWith:draft.replacement}:{})};
       const cfg={...c,receipt,step};
-      if(editable && step.replaceWith===undefined && a.operation!=="status" && a.operation!=="prepare")
+      if(editable && step.replaceWith===undefined && (a.operation==="request"||a.operation==="execute"))
         throw Error("Edit not prepared");
       if(a.operation==="execute"){
         if(!a.approval || a.version!==remote.version)throw Error("Missing approval");
@@ -92,16 +97,45 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false){
       const p=proposalFor(preview);
       if(p.version!==remote.version)throw Error("Transfer changed");
       const approval=proposalApproval(taskId,remote,p);
-      if(a.operation==="prepare"){
-        if(!editable || a.version!==version || a.approval!==approval || a.replacement===undefined)
+      let replacement=a.replacement;
+      if(a.operation==="context" || a.operation==="suggest"){
+        if(!automatic || a.version!==version || a.approval!==approval)throw Error("Step changed");
+        const context=handoffContext.parse(await resumeRequest(c,"context",{"x-version":String(version)}));
+        const current=plan[index];
+        if(context.config!==c.scope.pin.config||context.workflow!==remote.workflow.hash||context.step!==current.id||
+          context.role!==current.role.id||JSON.stringify(context.predecessors.map(x=>x.stepId))!==JSON.stringify(current.contextFrom))
+          throw Error("Context mismatch");
+        const prompt=handoffPrompt(context,step.path,step.expected);
+        const {model,effort}=context;
+        const selection=connection?.status().selectedAccount?.selectionRef;
+        const attempted=await lstat(receipt+".codex").then(()=>true,(error:NodeJS.ErrnoException)=>{
+          if(error.code==="ENOENT")return false;
+          throw error;
+        });
+        const consent=!attempted && editable && selection && model && effort && step.replaceWith===undefined ?
+          createHash("sha256").update(JSON.stringify([approval,prompt.digest,model,effort,selection])).digest("hex"):null;
+        if(a.operation==="context")return {context,consent,attempted};
+        if(!consent || !connection || !model || !effort || a.consent!==consent)throw Error("Suggestion held");
+        let marked=false;
+        replacement=await connection.suggestHandoff({...prompt,model,effort},async()=>{
+          if(held()||connection.status().selectedAccount?.selectionRef!==selection||
+            (await previewResume(cfg)).approval!==preview.approval)throw Error("Changed before dispatch");
+          const marker=await open(receipt+".codex","wx",0o600);
+          try{await marker.writeFile(consent);await marker.sync();}finally{await marker.close();}
+          marked=true;
+        });
+        if(!marked || held() || (await previewResume(cfg)).approval!==preview.approval)throw Error("Step changed");
+      }
+      if(a.operation==="prepare"||a.operation==="suggest"){
+        if(!editable || a.version!==version || a.approval!==approval || replacement===undefined)
           throw Error("Edit not allowed");
-        const edited={...step,replaceWith:a.replacement};
+        const edited={...step,replaceWith:replacement};
         const updated=proposalFor(await previewResume({...cfg,step:edited}));
         if(updated.version!==version)throw Error("Transfer changed");
-        draft={version,replacement:a.replacement};
+        draft={version,replacement};
         return {...progress,approval:proposalApproval(taskId,remote,updated),step:edited,editable};
       }
-      return {...progress,approval,step,editable};
+      return {...progress,approval,step,editable,hasContext:!!automatic};
     }finally{busy=false;}
   }
   return {info,run};
