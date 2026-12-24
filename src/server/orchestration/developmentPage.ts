@@ -384,6 +384,33 @@ function offerPanel(box,r,peer,authority){
       manage(send,'pair',{taskId:r.taskId,planningId:r.planningId,generation:r.generation},authority);
   };
 }
+function registrationPanel(result,state,button,a){
+  const {projectId,requestId,receiptSha256,preparationSha256,approvalSha256}=a;
+  const show=hash=>{
+    state.textContent='実行承認・登録済みです。作業開始は別操作です。';
+    add(result,'small','登録設定のハッシュ　'+hash);
+  };
+  if(a.registered){show(a.configSha256);return;}
+  state.textContent=a.executionAuthorized?'実行承認済みです。登録が残っています。':'準備記録を保存しました。実行は未承認です。';
+  if(!a.canApprove)return;
+  const approve=add(result,'button',a.executionAuthorized?'承認済みの設定を登録':'この条件で実行を承認して登録');
+  approve.onclick=async()=>{
+    if(!confirm('表示中の計画と実行条件を承認し、Teamsに登録しますか？ 作業は開始しません。'))return;
+    button.disabled=approve.disabled=true;
+    state.textContent='承認と登録を確認中…';
+    try{
+      const response=await fetch(api+'/official-register',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({projectId,requestId,receiptSha256,preparationSha256,approvalSha256})});
+      if(!response.ok)throw Error();
+      const r=await response.json();
+      if(r.projectId!==projectId||r.requestId!==requestId||r.receiptSha256!==receiptSha256||
+        r.preparationSha256!==preparationSha256||r.approvalSha256!==approvalSha256||
+        r.registered!==true||r.dispatchHeld!==true)throw Error();
+      show(r.configSha256);
+    }catch{state.textContent='登録結果を確認できません。計画を再照合して実行条件と登録状況を確認してください。';}
+    finally{button.disabled=false;}
+  };
+}
 function officialPanel(plan){
   const box=add(main,'article','');
   const {projectId,requestId,receiptSha256}=plan;
@@ -403,6 +430,7 @@ function officialPanel(plan){
       add(result,'strong',r.model+' ／ '+r.effort);
       add(result,'p','基準コミット　'+r.baseSha);
       add(result,'p','変更範囲　'+r.allowedPaths.join('、'));
+      add(result,'p','上限　'+r.maxAttempts+'回 ／ '+r.timeLimitMinutes+'分');
       const list=add(result,'ol','');
       for(const step of r.implementationPlan)add(list,'li',step);
       add(result,'small','署名付き記録　'+receiptSha256);
@@ -413,12 +441,16 @@ function officialPanel(plan){
           try{
             const response=await fetch(api+'/official-preview',{method:'POST',headers:{'Content-Type':'application/json'},
               body:JSON.stringify({projectId,requestId,receiptSha256})});
-            if(!response.ok)throw Error();
             const p=await response.json();
+            if(!response.ok){
+              if(p.code!=='compiler-mismatch')throw Error();
+              state.textContent='準備時と検証プログラムの場所または内容が異なります。最初に準備した環境で再照合してください。';
+              return;
+            }
             if(p.projectId!==projectId||p.requestId!==requestId||p.receiptSha256!==receiptSha256||p.executionAuthorized!==false)throw Error();
             add(result,'p','担当　'+p.roles.join('、'));
             add(result,'small','準備内容のハッシュ　'+p.preparationSha256);
-            state.textContent='準備内容を確認できます。実行は未承認です。';
+            state.textContent='準備内容を確認できます。承認・登録状況は実行条件と一緒に表示します。';
             const save=add(result,'button','準備記録を保存して実行条件を確認');
             save.onclick=async()=>{
               button.disabled=save.disabled=true;
@@ -429,14 +461,14 @@ function officialPanel(plan){
                 if(!response.ok)throw Error();
                 const a=await response.json();
                 if(a.projectId!==projectId||a.requestId!==requestId||a.receiptSha256!==receiptSha256||
-                  a.preparationSha256!==p.preparationSha256||a.executionAuthorized!==false)throw Error();
+                  a.preparationSha256!==p.preparationSha256||typeof a.executionAuthorized!=="boolean")throw Error();
                 add(result,'h3','実行条件');
                 for(const role of a.roles)add(result,'p',role.id+' ／ '+role.model+' ／ '+role.access);
                 add(result,'p','ファイル操作　'+a.filesystem+'　通信　'+a.network);
                 add(result,'p','ツール　'+(a.tools.join('、')||'なし'));
                 add(result,'p','固定検証　'+a.verification.join('、'));
                 add(result,'small','実行条件のハッシュ　'+a.approvalSha256);
-                state.textContent='準備記録を保存しました。実行は未承認です。';
+                registrationPanel(result,state,button,a);
               }catch{state.textContent='保存結果または実行条件を確認できません。計画を再照合してください。';}
               finally{button.disabled=false;}
             };
@@ -444,7 +476,7 @@ function officialPanel(plan){
           finally{button.disabled=false;}
         };
       }
-      state.textContent='計画・設定・仕様・基準コミットが一致しました。実行は未承認です。';
+      state.textContent='計画・設定・仕様・基準コミットが一致しました。';
     }catch{result.replaceChildren();state.textContent='照合できません。設定、仕様、作業状態と依頼の最新版を確認してください。';}
     finally{button.disabled=false;}
   };

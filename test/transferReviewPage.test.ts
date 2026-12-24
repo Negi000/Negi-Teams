@@ -85,10 +85,15 @@ test("official review stays local, checks the selected receipt and does not auth
   let calls=0;
   const handler=createTask3DevelopmentHttp({token:"local"},{official:{
       list:async()=>[{...row,title:"Walk"}],
+      approveAndRegister:async input=>{
+        const pin={...row,preparationSha256:"e".repeat(64),approvalSha256:"f".repeat(64)};
+        assert.deepEqual(input,pin);
+        return {...pin,configSha256:"a".repeat(64),runId:"task-"+row.requestId,registered:true,dispatchHeld:true};
+      },
       savePreparation:async input=>{
         assert.deepEqual(input,{...row,preparationSha256:"e".repeat(64)});
         return {...row,executionAuthorized:false,preparationSha256:"e".repeat(64),approvalSha256:"f".repeat(64),
-          roles:[],tools:[],filesystem:"read-only",network:"none",verification:["check"]};
+          roles:[],tools:[],filesystem:"read-only",network:"denied",verification:["check"],registered:false,canApprove:true,configSha256:undefined};
       },
       preview:async input=>{
         assert.deepEqual(input,row);
@@ -128,4 +133,40 @@ test("official review stays local, checks the selected receipt and does not auth
   assert.equal((await save({forwarded:"host=localhost"})).status,404);
   assert.equal((await save({},"c".repeat(64))).status,409);
   assert.equal((await (await save()).json()).executionAuthorized,false);
+  const register=(extra={},hash="f".repeat(64))=>fetch(api+"/official-register",{method:"POST",headers:{...headers,...extra},
+    body:JSON.stringify({...row,preparationSha256:"e".repeat(64),approvalSha256:hash})});
+  assert.equal((await register({cookie:""})).status,401);
+  assert.equal((await register({origin:"https://other.invalid"})).status,403);
+  assert.equal((await register({forwarded:"host=localhost"})).status,404);
+  assert.equal((await register({},"c".repeat(64))).status,409);
+  assert.equal((await (await register()).json()).dispatchHeld,true);
+});
+
+test("official registration requires confirmation and posts only displayed hashes",async()=>{
+  const controls:any[]=[];
+  let consent=false,posts=0;
+  const pin={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64),
+    preparationSha256:"b".repeat(64),approvalSha256:"c".repeat(64)};
+  const script=developmentPage.split("<script>")[1].split("</script>")[0];
+  const state={textContent:""},button={disabled:false};
+  const panel=runInNewContext(script.slice(script.indexOf("function registrationPanel"),script.indexOf("function officialPanel"))+";registrationPanel",{
+    api:"/api/planning/development",confirm:()=>consent,
+    add:(_:unknown,tag:string,textContent:string)=>{const el={tag,textContent};controls.push(el);return el;},
+    fetch:async(url:string,options:{body:string})=>{
+      assert.equal(url,"/api/planning/development/official-register");
+      assert.deepEqual(JSON.parse(options.body),pin);
+      posts++;
+      return {ok:true,json:async()=>({...pin,registered:true,dispatchHeld:true,configSha256:"d".repeat(64)})};
+    }
+  });
+  panel({},state,button,{...pin,canApprove:true,roles:["ignored"]});
+  await controls[0].onclick();
+  assert.equal(posts,0);
+  consent=true;
+  await controls[0].onclick();
+  assert.equal(posts,1);
+  assert.match(state.textContent,/登録済み/);
+  controls.length=0;
+  panel({},state,button,{...pin,canApprove:true,registered:true,configSha256:"d".repeat(64)});
+  assert.ok(!controls.some(el=>el.tag==="button"));
 });

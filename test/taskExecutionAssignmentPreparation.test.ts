@@ -294,7 +294,7 @@ test("configured source preparation closes Task overrides under current admissio
   } finally { await f.close(); }
 });
 
-test("official plan preview binds its signed receipt without a dynamic tool or execution approval", {timeout:180_000}, async()=>{
+test("official plan preview, separate approval and registration survive replay without dispatch", {timeout:180_000}, async()=>{
   const f=await fixture();
   try{
     const {Task3PreparationInputs}=await import("../src/server/orchestration/task3PreparationInputs.ts");
@@ -345,5 +345,16 @@ test("official plan preview binds its signed receipt without a dynamic tool or e
     assert.equal(conditions.executionStarted,false);
     assert.equal(await authority.approvals.read(id),null);
     assert.equal(await authority.registrations.read(id),null);
+    await assert.rejects(authority.confirm(id,"0".repeat(64)),/review changed/);
+    const approved=await authority.confirm(id,conditions.hash);
+    assert.equal(approved.executionStarted,false);
+    assert.equal(await authority.registrations.read(id),null);
+    await assert.rejects(authority.register(id,"0".repeat(64)),/config differs/);
+    const registered=await authority.register(id,approved.config.configSha256);
+    assert.ok(registered.registered && registered.dispatchHeld && !registered.executionStarted);
+    const reopened=await Task3ExecutionAuthority.open(f.configuration,store,"existing");
+    assert.deepEqual(await reopened.confirm(id,conditions.hash),approved);
+    assert.deepEqual(await reopened.register(id,approved.config.configSha256),registered);
+    assert.deepEqual(await reopened.readRegistration(id),registered);
   }finally{await f.close();}
 });

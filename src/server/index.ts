@@ -415,7 +415,8 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
   try{
     const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
     officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
-      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined);
+      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
+      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?()=>!executionHeld()&&!shuttingDown:undefined);
   }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,

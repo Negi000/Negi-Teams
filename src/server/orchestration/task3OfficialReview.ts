@@ -10,13 +10,16 @@ import {Task3OfficialIssuer} from "./task3OfficialIssuer.ts";
 import {Task3PlanningRequests} from "./task3PlanningRequests.ts";
 import {HumanReviewProofStore} from "./humanReviewProof.ts";
 
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const path=z.string().refine(isAbsolute);
 const selection=z.strictObject({projectId:z.string().min(1),requestId:z.string().uuid(),
-  receiptSha256:z.string().regex(/^[a-f0-9]{64}$/)});
+  receiptSha256:digest});
+const prepared=selection.extend({preparationSha256:digest});
+const approval=prepared.extend({approvalSha256:digest});
 
 // The registered stores, never a browser-supplied location, define the source.
 // Only the current request per project may be advanced to a fresh review.
-export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean){
+export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:()=>boolean){
   const config=z.strictObject({setup:path,requests:path,plans:path}).parse(raw);
   const project=await LocalProjectConfiguration.openExisting(await LocalProjectSetup.openExisting(config.setup));
   await HumanReviewProofStore.openExisting(config.requests,100_000);
@@ -59,7 +62,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean){
           roles:preview.assignment.roles.map(r=>r.binding.role.id),executionAuthorized:false};
       },
       async savePreparation(input:unknown){
-        const {preparationSha256,...pin}=selection.extend({preparationSha256:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+        const {preparationSha256,...pin}=prepared.parse(input);
         const {request,store,preview,current}=await prepare(pin);
         if(preview.hash!==preparationSha256)throw Error("Preparation changed");
         await current();
@@ -70,10 +73,36 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean){
         await current();
         if(subject.preparation.hash!==preparationSha256)throw Error("Preparation changed");
         const {roles,policy}=subject.preparation.assignment;
-        return {...pin,preparationSha256,approvalSha256:hash,executionAuthorized:false,
+        const registration=await authority.registrations.read(pin.requestId)?await authority.readRegistration(pin.requestId):null;
+        const approved=registration??(await authority.approvals.read(pin.requestId)?await authority.read(pin.requestId):null);
+        if(approved && approved.hash!==hash)throw Error("Approval changed");
+        await current();
+        return {...pin,preparationSha256,approvalSha256:hash,executionAuthorized:!!approved,
+          canApprove:!!canApprove?.(),registered:!!registration,configSha256:approved?.config.configSha256,
           roles:roles.map(({definition,binding})=>({id:definition.id,model:binding.profile.model,access:definition.access})),
           filesystem:policy.filesystem,network:policy.network,tools:policy.tools,
           verification:subject.verification.map(v=>v.requirement)};
+      }
+    }),
+    ...(canPrepare && canApprove && {
+      async approveAndRegister(input:unknown){
+        const pin=approval.parse(input);
+        if(!canApprove())throw Error("Approval disabled");
+        const {store,preview,current}=await prepare(pin);
+        if(preview.hash!==pin.preparationSha256)throw Error("Preparation changed");
+        const authority=await Task3ExecutionAuthority.open(project,store,"existing");
+        const conditions=await authority.preview(pin.requestId);
+        if(conditions.subject.preparation.hash!==preview.hash||conditions.hash!==pin.approvalSha256)
+          throw Error("Execution conditions changed");
+        await current();
+        if(!canApprove())throw Error("Approval disabled");
+        const approved=await authority.confirm(pin.requestId,conditions.hash);
+        await current();
+        if(!canApprove())throw Error("Registration disabled");
+        const registered=await authority.register(pin.requestId,approved.config.configSha256);
+        await current();
+        return {...pin,configSha256:registered.config.configSha256,runId:registered.config.runId,
+          registered:registered.registered,dispatchHeld:registered.dispatchHeld};
       }
     }),
     async list(){

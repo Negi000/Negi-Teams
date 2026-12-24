@@ -101,14 +101,20 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     const operator=isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
       !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-"));
     if(url.pathname===root+"/development/official-review"||url.pathname===root+"/development/official-preview"||
-      url.pathname===root+"/development/official-save-preparation"){
-      const action=url.pathname.endsWith("/official-preview")?official?.preview:
+      url.pathname===root+"/development/official-save-preparation"||url.pathname===root+"/development/official-register"){
+      const action=url.pathname.endsWith("/official-register")?official?.approveAndRegister:
+        url.pathname.endsWith("/official-preview")?official?.preview:
         url.pathname.endsWith("/official-save-preparation")?official?.savePreparation:official?.review;
       if(!operator||!action)json(res,404,{});
       else if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});
       else try{json(res,200,await action(await body(req,2048)));}
-      catch{json(res,409,{error:"署名・設定・仕様・基準コミットの一致を確認できません。"});}
+      catch(error){
+        const stderr=(error as {stderr?:unknown})?.stderr;
+        if(typeof stderr==="string" && stderr.trim()==="Existing Task compiler bundle differs; preserve it")
+          json(res,409,{code:"compiler-mismatch",error:"準備時と検証プログラムの場所または内容が異なります。"});
+        else json(res,409,{error:"署名・設定・仕様・基準コミットの一致を確認できません。"});
+      }
       return true;
     }
     const local=operator?(destination??pair?.receiver()):undefined;
