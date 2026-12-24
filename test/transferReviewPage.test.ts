@@ -46,3 +46,34 @@ test("development page confirms the selected step and sends only review pins",as
   await button.onclick!();assert.equal(posts,1);
   assert.equal(note.textContent,"1 件");
 });
+
+test("accepted transfer requests only its pinned receipt and shows a blocked target",async()=>{
+  const elements:Element[]=[];
+  class Element {
+    textContent="";disabled=false;
+    onclick?:()=>Promise<void>;
+    setAttribute(){}
+    append(child:Element){elements.push(child);}
+    replaceChildren(){elements.length=0;}
+    constructor(readonly tag:string){}
+  }
+  const main=new Element("main"),note=new Element("span"),refresh=new Element("button");
+  const document={querySelector:(s:string)=>s==="main"?main:note,getElementById:()=>refresh,
+    createElement:(tag:string)=>new Element(tag)};
+  const transfer={version:8,phase:"review",from:{host:"pi",agent:"codex"},to:{host:"win",agent:"codex"},
+    completed:["inspect","edit","check"],checkpoint:"current",verified:{acceptedAt:123,digest:"f".repeat(64)}};
+  const row={project:"walk",agent:"navi",state:"closed",revision:1,taskId:"task",transfer};
+  let posts=0;
+  const fetch=async(url:string,options?:{body:string})=>{
+    if(!options)return {ok:true,json:async()=>({rows:[row],authority:"auth",drafts:{},missing:[],transferReceipts:true})};
+    posts++;
+    assert.equal(url,"/api/planning/development/transfer-receipt");
+    assert.deepEqual(JSON.parse(options.body),{taskId:"task",version:8,digest:transfer.verified.digest});
+    return {ok:true,json:async()=>({receiptSha256:"signed",target:{ready:false}})};
+  };
+  await runInNewContext(developmentPage.split("<script>")[1].split("</script>")[0],{document,fetch});
+  assert.equal(posts,0);
+  await elements.find(e=>e.textContent==="T3の受入記録を保存して反映先を確認")!.onclick!();
+  assert.equal(posts,1);
+  assert.ok(elements.some(e=>e.textContent?.includes("反映を保留")));
+});

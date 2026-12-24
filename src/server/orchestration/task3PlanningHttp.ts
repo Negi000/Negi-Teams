@@ -38,7 +38,8 @@ function sameOrigin(req: IncomingMessage) {
 export function createTask3PlanningHttp(service: Service | null, auth: AuthConfig, progress?: (draftId: string) => Promise<Task3MobileProgressDetail>,
   readFollowUp?: (taskId: string, reviewSha256: string) => Promise<Task3FollowUpContext>,
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
-  participantStore?: () => Participants | undefined, destination?:LocalDestination) {
+  participantStore?: () => Participants | undefined, destination?:LocalDestination,
+  execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"readOnly">) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -95,7 +96,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       catch{json(res,409,{error:"処理を確認できません。台帳の状態を確認してください。"});}
       return true;
     }
-    if (url.pathname === root + "/development/accept-transfer") {
+    if (url.pathname === root + "/development/accept-transfer" || url.pathname === root + "/development/transfer-receipt") {
       if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});
       else try {
@@ -103,7 +104,11 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           digest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(await body(req));
         const authority=await service?.authorityId?.(),store=participantStore?.();
         if(!authority || !store || req.headers["x-negi-planning-authority"]!==authority)throw Error();
-        json(res,200,store.acceptTransferResult(authority,input.taskId,input.version,input.digest));
+        if(url.pathname.endsWith("/transfer-receipt")){
+          if(!execution)throw Error();
+          const current=()=>store.acceptedTransfer(authority,input.taskId,input.version,input.digest);
+          json(res,200,await execution.recordHandoffAcceptance(current));
+        }else json(res,200,store.acceptTransferResult(authority,input.taskId,input.version,input.digest));
       }catch{json(res,409,{error:"成果の版と検証結果を確認してください。"});}
       return true;
     }
@@ -146,7 +151,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           const catalog=await service?.catalog().catch(() => null) ?? null;
           const rows=store.listDevelopment().map(row=>authority && row.phase==="completed"
             ? {...row,transfer:store.transferReview(String(row.taskId),authority)} : row);
-          json(res,200,{rows,missing,drafts,authority,catalog,destination:local?.info});
+          json(res,200,{rows,missing,drafts,authority,catalog,transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});

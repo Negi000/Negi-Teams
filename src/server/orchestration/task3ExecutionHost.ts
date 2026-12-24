@@ -1,3 +1,4 @@
+import {recordTransferAcceptance} from "./task3TransferAcceptance.ts";
 import {verificationPolicy} from "./task3TransferVerification.ts";
 import {projectHandoffContext} from "./task3HandoffContext.ts";
 import { exportGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
@@ -377,6 +378,13 @@ export class Task3ExecutionHost {
       check(result.entry.status === "saved", "Task3 recovery outcome not saved");
     });
     return this.status(id);
+  }
+
+  async recordHandoffAcceptance(current:Parameters<typeof recordTransferAcceptance>[1]){
+    const {draftId,config}=current().scope.pin;
+    check(this.transferred(draftId) && !this.unresolved,"transfer not confirmed");
+    return this.withResultJob(this.view(draftId,config,"verifying"),"verifying",async writable=>
+      recordTransferAcceptance(this.authority,current,writable));
   }
 
   handoffPolicy(scope:HandoffScope){

@@ -23,7 +23,7 @@ const main=document.querySelector('main'), note=document.querySelector('span'), 
 function add(parent,tag,value) {
   const el=document.createElement(tag); el.textContent=value; parent.append(el); return el;
 }
-function handoff(box,r,authority){
+function handoff(box,r,authority,transferReceipts){
   const t=r.transfer,p=t.review,area=add(box,'section','');
   const labels={offered:'受信待ち',received:'受信済み',claimed:'開始許可を使用済み・完了を照合中',
     review:'工程完了・成果の確認待ち',cancelled:'取消済み',redirected:'再指名済み'};
@@ -37,7 +37,28 @@ function handoff(box,r,authority){
     const v=t.verified;
     add(area,'strong',v.acceptedAt?'引き継ぎ成果を受け入れ済み':'移行先から固定検証の合格報告が届きました');
     add(area,'p','検証記録　'+v.digest+'\\n対象の作業状態　'+t.checkpoint);
-    if(v.acceptedAt){add(area,'p','元のリポジトリには反映していません。');return;}
+    if(v.acceptedAt){
+      add(area,'p','元のリポジトリには反映していません。');
+      if(!transferReceipts)return;
+      const sign=add(area,'button','T3の受入記録を保存して反映先を確認');
+      const note=add(area,'p','正式な計画と照合して受入記録に署名します。ファイルは変更しません。');
+      note.setAttribute('role','status');
+      sign.onclick=async()=>{
+        sign.disabled=true;
+        try{
+          const res=await fetch(api+'/transfer-receipt',{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
+            body:JSON.stringify({taskId:r.taskId,version:t.version,digest:v.digest})});
+          if(!res.ok)throw Error();
+          const {receiptSha256,target}=await res.json();
+          note.textContent='署名済みの引き継ぎ受入記録　'+receiptSha256+'\\n'+(target.ready?
+            '反映先　'+target.ref+'　'+target.head+'\\n基準コミットと一致し、未保存の変更はありません。':
+            '反映を保留しています。元のリポジトリのブランチ、基準コミット、未保存の変更を確認してください。');
+          sign.textContent='受入記録と反映先を再確認';
+        }catch{note.textContent='署名を確認できません。正式なT3計画と受け入れ済みの版を確認してください。';}
+        finally{sign.disabled=false;}
+      };
+      return;
+    }
     add(area,'p','移行先で変更内容と検証記録を確認し、依頼の受け入れ条件を満たすか判断してください。');
     const accept=add(area,'button','検証済みの引き継ぎ成果を受け入れる');
     accept.onclick=async()=>{
@@ -253,7 +274,7 @@ async function load(){
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(destination)destinationPanel(destination);
     for(const r of rows){
@@ -263,7 +284,7 @@ async function load(){
       const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:'計画受付を照合中',closed:'計画受付終了'};
       add(box,'small','依頼ID　'+r.taskId+'\\n'+state[r.state]+'　受付期限 '+new Date(r.expiresAt).toLocaleString());
       if(r.planningId) add(box,'p','計画ID　'+r.planningId+'　'+(r.phase||'未確認・再送禁止'));
-      if(r.transfer)handoff(box,r,authority);
+      if(r.transfer)handoff(box,r,authority,transferReceipts);
       if(r.state==='planning' && missing.includes(r.planningId)){
         const close=add(box,'button','受付記録がない計画IDを終了');
         close.onclick=async()=>{

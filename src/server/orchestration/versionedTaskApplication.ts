@@ -174,6 +174,13 @@ async function targetState(repository: string, correction = false) {
     gitStateSha256: canonicalTaskBindingHash({ head, ref, status, tracked: hash(tracked), metadata, configuration: hash(git(repository, ["config", "--list"])) }) };
   return target;
 }
+export async function inspectTransferTarget(repository:string,baseSha:string){
+  try{
+    const {head,ref}=await targetState(repository);
+    return {head,ref,ready:head===baseSha && !!ref?.startsWith("refs/heads/")};
+  }catch{return {ready:false,head:null,ref:null};}
+}
+
 /** A correction works inside its already authenticated dirty Task checkout.
  * Keep accepted-result application callers on targetState's clean default. */
 export async function captureTaskCorrectionTarget(repository: string, result: VersionedGitResult) {

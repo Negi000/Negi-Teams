@@ -299,6 +299,16 @@ export class Participants {
     return this.atomic(()=>reviewStatus(this.db,taskId,authority));
   }
 
+  acceptedTransfer(authority:string,taskId:string,version:number,digest:string){
+    return this.atomic(()=>{
+      const r=transferState(this.db,taskId);
+      if(!r || r.scope.pin.authority!==authority || r.version!==version || !r.verified?.acceptedAt ||
+        r.verified.digest!==digest || r.phase!=="review")throw new Fault(409,"transfer_not_accepted");
+      resumeTransfer(this.db,taskId,r.evidence,{action:"preview"});
+      return r;
+    });
+  }
+
   acceptTransferResult(authority:string,taskId:string,version:number,digest:string){
     return this.atomic(()=>acceptTransferResult(this.db,authority,taskId,version,digest));
   }

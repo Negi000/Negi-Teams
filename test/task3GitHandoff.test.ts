@@ -270,12 +270,12 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.throws(()=>db.consumeExecution(scope.pin));
   // Start a fresh destination process for each operation. Nothing about the
   // previous connection or approval may depend on an in-memory client.
-  const config = join(root,"destination.json");
+  const agentConfig = join(root,"destination.json");
   const runAgent = async (input:object, operation?:"preview"|"request"|"execute"|"recover", approval?:string) => {
-    await writeFile(config, JSON.stringify(input), {mode:0o600});
+    await writeFile(agentConfig, JSON.stringify(input), {mode:0o600});
     const args = operation
-      ? ["scripts/resume-handoff.mjs",operation,config,...(approval ? [approval] : [])]
-      : ["scripts/receive-handoff.mjs",config];
+      ? ["scripts/resume-handoff.mjs",operation,agentConfig,...(approval ? [approval] : [])]
+      : ["scripts/receive-handoff.mjs",agentConfig];
     const {stdout} = await promisify(execFile)(process.execPath,["--import","tsx",...args],{timeout:60000});
     return JSON.parse(stdout);
   };
@@ -290,9 +290,24 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.deepEqual(preview.summary.remote.completed,["inspect"]);
   await assert.rejects(executeResume({...edit,step:{...edit.step,replaceWith:"other"}},preview.approval));
   await assert.rejects(executeResume(edit,preview.approval));
+  const {HumanReviewProofStore}=await import("../src/server/orchestration/humanReviewProof.ts");
+  const {Task3ExecutionHost}=await import("../src/server/orchestration/task3ExecutionHost.ts");
+  const proofs=join(root,"transfer-proofs");
+  const config={configSha256:scope.pin.config,runId:"steps-run",assignment:{workflow,baseSha:scope.baseSha,
+    hash:"f".repeat(64),roles:workflow.steps.map(s=>({definition:{id:s.role.id,access:s.id==="edit"?"workspace-write":"read-only"}}))}};
+  const registration={hash:scope.pin.approval,config};
+  const {Task3WorkflowJournal}=await import("../src/server/orchestration/task3WorkflowJournal.ts");
+  const boundary=["inspect","edit","check"].map((id,i)=>({id,status:i?"waiting":"completed"}));
+  t.mock.method(Task3WorkflowJournal,"readExisting",async (_path:string,_config:unknown,read:Function)=>
+    read({status:async()=>({phase:"ready",configSha256:config.configSha256,steps:boundary})}));
+  const authority={root,registrations:await HumanReviewProofStore.open(proofs),
+    readRegistration:async()=>registration,
+    withRegisteredWorktreeRead:async(_id:string,read:Function)=>read({config,repository:source.repository,
+      source:{scope,verification:["edited example"]},verification})};
+  const execution=new Task3ExecutionHost(authority as any,()=>{throw Error()},{} as any,()=>true,undefined,id=>db.transferredDraft(id));
   const handler=createTask3PlanningHttp({
     authorityId:async()=>"auth",catalog:async()=>{throw Error();},submit:async()=>{throw Error();},status:async()=>null
-  },{token:"operator"},undefined,undefined,undefined,undefined,()=>db);
+  },{token:"operator"},undefined,undefined,undefined,undefined,()=>db,undefined,execution);
   const server=http((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
   await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
   release.push(()=>server.close());
@@ -456,12 +471,41 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const accept=async(data:object,extra={})=>(await fetch(url+"/accept-transfer",{
     method:"POST",headers:{...headers,...extra},body:JSON.stringify(data)})).status;
   const approvalInput={taskId:scope.pin.taskId,version:report.version,digest:verified.final.verified.digest};
+  const receipt=(data:object,extra={})=>fetch(url+"/transfer-receipt",{
+    method:"POST",headers:{...headers,...extra},body:JSON.stringify(data)});
+  assert.equal((await receipt(approvalInput)).status,409);
   assert.equal(await accept({...approvalInput,digest:"0".repeat(64)}),409);
   assert.equal(await accept(approvalInput,{"x-negi-planning-authority":"other"}),409);
   assert.equal(await accept(approvalInput),200);
   assert.equal(await accept(approvalInput),409);
   db.close();db=new Participants(path);
-  assert.ok((await status()).verified.acceptedAt);
+  const accepted=await status();
+  assert.ok(accepted.verified.acceptedAt);
+  const pin={...approvalInput,version:accepted.version};
+  assert.equal((await receipt(approvalInput)).status,409);
+  assert.equal((await receipt(pin,{"x-negi-planning-authority":"wrong"})).status,409);
+  assert.equal((await receipt({...pin,repository:root})).status,409);
+  registration.hash="other";
+  assert.equal((await receipt(pin)).status,409);
+  registration.hash=scope.pin.approval;
+  boundary[1].status="completed";
+  assert.equal((await receipt(pin)).status,409);
+  boundary[1].status="waiting";
+  const signed=await (await receipt(pin)).json();
+  assert.match(signed.receiptSha256,/^[a-f0-9]{64}$/);
+  assert.equal(signed.target.ready,true);
+  assert.equal(signed.target.head,scope.baseSha);
+  assert.equal(signed.target.ref,"refs/heads/main");
+  assert.ok(!JSON.stringify(signed).includes(root));
+  authority.registrations=await HumanReviewProofStore.openExisting(proofs);
+  assert.deepEqual(await (await receipt(pin)).json(),signed);
+  await writeFile(join(source.repository,"src/a"),"independent local change");
+  const conflict=await (await receipt(pin)).json();
+  assert.equal(conflict.receiptSha256,signed.receiptSha256);
+  assert.equal(conflict.target.ready,false);
+  assert.equal(await readFile(join(source.repository,"src/a"),"utf8"),"independent local change");
+  await writeFile(join(proofs,pin.taskId+".json"),"damaged");
+  assert.equal((await receipt(pin)).status,409);
   assert.equal(await readFile(join(dest.repository,"src/b"),"utf8"),"remove\n");
   await unlink(last.receipt);
   await assert.rejects(recoverResume(last)); // unchanged bytes cannot establish a completed read
