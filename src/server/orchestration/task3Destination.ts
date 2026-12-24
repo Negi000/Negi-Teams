@@ -10,7 +10,7 @@ import {parseWorkflowTemplate} from "./executionAssignment.ts";
 import {orderedWorkflowSteps} from "./task3Workflow.ts";
 import {readHandoffText} from "./task3WorktreeGit.ts";
 import {z} from "zod";
-import {receiveTransfer,resumeRequest,type Destination} from "./task3Transfer.ts";
+import {returnHandoff,receiveTransfer,resumeRequest,type Destination} from "./task3Transfer.ts";
 import {executeResume,previewResume,recoverResume,requestResumeReview} from "./task3Resume.ts";
 import {proposalApproval,proposalFor,reviewPath} from "./transferProposal.ts";
 
@@ -29,7 +29,7 @@ const registration=z.looseObject({
     target:z.strictObject({host:z.string(),agent:z.string()}),allowedPaths:z.array(z.string())})
 });
 const action=z.strictObject({registration:z.string().uuid(),
-  operation:z.enum(["final","verify","receive","status","context","suggest","prepare","request","execute","recover"]),
+  operation:z.enum(["collect","final","verify","receive","status","context","suggest","prepare","request","execute","recover"]),
   replacement:z.string().refine(s=>Buffer.byteLength(s)<=65536 && !s.includes("\0") &&
     Buffer.from(s).toString("utf8")===s).optional(),
   consent:z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -71,11 +71,16 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
         .map((s,i)=>({...s,access:remote.access[i]})):undefined;
       const progress={phase:remote.phase,version:remote.version,completed:remote.completed,next:remote.next?.id??null,plan};
       if(remote.phase==="review" && plan && receiptRoot && verification){
+        if(a.operation==="collect"){
+          if(!remote.verified || a.version!==remote.version || a.approval!==remote.verified.digest)throw Error("Report changed");
+          await returnHandoff(c,remote.checkpoint,remote.verified.digest);
+          return {...progress,canReview:true,verified:remote.verified,returned:true};
+        }
         if(a.operation==="status")return {...progress,canReview:true,verified:remote.verified};
         if(a.operation==="final" || a.operation==="verify"){
           if(a.version!==remote.version || (a.operation==="verify" && !a.approval))throw Error("Review changed");
           const final=await reviewTransfer(c,receiptRoot,verification,remote,a.operation==="verify"?a.approval:undefined,held);
-          return {...progress,final};
+          return {...progress,final,...("version" in final?{version:final.version}:{})};
         }
       }
       const registered=entries.find(x=>x.step.id===progress.next);

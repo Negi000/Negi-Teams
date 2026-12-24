@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { readFile, lstat } from "node:fs/promises";
 import type { Participants } from "../participants/store.ts";
 import type { Task3ExecutionHost } from "./task3ExecutionHost.ts";
-import { inspectGitHandoff, restoreGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
+import { exportGitHandoff, inspectGitHandoff, restoreGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
 
 type Common={
   scope:HandoffScope; checkpoint:string; expires:number; port:number;
@@ -32,7 +32,7 @@ const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex"
 
 export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
     Partial<Pick<Participants,"requestTransferReview">>,
-    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy">>){
+    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff">>){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
   check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
@@ -52,8 +52,24 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
     try{
       live(c);
       check(!closed && socket.authorized && sha(socket.getPeerCertificate().raw)===c.peerSha256 &&
-        req.headers["x-checkpoint"]===c.checkpoint && !req.headers["transfer-encoding"] &&
-        (req.headers["content-length"]??"0")==="0");
+        req.headers["x-checkpoint"]===c.checkpoint && !req.headers["transfer-encoding"]);
+      if(req.method==="POST" && req.url==="/v1/result"){
+        const size=Number(req.headers["content-length"]);
+        check(host.collectHandoff && Number.isSafeInteger(size) && size>0 && size<=limit);
+        const current=()=>store.resumeTransfer(c.scope.pin.taskId,evidence,{action:"preview"});
+        const state=current();
+        check("next" in state && state.phase==="review" && state.verified && state.workflow &&
+          state.verified.digest===req.headers["x-digest"] && state.checkpoint===req.headers["x-current"]);
+        const chunks:Buffer[]=[];
+        let total=0;
+        for await(const chunk of req){total+=chunk.length;check(total<=size);chunks.push(chunk);}
+        live(c);
+        check(!closed && req.complete && total===size && current().version===state.version);
+        await host.collectHandoff(c.scope,state.checkpoint,Buffer.concat(chunks));
+        res.writeHead(204).end();
+        return;
+      }
+      check((req.headers["content-length"]??"0")==="0");
       if(req.method==="GET" && req.url==="/v1/packet"){
         const {packet:data,boundary,workflow}=await host.handoffPacket(c.scope,c.checkpoint);
         live(c);
@@ -84,7 +100,7 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         check(report ? req.method==="POST" && req.headers["x-policy"]===policy &&
           req.headers["x-current"]===state.checkpoint && typeof req.headers["x-digest"]==="string" : req.method==="GET");
         const reply=report?store.resumeTransfer(task,evidence,{action:"verified",version:state.version,
-          checkpoint:state.checkpoint,policy,digest:String(req.headers["x-digest"])}):{policy};
+          checkpoint:state.checkpoint,policy,digest:String(req.headers["x-digest"])}):{policy,collect:!!host.collectHandoff};
         const data=Buffer.from(JSON.stringify(reply));
         res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/json"}).end(data);
       }else if(req.url==="/v1/resume"){
@@ -126,14 +142,14 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
 async function connect(input:Destination){
   const c=structuredClone(input);
   const tls=await credentials(c);
-  function exchange(receipt:boolean,headers?:Record<string,string>){
+  function exchange(receipt:boolean,headers?:Record<string,string>,packet?:Buffer){
     live(c);
     return new Promise<Buffer|null>((resolve,reject)=>{
       const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
         checkServerIdentity:(name,cert)=>checkServerIdentity(name,cert) ??
           (sha(cert.raw)===c.peerSha256?undefined:Error("unexpected transfer peer")),
-        method:receipt?"POST":"GET",path:headers?"/v1/resume":receipt?"/v1/receipt":"/v1/packet",
-        headers:{"x-checkpoint":c.checkpoint,...headers},signal:AbortSignal.timeout(120000)},res=>{
+        method:receipt?"POST":"GET",path:packet?"/v1/result":headers?"/v1/resume":receipt?"/v1/receipt":"/v1/packet",
+        headers:{"x-checkpoint":c.checkpoint,...headers,...(packet?{"content-length":packet.length}:{})},signal:AbortSignal.timeout(120000)},res=>{
         void (async()=>{
           if(res.statusCode===204){res.resume();return null;}
           const size=Number(res.headers["content-length"]);
@@ -146,10 +162,16 @@ async function connect(input:Destination){
         })().then(resolve,e=>{res.destroy();reject(e);});
       });
       req.on("error",reject);
-      req.end();
+      req.end(packet);
     });
   }
   return exchange;
+}
+
+export async function returnHandoff(c:Destination,checkpoint:string,digest:string){
+  const exchange=await connect(c);
+  const packet=await exportGitHandoff(c.scope,c,checkpoint);
+  check(await exchange(true,{"x-current":checkpoint,"x-digest":digest},packet)===null);
 }
 
 export async function resumeRequest(c:Destination,action:"preview"|"claim"|"finish"|"review"|"context"|"policy"|"verified",fields:Record<string,string>={}){

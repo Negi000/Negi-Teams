@@ -242,6 +242,21 @@ export async function captureTask3Application(raw: TaskApplicationCaptureInput, 
   });
 }
 
+// Independent Git stores require both the authenticated transfer scope
+// and the exact result checkpoint. Neither is supplied by the browser.
+export async function captureTransferApplication(input:TaskApplicationCaptureInput,
+    scope:import("./task3GitHandoff.ts").HandoffScope,checkpoint:string){
+  const {inspectCollectedSource}=await import("./task3GitHandoff.ts");
+  const validate=async()=>{
+    const tree=await inspectCollectedSource(scope,input);
+    check(tree.checkpoint===checkpoint && scope.pin.config===input.identity.configSha256 &&
+      scope.baseSha===input.result.baseSha && same(tree.summary.files.map(f=>[f.path,f.after]),
+      input.result.files.map(f=>[f.path,f.sha256])),"回収した成果と承認済みの作業状態が一致しません。");
+  };
+  await validate();
+  return captureApplication(input,validate);
+}
+
 async function captureApplication(raw: TaskApplicationCaptureInput, assertRegisteredSource?: (input: TaskApplicationCaptureInput) => Promise<void>) {
   const input = { ...raw, identity: structuredClone(raw.identity), result: parseVersionedGitResult(structuredClone(raw.result)) };
   check(input.result.files.length > 0, "反映する変更がありません。");

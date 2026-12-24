@@ -39,7 +39,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readFollowUp?: (taskId: string, reviewSha256: string) => Promise<Task3FollowUpContext>,
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
-  execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"readOnly">) {
+  execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -94,6 +94,20 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       else if(!sameOrigin(req))json(res,403,{});
       else try{json(res,200,await local.run(await body(req,6*65536+1024)));}
       catch{json(res,409,{error:"処理を確認できません。台帳の状態を確認してください。"});}
+      return true;
+    }
+    if(url.pathname===root+"/development/transfer-application"){
+      if(req.method!=="POST")json(res,405,{});
+      else if(!sameOrigin(req))json(res,403,{});
+      else try{
+        const sha=z.string().regex(/^[a-f0-9]{64}$/);
+        const input=z.strictObject({taskId:z.string().uuid(),version:z.number().int().positive(),digest:sha,
+          receiptSha256:sha,operation:z.enum(["preview","apply","undo"]),previewSha256:sha.optional()}).parse(await body(req));
+        const authority=await service?.authorityId?.(),store=participantStore?.();
+        if(!authority||!store||!execution||req.headers["x-negi-planning-authority"]!==authority)throw Error();
+        const current=()=>store.acceptedTransfer(authority,input.taskId,input.version,input.digest);
+        json(res,200,await execution.handoffApplication(current,input));
+      }catch{json(res,409,{error:"受入記録、回収した成果と元の作業状態を再確認してください。"});}
       return true;
     }
     if (url.pathname === root + "/development/accept-transfer" || url.pathname === root + "/development/transfer-receipt") {

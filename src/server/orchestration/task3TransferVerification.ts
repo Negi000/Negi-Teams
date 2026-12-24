@@ -9,7 +9,7 @@ import {verifyConfiguredCheckout} from "./checkoutVerification.ts";
 import {inspectGitHandoff} from "./task3GitHandoff.ts";
 import {task3GitBaseTree,task3WorktreeDelta,task3ReviewText} from "./task3WorktreeGit.ts";
 import {storage} from "./task3Resume.ts";
-import {resumeRequest,type Destination} from "./task3Transfer.ts";
+import {returnHandoff,resumeRequest,type Destination} from "./task3Transfer.ts";
 
 export const localChecks=z.array(z.strictObject({
   requirement:z.string().min(1).max(1000),program:z.string().min(1).max(2048).refine(isAbsolute),
@@ -32,7 +32,8 @@ export async function reviewTransfer(c:Destination,root:string,commands:Verifica
   const {baseSha,allowedPaths,pin}=c.scope;
   const policy=verificationPolicy(commands.map(x=>x.requirement),commands);
   const headers={"x-version":String(version)};
-  check((await resumeRequest(c,"policy",headers)).policy===policy);
+  const peer=await resumeRequest(c,"policy",headers);
+  check(peer.policy===policy);
   const runId=hash(JSON.stringify([pin.taskId,pin.config,checkpoint,policy,commands]));
   const outputDir=join(root,runId);
   await storage({...c,receipt:outputDir});
@@ -54,8 +55,8 @@ export async function reviewTransfer(c:Destination,root:string,commands:Verifica
     preview.push({path:change.path,...text});
   }
   await snapshot();
-  const approval=hash(JSON.stringify([runId,version,preview]));
-  const detail={commands,preview,approval};
+  const approval=hash(JSON.stringify([runId,version,preview,peer.collect===true]));
+  const detail={commands,preview,approval,collect:peer.collect===true};
   if(!consent){
     if(verified)check(verified.policy===policy);
     const attempted=await lstat(outputDir).then(()=>true,(e:NodeJS.ErrnoException)=>{
@@ -85,5 +86,8 @@ export async function reviewTransfer(c:Destination,root:string,commands:Verifica
     return {...detail,failed:true,failures:proof.checks.filter((x:{passed:boolean})=>!x.passed).map((x:{requirement:string})=>x.requirement),attempted:true};
   const saved=await resumeRequest(c,"verified",{...headers,"x-policy":policy,"x-current":checkpoint,"x-digest":digest});
   check(saved.verified?.digest===digest);
-  return {...detail,verified:saved.verified};
+  // A lost upload reply must never cause the verification commands to run again.
+  const returned=peer.collect!==true?undefined:!held() &&
+    await returnHandoff(c,checkpoint,digest).then(()=>true,()=>false);
+  return {...detail,verified:saved.verified,version:saved.version,returned};
 }

@@ -37,7 +37,7 @@ function describe(r:Accepted,{config,source,verification}:Task3WorktreeSource){
 }
 
 export async function recordTransferAcceptance(authority:Task3ExecutionAuthority,current:()=>Accepted,
-    assertWritable:()=>void){
+    assertWritable:()=>void,expectedReceipt?:string){
   const r=current(),{taskId,draftId,approval}=r.scope.pin;
   const registered=await authority.readRegistration(draftId);
   check(registered.hash===approval);
@@ -62,11 +62,14 @@ export async function recordTransferAcceptance(authority:Task3ExecutionAuthority
   const fresh=()=>{assertWritable();check(isDeepStrictEqual(current(),r));};
   const signed=await store.withTaskAuthority(async()=>{
     fresh();
-    const saved=await store.createCommitted(receipt);
+    if(expectedReceipt===undefined)await store.createCommitted(receipt);
     const reread=await store.readTaskAuthorityReceipt(taskId);
-    check(reread && isDeepStrictEqual(reread.receipt,saved));
+    check(reread);
+    const {schema,at,source,...saved}=reread.receipt;
+    check(source==="authenticated-browser" && isDeepStrictEqual(receipt,saved));
     return createHash("sha256").update(reread.bytes).digest("hex");
   });
+  check(expectedReceipt===undefined || signed===expectedReceipt);
   const target=await inspectTransferTarget(repository,r.scope.baseSha);
   fresh();
   return {receiptSha256:signed,target};

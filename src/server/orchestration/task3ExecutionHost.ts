@@ -1,3 +1,4 @@
+import {collectTransfer,transferApplication,type TransferAction} from "./task3TransferApplication.ts";
 import {recordTransferAcceptance} from "./task3TransferAcceptance.ts";
 import {verificationPolicy} from "./task3TransferVerification.ts";
 import {projectHandoffContext} from "./task3HandoffContext.ts";
@@ -378,6 +379,21 @@ export class Task3ExecutionHost {
       check(result.entry.status === "saved", "Task3 recovery outcome not saved");
     });
     return this.status(id);
+  }
+
+  async collectHandoff(scope:HandoffScope,checkpoint:string,packet:Buffer){
+    const {draftId,config}=scope.pin;
+    check(this.transferred(draftId) && !this.unresolved,"transfer not confirmed");
+    return this.withResultJob(this.view(draftId,config,"verifying"),"verifying",async writable=>
+      this.authority.withRegisteredWorktreeRead(draftId,source=>collectTransfer(source,scope,checkpoint,packet,writable)));
+  }
+
+  async handoffApplication(current:Parameters<typeof recordTransferAcceptance>[1],input:TransferAction){
+    const {draftId,config}=current().scope.pin;
+    check(this.transferred(draftId) && !this.unresolved,"transfer not confirmed");
+    const phase=input.operation==="apply"?"applying":input.operation==="undo"?"restoring":"verifying";
+    return this.withResultJob(this.view(draftId,config,phase),phase,async writable=>
+      transferApplication(this.authority,current,input,writable,target=>this.applicationHold(target)));
   }
 
   async recordHandoffAcceptance(current:Parameters<typeof recordTransferAcceptance>[1]){

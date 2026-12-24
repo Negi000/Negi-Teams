@@ -58,10 +58,10 @@ async function scan(scope:HandoffScope,workspace:Workspace,entries:Task3GitTreeE
   }));
 }
 
-async function capture(scope:HandoffScope,workspace:Workspace,review?:string) {
+async function capture(scope:HandoffScope,workspace:Workspace,review?:string,checkClean=true) {
   const {baseSha}=scope, {repository,checkout}=workspace;
   binding(scope);
-  await task3PlannerBaseline(repository,baseSha);
+  if(checkClean)await task3PlannerBaseline(repository,baseSha);
   const pins=await captureTask3StandaloneGit(repository,checkout,baseSha);
   const entries=await task3GitBaseTree(repository,baseSha);
   const summary=await scan(scope,workspace,entries);
@@ -74,8 +74,14 @@ async function capture(scope:HandoffScope,workspace:Workspace,review?:string) {
     check(hash(JSON.stringify(await scan(scope,workspace,entries)))===checkpoint,"source changed");
   }
   await assertTask3StandaloneGitPinsUnchanged(repository,checkout,baseSha,pins);
-  await task3PlannerBaseline(repository,baseSha);
+  if(checkClean)await task3PlannerBaseline(repository,baseSha);
   return {summary,checkpoint,contents};
+}
+
+// During application the target itself is intentionally dirty. Still pin
+// the full base, isolated Git metadata and every returned byte.
+export async function inspectCollectedSource(scope:HandoffScope,workspace:Workspace){
+  return capture(structuredClone(scope),{...workspace},undefined,false);
 }
 
 export async function inspectGitHandoff(scope:HandoffScope,workspace:Workspace) {

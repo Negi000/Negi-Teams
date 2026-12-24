@@ -172,6 +172,8 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const submission=db.handle(token,{version:1,project:"walk",op:"submitDevelopment",requestId:"one",
     revision:1,confirm:true,operation:"plan",executionBudgetMicros:0,goal:"歩数を表示",later:"位置情報",success:"架空データで検証"});
   scope.pin.taskId=String(submission.taskId);
+  scope.pin.draftId=crypto.randomUUID();
+  scope.pin.config="e".repeat(64);
   const req=db.claimDevelopment(scope.pin.taskId,"walk",1,"auth","choice");
   scope.pin.planningId=req.requestId;
   db.recordDevelopment("auth",{...req,phase:"completed"});
@@ -211,6 +213,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
     }},{async handoffContext(_scope,id,results){return projectHandoffContext(fixtureContext,id,evidence,results);},
+      collectHandoff:(...args)=>execution.collectHandoff(...args),
       async handoffPolicy(){return verificationPolicy(["edited example"],verification);},
       async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
@@ -302,7 +305,7 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     read({status:async()=>({phase:"ready",configSha256:config.configSha256,steps:boundary})}));
   const authority={root,registrations:await HumanReviewProofStore.open(proofs),
     readRegistration:async()=>registration,
-    withRegisteredWorktreeRead:async(_id:string,read:Function)=>read({config,repository:source.repository,
+    withRegisteredWorktreeRead:async(_id:string,read:Function)=>read({config,worktreeRoot:root,repository:source.repository,
       source:{scope,verification:["edited example"]},verification})};
   const execution=new Task3ExecutionHost(authority as any,()=>{throw Error()},{} as any,()=>true,undefined,id=>db.transferredDraft(id));
   const handler=createTask3PlanningHttp({
@@ -465,9 +468,16 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.equal((await localPost("verify",verify)).status,409);
   await writeFile(join(dest.checkout,"src/b"),"edited\n");
   const verified=await (await localPost("verify",verify)).json();
+  assert.equal(verified.final?.returned,true);
   assert.ok(verified.final?.verified?.digest,JSON.stringify(verified));
   assert.equal((await localPost("verify",verify)).status,409);
   const report=await status();
+  const retry={version:report.version,approval:verified.final.verified.digest};
+  assert.equal(verified.version,report.version);
+  assert.equal((await localPost("collect",{...retry,version:report.version-1})).status,409);
+  assert.equal((await (await localPost("collect",retry)).json()).returned,true);
+  assert.equal((await status()).version,report.version);
+  assert.equal(await readFile(join(source.repository,"src/b"),"utf8"),"remove\n");
   const accept=async(data:object,extra={})=>(await fetch(url+"/accept-transfer",{
     method:"POST",headers:{...headers,...extra},body:JSON.stringify(data)})).status;
   const approvalInput={taskId:scope.pin.taskId,version:report.version,digest:verified.final.verified.digest};
@@ -499,6 +509,33 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   assert.ok(!JSON.stringify(signed).includes(root));
   authority.registrations=await HumanReviewProofStore.openExisting(proofs);
   assert.deepEqual(await (await receipt(pin)).json(),signed);
+  if(process.platform==="linux"){
+    const action=async(operation:string,extra={})=>fetch(url+"/transfer-application",{method:"POST",headers,
+      body:JSON.stringify({...pin,receiptSha256:signed.receiptSha256,operation,...extra})});
+    const ready=await (await action("preview")).json();
+    assert.equal(ready.status,"ready");
+    assert.equal(ready.files.find((f:any)=>f.path==="src/b").after,"edited\n");
+    const confirm={previewSha256:ready.previewSha256};
+    assert.equal((await action("apply",{...confirm,path:"src/b"})).status,409);
+    assert.equal((await action("apply",{...confirm,receiptSha256:"f".repeat(64)})).status,409);
+    assert.equal((await action("apply",{previewSha256:"0".repeat(64)})).status,409);
+    const applied=await (await action("apply",confirm)).json();
+    assert.equal(applied.status,"applied");
+    const file=join(source.repository,"src/b");
+    assert.equal(await readFile(file,"utf8"),"edited\n");
+    assert.equal((await action("apply",confirm)).status,409);
+    authority.registrations=await HumanReviewProofStore.openExisting(proofs);
+    assert.equal((await (await action("preview")).json()).previewSha256,applied.previewSha256);
+    const undo={previewSha256:applied.previewSha256};
+    await writeFile(file,"user edit");
+    assert.equal((await action("undo",undo)).status,409);
+    assert.equal(await readFile(file,"utf8"),"user edit");
+    await writeFile(file,"edited\n");
+    assert.equal((await (await action("undo",undo)).json()).status,"rolled_back");
+    assert.equal(await readFile(file,"utf8"),"remove\n");
+    assert.equal((await action("apply",confirm)).status,409);
+    assert.equal((await action("undo",undo)).status,409);
+  }
   await writeFile(join(source.repository,"src/a"),"independent local change");
   const conflict=await (await receipt(pin)).json();
   assert.equal(conflict.receiptSha256,signed.receiptSha256);

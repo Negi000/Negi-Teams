@@ -38,12 +38,14 @@ function handoff(box,r,authority,transferReceipts){
     add(area,'strong',v.acceptedAt?'引き継ぎ成果を受け入れ済み':'移行先から固定検証の合格報告が届きました');
     add(area,'p','検証記録　'+v.digest+'\\n対象の作業状態　'+t.checkpoint);
     if(v.acceptedAt){
-      add(area,'p','元のリポジトリには反映していません。');
+      add(area,'p','受け入れだけでは元のリポジトリは変更されません。');
       if(!transferReceipts)return;
       const sign=add(area,'button','T3の受入記録を保存して反映先を確認');
       const note=add(area,'p','正式な計画と照合して受入記録に署名します。ファイルは変更しません。');
       note.setAttribute('role','status');
+      const changes=add(area,'section','');
       sign.onclick=async()=>{
+        if(changes.childElementCount)changes.replaceChildren();
         sign.disabled=true;
         try{
           const res=await fetch(api+'/transfer-receipt',{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
@@ -52,8 +54,41 @@ function handoff(box,r,authority,transferReceipts){
           const {receiptSha256,target}=await res.json();
           note.textContent='署名済みの引き継ぎ受入記録　'+receiptSha256+'\\n'+(target.ready?
             '反映先　'+target.ref+'　'+target.head+'\\n基準コミットと一致し、未保存の変更はありません。':
-            '反映を保留しています。元のリポジトリのブランチ、基準コミット、未保存の変更を確認してください。');
+            '新規の反映を保留しています。反映済みの場合は下のボタンで取り消しを確認できます。');
           sign.textContent='受入記録と反映先を再確認';
+          const inspect=add(changes,'button','反映内容・取り消しを確認');
+          const detail=add(changes,'section','');
+          async function show(operation,previewSha256){
+            if(operation!=='preview'&&!confirm(operation==='apply'?
+              '表示した変更を元リポジトリに反映しますか？ コミットはしません。':
+              '表示したファイルを反映前に戻しますか？'))return;
+            sign.disabled=inspect.disabled=true;
+            detail.replaceChildren();
+            const status=add(detail,'p','照合しています…');
+            status.setAttribute('role','status');
+            try{
+              const res=await fetch(api+'/transfer-application',{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
+                body:JSON.stringify({taskId:r.taskId,version:t.version,digest:v.digest,receiptSha256,operation,previewSha256})});
+              if(!res.ok)throw Error();
+              const a=await res.json();
+              note.textContent='署名済みの引き継ぎ受入記録　'+receiptSha256;
+              status.textContent=({ready:'反映先　'+a.ref+'　'+a.head,applied:'元リポジトリに反映済みです。',rolled_back:'反映を取り消しました。',held:'反映を保留しています。元の作業状態と操作記録を確認してください。',
+                missing:'成果ファイルが未回収です。移行先の引き継ぎ状況から再送してください。'})[a.status];
+              for(const file of a.files||[]){
+                add(detail,'strong',file.path);
+                if(a.status==='ready'){
+                  add(detail,'p','変更前');add(detail,'pre',file.before??'（新規）');
+                  add(detail,'p','変更後');add(detail,'pre',file.after??'（削除）');
+                }
+              }
+              if(a.previewSha256&&(a.status==='ready'||a.status==='applied')){
+                const apply=a.status==='ready';
+                add(detail,'button',apply?'元リポジトリに反映':'反映を取り消す').onclick=()=>show(apply?'apply':'undo',a.previewSha256);
+              }else if(a.status==='applied')add(detail,'p','現在の変更を保護するため取り消せません。');
+            }catch{status.textContent='操作結果を確認できません。再実行せず、元のファイルと反映状況を確認してください。';}
+            finally{sign.disabled=inspect.disabled=false;}
+          }
+          inspect.onclick=()=>show('preview');
         }catch{note.textContent='署名を確認できません。正式なT3計画と受け入れ済みの版を確認してください。';}
         finally{sign.disabled=false;}
       };
@@ -172,7 +207,8 @@ function destinationPanel(d){
       message.textContent=operation==='execute'||operation==='recover'
         ?'完了を確認できません。再実行せずに引き継ぎ状況を確認してください。未承認なら管理側で承認してください。'
         :'確認できません。受信状況、接続、登録内容と有効期限を確認してください。';
-      if(operation==='verify'||operation==='final')message.textContent='検証結果を確認できません。作業状態と固定検証の設定を確認してください。自動再実行はしません。';
+      if(operation==='collect')message.textContent='回収を確認できません。元端末の反映内容と接続期限を確認してください。';
+      else if(operation==='verify'||operation==='final')message.textContent='検証結果を確認できません。作業状態と固定検証の設定を確認してください。自動再実行はしません。';
       else if(operation==='prepare')message.textContent='変更案を確認できません。元の内容との差、64 KiB の上限、作業状態を確認してください。';
       else if(operation==='context')message.textContent='参照工程の完了記録を確認できません。自動でモデルには送信しません。';
       else if(operation==='suggest')message.textContent='提案を確認できません。送信済みの可能性があるため自動再送しません。引き継ぎ状況を確認してください。';
@@ -198,7 +234,15 @@ function destinationPanel(d){
     if(s.phase==='review'){
       const f=s.final,v=f?.verified||s.verified;
       message.textContent=v?.acceptedAt?'引き継ぎ成果を受け入れ済みです。':v?'固定検証に合格しました。管理画面で成果を受け入れられます。':'全工程が完了しました。次は固定検証と成果の受け入れです。';
-      if(v)add(body,'p','検証記録　'+v.digest);
+      if(v){
+        add(body,'p','検証記録　'+v.digest);
+        if(s.returned||f?.returned)add(body,'p','元端末に成果ファイルを回収しました。');
+        else if(f?.returned===false)add(body,'p','成果の回収を確認できません。固定検証を繰り返さず、ファイルだけ再送できます。');
+        if(!s.returned&&!f?.returned&&(!f||f.collect))add(body,'button','成果ファイルだけ再送').onclick=()=>{
+          if(confirm('検証済みの変更ファイルを元端末の隔離領域へ再送しますか？'))
+            run('collect',{version:s.version,approval:v.digest});
+        };
+      }
       if(!f){
         if(s.canReview)add(body,'button','変更内容と固定検証を確認').onclick=()=>run('final',s);
         else add(body,'p','この端末で対象のプロジェクト設定を一つに特定できません。登録先と編集範囲を確認してください。');
@@ -222,7 +266,7 @@ function destinationPanel(d){
         return;
       }
       add(body,'button','固定検証を実行').onclick=()=>{
-        if(confirm('この端末の隔離コピーで表示中の検証コマンドを実行し、合格時に検証記録の照合値を管理側へ送信しますか？'))
+        if(confirm('この端末の隔離コピーで表示中の検証コマンドを実行し、合格時に検証記録の照合値'+(f.collect?'と変更ファイル':'')+'を管理側へ送信しますか？'))
           run('verify',{version:s.version,approval:f.approval});
       };
     }else if(s.phase==='claimed'){
