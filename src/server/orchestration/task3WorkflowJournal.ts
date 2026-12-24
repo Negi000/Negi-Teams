@@ -69,6 +69,7 @@ export function takeTask3StatusTerminals(view: Task3WorkflowView, root: string, 
 }
 type ActivityEvent = { kind: "claimed" | Task3NativeProgressPhase | Task3StepOutcome["status"]; at: string };
 export type Task3ActivityStep = Pick<Task3WorkflowView["steps"][number], "id" | "status"> & { events: ActivityEvent[];
+  startupFailure?: Pick<Task3PreTurnFailureOutcome,"stage"> & {termination: Task3PreTurnFailureOutcome["termination"]["kind"]};
   approved?: { role: string; model: string; filesystem: Task3StepRequest["effectiveFilesystem"] } };
 export interface Task3ActivityView {
   schema: "negi-task3-activity/1"; id: string; configSha256: string;
@@ -448,7 +449,14 @@ export class Task3WorkflowJournal {
       const { view, outcomes } = await this.snapshot(false, activity);
       check(stepId === undefined || view.steps.some(step => step.id === stepId), "step not approved");
       return {
-        steps: view.steps.map(({ id, status }) => ({ id, status, events: activity.get(id) ?? [] })),
+        steps: view.steps.map(({ id, status }) => {
+          const outcome = outcomes.get(id);
+          // Only a verified no-turn receipt establishes that the model was never called.
+          const step: Task3ActivityStep = { id, status, events: activity.get(id) ?? [] };
+          if (outcome?.schema === "negi-task3-pre-turn-failure/1")
+            step.startupFailure = { stage: outcome.stage, termination: outcome.termination.kind };
+          return step;
+        }),
         selected: stepId === undefined ? null : { stepId, outputs: outcomes.get(stepId)?.outputs ?? null },
       };
     });

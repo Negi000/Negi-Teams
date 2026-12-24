@@ -127,6 +127,9 @@ test("original Task3 factory settles a proven empty-auth startup failure and rel
     assert.equal("threadId" in terminal.outcome, false); assert.equal("turnId" in terminal.outcome, false);
     assert.ok("termination" in terminal.outcome);
     assert.equal(terminal.outcome.termination.kind, "signed-job-zero");
+    const activity = await journal.activity();
+    assert.deepEqual(activity.steps.find(s=>s.id===stepId)?.startupFailure,
+      {stage:terminal.outcome.stage,termination:"signed-job-zero"});
     const proofs = await HumanReviewProofStore.openExisting(workflowRoot);
     const progress = await proofs.readTaskExecutionReceiptById(task3StepIdentity(f.config, stepId, "process-bound"));
     assert.equal(progress?.receipt.action, "task3-native-progress");

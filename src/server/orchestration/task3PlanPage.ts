@@ -2,7 +2,7 @@ import { task3ProjectFlowStyles, task3ProjectFlowScript } from "./task3ProjectFl
 import { task3WorkReturnStorage, task3WorkReturnStyles } from "./task3WorkReturn.ts";
 import { negiPageStart } from "../../shared/material3.ts";
 import { task3PlanningProjectId, task3PlanningRequestId } from "../../shared/task3Planning.ts";
-import { task3LiveStageLabels } from "./task3LiveStage.ts";
+import { task3LiveStageLabels, task3StartupFailureLabels } from "./task3LiveStage.ts";
 import { task3StartHoldLabels } from "../../shared/task3MobileProgress.ts";
 import { task3OperationLabels } from "../../shared/task3Operation.ts";
 
@@ -172,6 +172,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
   executionLabels.stopping="停止を要求しました。実行の終了を確認しています。";
   const startHoldLabels=${JSON.stringify(task3StartHoldLabels)};
   const nativeProgressLabels={"process-bound":"Windowsの実行プロセスの起動を確認しました。","turn-requesting":"モデル作業を要求する直前まで記録されています。","turn-acknowledged":"実行プロセスがモデル作業の要求を受け付けました。","result-observed":"元の実行から結果を受信し、確定前に記録しました。"};
+  const startupFailureLabels=${JSON.stringify(task3StartupFailureLabels)};
   const liveStageLabels=${JSON.stringify(task3LiveStageLabels)};
   const signedLiveStageLabels={"turn-requesting":"モデル作業を要求中","turn-acknowledged":"モデル作業の受付を確認済み・結果待ち","result-observed":"元の実行結果を受信済み・終了を照合中"};
   const activityLabels={...nativeProgressLabels,claimed:"工程の実行要求を記録",waiting:"待機中","needs-reconciliation":"照合待ち",completed:"完了",failed:"失敗",interrupted:"中断"};
@@ -560,6 +561,12 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
           const claimed=record.events.some(event=>event.kind==="claimed");
           scope.textContent=acknowledged?"承認設定に紐づくモデル要求の受付を署名記録で確認しました。":
             claimed?"承認設定に紐づく工程要求を確認しました。モデル要求の受付は未確認です。":"工程要求の署名記録はまだありません。";
+          const failure=record.startupFailure;
+          if(record.status==="failed"&&failure&&!acknowledged&&Object.hasOwn(startupFailureLabels,failure.stage)){
+            scope.textContent=startupFailureLabels[failure.stage]+"で失敗しました。モデルへの送信はありません。";
+            if(failure.termination==="signed-job-zero")scope.textContent+=" 実行プロセスの終了を確認しました。";
+            if(failure.termination==="not-started")scope.textContent+=" 実行プロセスは起動していません。";
+          }
           entry.append(scope);
         }
         for(const event of record.events){

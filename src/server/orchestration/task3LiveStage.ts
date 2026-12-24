@@ -22,3 +22,10 @@ export interface Task3LiveStage {
 export function task3LiveStage(phase: Task3LiveStage["phase"], stepId?: string): Task3LiveStage {
   return Object.freeze({ phase, at: new Date().toISOString(), ...(stepId === undefined ? {} : { stepId }) });
 }
+
+// These stages come from terminal receipts, independent of the live process.
+export const task3StartupFailureLabels = {
+  package: "実行プログラムの照合", preparing: "隔離環境の準備", spawn: "実行プロセスの起動・接続確認",
+  initialize: "初期通信", identity: "アカウントの照合", challenge: "実行権限の照合",
+  accept: "実行許可の受理", "scope-revalidation": "実行範囲の再確認",
+} satisfies Record<import("./task3Workflow.ts").Task3PreTurnFailureStage,string>;

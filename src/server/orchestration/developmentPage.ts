@@ -1,3 +1,4 @@
+import { task3StartupFailureLabels } from "./task3LiveStage.ts";
 // Participant text is rendered as text nodes only, never interpolated into script or markup.
 export const developmentPage = `<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>正式な開発依頼 · Negi-Teams</title>
@@ -443,6 +444,7 @@ function officialPanel(plan){
       const activity=await read('activity');
       if(activity.schema!=='negi-task3-activity/1'||activity.id!==requestId||activity.configSha256!==contract.configSha256||
         !Array.isArray(activity.steps)||!activity.steps.length)throw Error();
+      const startupFailures=${JSON.stringify(task3StartupFailureLabels)};
       const labels={completed:'完了',waiting:'未着手',failed:'失敗',interrupted:'中断','needs-reconciliation':'終了未確認'};
       const events={claimed:'開始要求を記録','process-bound':'プロセス起動','turn-requesting':'モデルへの要求直前',
         'turn-acknowledged':'モデル作業の受付を確認','result-observed':'結果を受信・確定待ち'};
@@ -450,7 +452,10 @@ function officialPanel(plan){
       for(const step of activity.steps){
         if(!Object.hasOwn(labels,step.status)||!Array.isArray(step.events))throw Error();
         const last=step.events.at(-1)?.kind;
-        const detail=Object.hasOwn(events,last)?' ／ '+events[last]:'';
+        const failure=step.startupFailure;
+        const detail=step.status==='failed'&&failure&&Object.hasOwn(startupFailures,failure.stage)&&
+          !step.events.some(e=>e.kind==='turn-acknowledged')?' ／ '+startupFailures[failure.stage]+'で失敗・モデル未送信':
+          Object.hasOwn(events,last)?' ／ '+events[last]:'';
         add(list,'li',step.id+' ／ '+step.approved.model+' ／ '+labels[step.status]+detail);
       }
       const done=activity.steps.filter(step=>step.status==='completed').length;

@@ -290,7 +290,8 @@ type NativeState = {
 const nativeSessions = new WeakMap<object, NativeState>();
 const nativeByContext = new WeakMap<object, Set<NativeState>>();
 const nativeFailures = new WeakMap<object, Readonly<{ nativeSpawnAttempted: boolean; signedJobZeroConfirmed: boolean;
-  terminationConfirmed: boolean; retainedRun: boolean; executionEnabled: false; stage: string; remoteCode: number | null }>>();
+  terminationConfirmed: boolean; retainedRun: boolean; executionEnabled: false; stage: string; remoteCode: number | null;
+  spawnCheck?: NativeInvalidation | "launch" | "connection" | "progress-record" }>>();
 type NativeExitProof = { tree: WindowsProcessTree; identity: ProcessTreeIdentity; evidenceRoot: string;
   receipt: ProcessTreeReceipt; exitEvidenceSha256: string };
 type NativeStartupFailureState = { context: Task3RuntimeLaunchContext; launch: State; fixed: SignedInputs; stage: Task3PreTurnFailureStage;
@@ -644,6 +645,7 @@ export function launchTask3NativeRuntime(value: Task3RuntimeLaunchContext): Prom
     let prepared: PreparedSelectedAccountRun | null = null, state: NativeState | null = null;
     let tree: WindowsProcessTree | null = null, nativeAttempted = false, evidencePath = "", exitProof: NativeExitProof | null = null;
     let stage = "package";
+    let spawnCheck: "launch" | "connection" | "progress-record" = "launch";
     try {
       const owner = original(value), inputs = owner.inputs;
       const runtimePackage = await verifyTask3RuntimePackage(); original(value);
@@ -690,6 +692,7 @@ export function launchTask3NativeRuntime(value: Task3RuntimeLaunchContext): Prom
       const live = state;
       concrete = live;
       let owned = nativeByContext.get(value); if (!owned) nativeByContext.set(value, owned = new Set()); owned.add(live);
+      spawnCheck = "connection";
       live.lease = bindWindowsRootConnection(tree, live, tree.child.stdout, tree.child.stdin);
       tree.child.stderr.on("data", (chunk: Buffer) => {
         if (!live.samplingTrace.observe(chunk)) invalidateNative(live, "stderr-limit");
@@ -706,6 +709,7 @@ export function launchTask3NativeRuntime(value: Task3RuntimeLaunchContext): Prom
       live.watch = startOwnedScopeWatchdog(() => renewNative(live), () => invalidateNative(live));
       void tree.exited.then(() => { if (live.phase !== "stopping" && live.phase !== "stopped") invalidateNative(live, "process-exit"); });
       const { proof: openedProof } = await renewNative(live);
+      spawnCheck = "progress-record";
       await recordTask3NativeProgress(inputs.pending, "process-bound", json({ identity: tree.identity,
         evidenceRoot: paths.evidence, rootProofSha256: hash(openedProof) }));
       nativeOpen(live);
@@ -774,6 +778,8 @@ export function launchTask3NativeRuntime(value: Task3RuntimeLaunchContext): Prom
       nativeSessions.set(session, live); return session;
     } catch (cause) {
       const reason = failureReason(value, cause);
+      // Capture only the fixed check name before shutdown. Never include native errors or paths.
+      const failureCheck = state?.invalidatedBy ?? spawnCheck;
       if (state) { try {
         const stopped = await stopNative(state);
         if (state.tree.identity.schema === "negi-windows-job/2") exitProof = { tree: state.tree,
@@ -790,7 +796,8 @@ export function launchTask3NativeRuntime(value: Task3RuntimeLaunchContext): Prom
       const error = new Task3NativeLaunchError();
       nativeFailures.set(error, Object.freeze({ nativeSpawnAttempted: nativeAttempted, signedJobZeroConfirmed: jobZero,
         terminationConfirmed: !nativeAttempted || jobZero, retainedRun: prepared !== null, executionEnabled: false as const,
-        stage, remoteCode: cause instanceof AppServerRemoteError ? cause.code : null }));
+        stage, ...(stage === "spawn" ? { spawnCheck: failureCheck } : {}),
+        remoteCode: cause instanceof AppServerRemoteError ? cause.code : null }));
       nativeFailureReasons.set(error, reason);
       retainNativeStartupFailure(error, value, fixed, stage, nativeAttempted, exitProof);
       throw error;

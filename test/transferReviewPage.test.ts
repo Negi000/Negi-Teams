@@ -227,6 +227,12 @@ test("official plan reads saved steps without preparing, approving or starting a
   await button.onclick();
   assert.match(JSON.stringify(main),/2工程中1工程完了/);
   assert.match(JSON.stringify(main),/#t3-activity/);
+  activity.steps[0]={id:"inspect",approved:{model:"Sol"},status:"failed",events:[{kind:"claimed"},{kind:"failed"}]};
+  await button.onclick();
+  assert.doesNotMatch(JSON.stringify(main),/モデル未送信/);
+  Object.assign(activity.steps[0],{startupFailure:{stage:"spawn",termination:"signed-job-zero"}});
+  await button.onclick();
+  assert.match(JSON.stringify(main),/実行プロセスの起動・接続確認で失敗・モデル未送信/);
   activity.configSha256="c".repeat(64);
   await button.onclick();
   assert.doesNotMatch(JSON.stringify(main),/工程中|#t3-activity/);
