@@ -423,7 +423,43 @@ function officialPanel(plan){
   add(box,'p','計画ID　'+requestId);
   const button=add(box,'button','実行準備の前に計画を照合');
   const state=add(box,'p','計画作成後に設定や仕様が変わっていないか確認します。');
+  const history=add(box,'button','登録済みの工程記録を確認');
   const result=add(box,'section','');
+  const records=add(box,'section','');
+  history.onclick=async()=>{
+    history.disabled=true;
+    records.replaceChildren();const state=add(records,'p','実行記録を照合中…');
+    const id=encodeURIComponent(requestId);
+    const read=async action=>{
+      const response=await fetch('/api/task-plans/v3/'+id+'/'+action,{cache:'no-store',signal:AbortSignal.timeout(30000)});
+      if(!response.ok)throw Error();
+      return response.json();
+    };
+    try{
+      const contract=await read('status');
+      if(contract.schema!=='negi-task-authoring/3'||contract.id!==requestId||contract.officialReceiptSha256!==receiptSha256||
+        contract.planningReceipt?.projectId!==projectId||contract.planningReceipt.requestId!==requestId||
+        contract.phase!=='registered'||!contract.configSha256)throw Error();
+      const activity=await read('activity');
+      if(activity.schema!=='negi-task3-activity/1'||activity.id!==requestId||activity.configSha256!==contract.configSha256||
+        !Array.isArray(activity.steps)||!activity.steps.length)throw Error();
+      const labels={completed:'完了',waiting:'未着手',failed:'失敗',interrupted:'中断','needs-reconciliation':'終了未確認'};
+      const events={claimed:'開始要求を記録','process-bound':'プロセス起動','turn-requesting':'モデルへの要求直前',
+        'turn-acknowledged':'モデル作業の受付を確認','result-observed':'結果を受信・確定待ち'};
+      const list=add(records,'ol','');
+      for(const step of activity.steps){
+        if(!Object.hasOwn(labels,step.status)||!Array.isArray(step.events))throw Error();
+        const last=step.events.at(-1)?.kind;
+        const detail=Object.hasOwn(events,last)?' ／ '+events[last]:'';
+        add(list,'li',step.id+' ／ '+step.approved.model+' ／ '+labels[step.status]+detail);
+      }
+      const done=activity.steps.filter(step=>step.status==='completed').length;
+      state.textContent='保存済みの工程記録　'+activity.steps.length+'工程中'+done+'工程完了。現在の稼働状況と再開の可否は実行画面で確認してください。';
+      add(records,'a','実行画面で詳細を確認').href='/task-plans/v3?id='+id+'#t3-activity';
+    }catch{
+      records.replaceChildren();add(records,'p','登録済みの工程記録を確認できません。実行中の場合は再送せず、時間をおいて確認してください。');
+    }finally{history.disabled=false;}
+  };
   button.onclick=async()=>{
     button.disabled=true;result.replaceChildren();state.textContent='照合中…';
     try{
@@ -516,7 +552,10 @@ async function load(){
       add(box,'p','目的　'+r.goal+'\\n対象外　'+r.later+'\\n受入条件　'+r.success);
       const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:'計画受付を照合中',closed:'計画受付終了'};
       add(box,'small','依頼ID　'+r.taskId+'\\n'+state[r.state]+'　受付期限 '+new Date(r.expiresAt).toLocaleString());
-      if(r.planningId) add(box,'p','計画ID　'+r.planningId+'　'+(r.phase||'未確認・再送禁止'));
+      if(r.planningId){
+        const phase={completed:'計画作成済み',failed:'計画作成失敗',interrupted:'計画作成中断','not-sent':'計画未送信'};
+        add(box,'p','計画ID　'+r.planningId+'　'+(phase[r.phase]||r.phase||'未確認・再送禁止'));
+      }
       offerPanel(box,r,peer,authority);
       if(r.transfer)handoff(box,r,authority,transferReceipts);
       if(r.state==='planning' && missing.includes(r.planningId)){

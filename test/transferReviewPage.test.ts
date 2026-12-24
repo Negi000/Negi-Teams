@@ -19,7 +19,7 @@ test("development page confirms the selected step and sends only review pins",as
   const transfer={version:2,phase:"received",from:{host:"pi",agent:"codex"},to:{host:"win",agent:"codex"},
     completed:["inspect"],next:"edit",checkpoint:"current",
     review:{path:"src/b",ticket:"ticket",expires:Date.now()+60000,before:"before",after:"after"}};
-  const row={project:"walk",agent:"navi",state:"closed",revision:1,taskId:"task",goal:"<script>",transfer};
+  const row={project:"walk",agent:"navi",state:"closed",planningId:"plan",phase:"completed",revision:1,taskId:"task",goal:"<script>",transfer};
   let confirmed=false,posts=0;
   const fetch=async(url:string,options?:{body:string})=>{
     if(options){
@@ -37,6 +37,7 @@ test("development page confirms the selected step and sends only review pins",as
   };
   const script=developmentPage.split("<script>")[1].split("</script>")[0];
   await runInNewContext(script,{document,fetch,confirm});
+  assert.ok(elements.some(e=>e.textContent==="計画ID　plan　計画作成済み"));
   const field=elements.find(e=>e.tag==="input")!,button=elements.find(e=>e.textContent==="この工程だけ再開を許可")!;
   assert.ok(button.disabled);
   field.value="bad";field.oninput!();assert.ok(button.disabled);
@@ -191,4 +192,46 @@ test("official review distinguishes a missing GitHub destination from an unverif
     assert.match(text,githubUrl?/example\/trial.git（接続・書き込み権限は未確認）/:/GitHub送信先を確認できません/);
     assert.match(text,/実行準備をプレビュー/);
   }
+});
+
+test("official plan reads saved steps without preparing, approving or starting again",async()=>{
+  const script=developmentPage.split("<script>")[1].split("</script>")[0];
+  const plan={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};
+  const contract={schema:"negi-task-authoring/3",phase:"registered",id:plan.requestId,planningReceipt:plan,
+    officialReceiptSha256:plan.receiptSha256,configSha256:"b".repeat(64)};
+  const activity={schema:"negi-task3-activity/1",id:plan.requestId,configSha256:contract.configSha256,steps:[
+    {id:"inspect",approved:{model:"Sol"},status:"needs-reconciliation",events:[{kind:"turn-acknowledged"}]},
+    {id:"edit",approved:{model:"Sol"},status:"waiting",events:[]}]};
+  const paths:string[]=[],main:any={children:[]};
+  const panel=runInNewContext(script.slice(script.indexOf("function officialPanel"),script.indexOf("async function load()"))+";officialPanel",{
+    main,AbortSignal,
+    add:(parent:any,tag:string,textContent:string)=>{
+      const el={tag,textContent,children:[],replaceChildren(){this.children=[];}};
+      parent.children.push(el);return el;
+    },
+    fetch:async(url:string,options:{method?:string})=>{
+      assert.equal(options.method??"GET","GET");
+      paths.push(url);
+      return {ok:true,json:async()=>url.endsWith("/status")?contract:activity};
+    }
+  });
+  panel(plan);
+  const button=main.children[0].children.find((x:any)=>x.textContent==="登録済みの工程記録を確認");
+  await button.onclick();
+  const root="/api/task-plans/v3/"+plan.requestId;
+  assert.deepEqual(paths,[root+"/status",root+"/activity"]);
+  assert.match(JSON.stringify(main),/inspect ／ Sol ／ 終了未確認 ／ モデル作業の受付を確認/);
+  assert.match(JSON.stringify(main),/edit ／ Sol ／ 未着手/);
+  activity.steps[0].status="completed";
+  activity.steps[0].events.push({kind:"completed"});
+  await button.onclick();
+  assert.match(JSON.stringify(main),/2工程中1工程完了/);
+  assert.match(JSON.stringify(main),/#t3-activity/);
+  activity.configSha256="c".repeat(64);
+  await button.onclick();
+  assert.doesNotMatch(JSON.stringify(main),/工程中|#t3-activity/);
+  assert.match(JSON.stringify(main),/記録を確認できません/);
+  contract.officialReceiptSha256="d".repeat(64);
+  await button.onclick();
+  assert.equal(paths.at(-1),root+"/status");
 });
