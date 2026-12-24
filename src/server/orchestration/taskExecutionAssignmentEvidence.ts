@@ -70,7 +70,11 @@ export function assertTask3PlannerEvidence(preview: Task3AssignmentPreparation,
   const evidence = JSON.parse(bytes.plannerEvidenceRef.toString("utf8")); assertExecutionContractDataBudget(evidence);
   const hash = (value: Buffer) => createHash("sha256").update(value).digest("hex");
   const independent = evidence.schema === "negi-task3-planner-evidence/2";
-  if (independent) check(typeof evidence.sourceProofRef === "string" &&
+  if ("kind" in planner) {
+    check(independent && planner.requestId===pinned.requestId &&
+      evidence.sourceProofRef==="official-plan:"+pinned.requestId+"#sha256="+planner.receiptSha256,
+      "official source proof differs");
+  } else if (independent) check(typeof evidence.sourceProofRef === "string" &&
     new RegExp("^task3-planner:" + pinned.requestId + "#sha256=[0-9a-f]{64}$").test(evidence.sourceProofRef), "source proof reference differs");
   const expected = { schema: independent ? "negi-task3-planner-evidence/2" : "negi-task3-planner-evidence/1", runId: pinned.assignment.runId, projectId: pinned.assignment.projectId,
     configuration: pinned.assignment.configuration, settingsSource: pinned.assignment.settingsSource, planner,
@@ -79,7 +83,7 @@ export function assertTask3PlannerEvidence(preview: Task3AssignmentPreparation,
   check(isDeepStrictEqual(evidence, expected), "new planner evidence differs; legacy receipts cannot substitute");
 }
 
-export function assertTask3PlannerPreparedSource(assignment: SourcedExecutionAssignment, data: Task3PlannerSourceData,
+export function assertTask3PlannerPreparedSource(assignment: SourcedExecutionAssignment, data: Task3PlannerSourceData | import("./task3PreparationInputs.ts").OfficialPreparationSource["receipt"]["data"],
   bytes: { planRef: Buffer; proposalRef: Buffer }) {
   const { evidenceRef: ignored, ...origin } = assignment.planner;
   check(data.runId === assignment.runId && data.projectId === assignment.projectId && data.baseSha === assignment.baseSha &&

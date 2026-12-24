@@ -33,6 +33,17 @@ async function body(req: IncomingMessage, limit=80_000): Promise<unknown> {
 function sameOrigin(req: IncomingMessage) {
   try { const origin = new URL(String(req.headers.origin)); return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host; } catch { return false; }
 }
+type DevelopmentServices = {
+  pair?:import("./task3Pair.ts").Task3Pair;
+  official?:import("./task3OfficialReview.ts").OfficialReview;
+};
+
+// A standalone review or receiving endpoint has no planner or execution host.
+export function createTask3DevelopmentHttp(auth:AuthConfig,services:DevelopmentServices){
+  return createTask3PlanningHttp(null,auth,undefined,undefined,undefined,undefined,
+    undefined,undefined,undefined,services);
+}
+
 /** Only fixed authenticated routes. A browser selects registered IDs and text;
  * paths, provider settings, proof bytes and launch commands stay host-owned. */
 export function createTask3PlanningHttp(service: Service | null, auth: AuthConfig, progress?: (draftId: string) => Promise<Task3MobileProgressDetail>,
@@ -40,7 +51,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  pair?:import("./task3Pair.ts").Task3Pair,official?:import("./task3OfficialReview.ts").OfficialReview) {
+  {pair,official}:DevelopmentServices={}) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -89,11 +100,12 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     // Only the destination's authenticated local UI can inspect registered file contents.
     const operator=isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
       !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-"));
-    if(url.pathname===root+"/development/official-review"){
-      if(!operator||!official)json(res,404,{});
+    if(url.pathname===root+"/development/official-review"||url.pathname===root+"/development/official-preview"){
+      const action=url.pathname.endsWith("/official-preview")?official?.preview:official?.review;
+      if(!operator||!action)json(res,404,{});
       else if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});
-      else try{json(res,200,await official.review(await body(req,2048)));}
+      else try{json(res,200,await action(await body(req,2048)));}
       catch{json(res,409,{error:"署名・設定・仕様・基準コミットの一致を確認できません。"});}
       return true;
     }

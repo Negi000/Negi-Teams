@@ -406,6 +406,23 @@ function officialPanel(plan){
       const list=add(result,'ol','');
       for(const step of r.implementationPlan)add(list,'li',step);
       add(result,'small','署名付き記録　'+receiptSha256);
+      if(r.canPrepare){
+        const preview=add(result,'button','実行準備をプレビュー');
+        preview.onclick=async()=>{
+          button.disabled=preview.disabled=true;
+          try{
+            const response=await fetch(api+'/official-preview',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({projectId,requestId,receiptSha256})});
+            if(!response.ok)throw Error();
+            const p=await response.json();
+            if(p.projectId!==projectId||p.requestId!==requestId||p.receiptSha256!==receiptSha256||p.executionAuthorized!==false)throw Error();
+            add(result,'p','担当　'+p.roles.join('、'));
+            add(result,'small','準備内容のハッシュ　'+p.preparationSha256);
+            state.textContent='準備内容を確認できます。実行は未承認です。';
+          }catch{state.textContent='準備できません。依頼、設定、仕様と作業状態を再確認してください。';}
+          finally{button.disabled=false;}
+        };
+      }
       state.textContent='計画・設定・仕様・基準コミットが一致しました。実行は未承認です。';
     }catch{result.replaceChildren();state.textContent='照合できません。設定、仕様、作業状態と依頼の最新版を確認してください。';}
     finally{button.disabled=false;}

@@ -42,7 +42,21 @@ async function retained(root: string, name: string, maximum = 400_000) {
     await readTaskArtifactRef(root, reference, maximum); return reference;
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 }
-type Original = Awaited<ReturnType<Task3PlannerSourceProvenance["savedSource"]>>;
+type Resident = Awaited<ReturnType<Task3PlannerSourceProvenance["savedSource"]>>;
+export type OfficialPreparationSource = {
+  project:Resident["project"]; inputSchema:"negi-official-plan/1";
+  receipt:{id:string;at:string;data:Pick<Resident["receipt"]["data"],
+    "projectId"|"projectExecutionId"|"baseSha"|"runId"|"settingsSource"|"argumentsJson"|"planSha256"> &
+    {planner:Omit<import("./executionAssignment.ts").OfficialAssignmentPlanner,"evidenceRef">}};
+};
+type Original = Resident | OfficialPreparationSource;
+function boundSource(original:Original,reference:string){
+  if(original.inputSchema==="negi-official-plan/1"){
+    const {id,data}=original.receipt;
+    return data.planner.requestId===id && reference==="official-plan:"+id+"#sha256="+data.planner.receiptSha256;
+  }
+  return original.inputSchema==="negi-task3-planner-input/2" && reference.startsWith("task3-planner:");
+}
 function registration(original: Original, current: ProjectConfiguration) {
   const data = original.receipt.data, project = current.projects.find(row => row.id === data.projectId && row.executionId === data.projectExecutionId);
   check(project && project.preview.hash === original.project.preview.hash, "project differs from original planner registration"); return project;
@@ -60,7 +74,7 @@ function document(original: Original, source: VaultTaskContract, current: Projec
 }
 export class Task3PreparationInputs {
   readonly root: string;
-  constructor(private readonly options: { configuration: LocalProjectConfiguration; planner: Task3PlannerSourceProvenance }) {
+  constructor(private readonly options: { configuration: LocalProjectConfiguration; planner: {savedSource(reference:string):Promise<Original>} }) {
     this.options = Object.freeze({ ...options });
     this.root = join(options.configuration.setup.root, "authoring", "task3-preparations", "inputs");
   }
@@ -70,7 +84,7 @@ export class Task3PreparationInputs {
   async stage(sourceProofRef: string, configurationHash: string, taskOverrides: TaskExecutionOverride[] = []): Promise<Task3PreparationRequest> {
     assertExecutionContractDataBudget([sourceProofRef, configurationHash, taskOverrides]); const overrides = structuredClone(taskOverrides);
     const original = await this.options.planner.savedSource(sourceProofRef), data = original.receipt.data;
-    check(original.inputSchema === "negi-task3-planner-input/2", "project-bound planning input required for new preparation");
+    check(boundSource(original,sourceProofRef), "project-bound planning input required for new preparation");
     await directory(this.root);
     return withTaskAuthoringWriter(this.root, () => this.options.configuration.withSavedExecutionSettings(
       { configurationHash, projectId: data.projectId, source: data.settingsSource }, async (saved, current) => {
@@ -138,7 +152,7 @@ export class Task3PreparationInputs {
     const evidence = JSON.parse(bytes.plannerEvidenceRef.toString("utf8"));
     check(evidence.schema === "negi-task3-planner-evidence/2", "independent planner source missing");
     const original = await this.options.planner.savedSource(evidence.sourceProofRef), project = registration(original, current), settings = project.preview.settings;
-    check(original.inputSchema === "negi-task3-planner-input/2", "project-bound planning input required for fresh execution authority");
+    check(boundSource(original,evidence.sourceProofRef), "project-bound planning input required for fresh execution authority");
     const verifyBase = async () => {
       if (mode === "execution") await task3GitBaseTree(settings.repository, original.receipt.data.baseSha);
       else await task3PlannerBaseline(settings.repository, original.receipt.data.baseSha);

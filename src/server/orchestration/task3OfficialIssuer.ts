@@ -1,5 +1,6 @@
 // Host-only planning authority. The structured answer is never a dynamic tool
 // call, browser approval, execution assignment or permission to change files.
+import { resolveExecutionSettings } from "./executionSettings.ts";
 import { createHash } from "node:crypto";
 import { HumanReviewProofStore } from "./humanReviewProof.ts";
 import { createOfficialObservationSigner, type Observation } from "./officialPlanEvidence.ts";
@@ -48,7 +49,7 @@ export class Task3OfficialIssuer {
         row.runId===requestId && row.verificationRef===null && Object.keys(row.data).join()==="payload");
       const text=row.data.payload;
       check(typeof text==="string" && hash(text)===row.artifactSha256 && (payload===undefined || text===payload));
-      return {value:JSON.parse(text),sha256:hash(saved.bytes)};
+      return {at:row.at,value:JSON.parse(text),sha256:hash(saved.bytes)};
     });
   }
 
@@ -134,6 +135,28 @@ export class Task3OfficialIssuer {
       executionAuthorized:false as const};
   }
 
+  async preparationSource(projectId:string,requestId:string,receiptSha256:string) {
+    const review=await this.reviewForPreparation(projectId,requestId,receiptSha256);
+    const {source,plan,at}=await this.verified(projectId,requestId);
+    const intent=await this.requests.read(requestId);
+    check(intent && intent.choice.projectId===projectId && plan.receiptSha256===receiptSha256);
+    return this.configuration.withSavedExecutionSettings(intent.choice,async(saved,current)=>{
+      const project=current.projects.find(p=>p.id===projectId);
+      const resolved=resolveExecutionSettings(saved.settings,projectId);
+      const binding=[...resolved.sources.project,...resolved.sources.global].find(b=>b.role.id===resolved.planner.id);
+      check(project && current.hash===intent.choice.configurationHash && binding && binding.profile.hash===source.profileHash);
+      const original={
+        project,inputSchema:"negi-official-plan/1",receipt:{id:requestId,at,data:{
+          runId:"task-"+requestId,projectId,projectExecutionId:project.executionId,baseSha:review.baseSha,
+          settingsSource:saved.source,argumentsJson:canonicalTaskBindingJson(plan.proposal),planSha256:source.planSha256,
+          planner:{kind:"official-plan",requestId,receiptSha256,role:binding.role,
+            profileHash:binding.profile.hash,inputDigest:String(source.inputDigest)}
+        }}
+      } satisfies import("./task3PreparationInputs.ts").OfficialPreparationSource;
+      return {original,configurationHash:current.hash};
+    });
+  }
+
   private async verified(projectId:string,requestId:string) {
     const pin=await this.record(requestId,pinCase), plan=await this.record(requestId,planCase);
     const {candidate,schema,pinSha256}=plan.value;
@@ -149,7 +172,7 @@ export class Task3OfficialIssuer {
       hash(argumentsJson)===source.argumentsSha256);
     const proposal=readTaskPlannerProposal(JSON.parse(argumentsJson));
     check(canonicalTaskBindingJson(proposal)===argumentsJson && hash(proposal.task.implementationPlan.join("\n"))===source.planSha256);
-    return {source,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
+    return {source,at:plan.at,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
       executionAuthorized:false as const}};
   }
 }

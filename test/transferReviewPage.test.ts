@@ -80,19 +80,22 @@ test("accepted transfer requests only its pinned receipt and shows a blocked tar
 
 test("official review stays local, checks the selected receipt and does not authorize a start",async t=>{
   const {createServer}=await import("node:http");
-  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const {createTask3DevelopmentHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
   const row={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};
   let calls=0;
-  const handler=createTask3PlanningHttp(null,{token:"local"},undefined,undefined,undefined,undefined,
-    undefined,undefined,undefined,undefined,{
+  const handler=createTask3DevelopmentHttp({token:"local"},{official:{
       list:async()=>[{...row,title:"Walk"}],
+      preview:async input=>{
+        assert.deepEqual(input,row);
+        return {...row,executionAuthorized:false,roles:["worker"],preparationSha256:"e".repeat(64)};
+      },
       review:async input=>{
         calls++;
         assert.deepEqual(input,row);
         return {...row,executionAuthorized:false,allowedPaths:["a"],implementationPlan:["[edit] change"],
           model:"example",effort:"medium",settingsHash:"c".repeat(64),baseSha:"b".repeat(40),maxAttempts:1,timeLimitMinutes:10};
       }
-    });
+    }});
   const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
   await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
   t.after(()=>{server.close();});
@@ -108,4 +111,9 @@ test("official review stays local, checks the selected receipt and does not auth
   assert.equal(calls,0);
   assert.equal((await (await send()).json()).executionAuthorized,false);
   assert.equal((await send({},{receiptSha256:"d".repeat(64)})).status,409);
+  const preview=(extra={})=>fetch(api+"/official-preview",{method:"POST",headers:{...headers,...extra},body:JSON.stringify(row)});
+  assert.equal((await preview({cookie:""})).status,401);
+  assert.equal((await preview({origin:"https://other.invalid"})).status,403);
+  assert.equal((await preview({forwarded:"host=localhost"})).status,404);
+  assert.deepEqual((await (await preview()).json()).roles,["worker"]);
 });

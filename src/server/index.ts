@@ -414,14 +414,15 @@ let officialReview:import("./orchestration/task3OfficialReview.ts").OfficialRevi
 if(process.env.NEGI_T3_OFFICIAL_REVIEW){
   try{
     const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
-    officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW));
+    officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
+      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined);
   }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,handoffPair,officialReview);
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,official:officialReview});
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;

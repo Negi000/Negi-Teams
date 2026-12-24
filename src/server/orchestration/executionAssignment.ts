@@ -33,7 +33,12 @@ export interface ExecutionRoleBindingInput {
   id: string; version: number; scope: AssignmentScope; role: SettingVersionRef; profile: TypedExecutionProfile;
 }
 export interface ExecutionRoleBindingVersion extends ExecutionRoleBindingInput { schema: "negi-role-binding/2"; hash: string }
-export interface AssignmentPlannerProvenance {
+export interface OfficialAssignmentPlanner {
+  kind:"official-plan"; role:SettingVersionRef; requestId:string; receiptSha256:string;
+  inputDigest:string; profileHash:string; evidenceRef:string;
+}
+export type AssignmentPlannerProvenance = ResidentAssignmentPlanner | OfficialAssignmentPlanner;
+export interface ResidentAssignmentPlanner {
   role: SettingVersionRef; masterId: string; threadId: string; turnId: string; callId: string;
   workId: string; settingsSha256: string; turnRequestSha256: string; profileHash: string; evidenceRef: string;
 }
@@ -174,7 +179,14 @@ export function parseExecutionRoleBinding(value: unknown): ExecutionRoleBindingV
 }
 
 function planner(value: unknown): AssignmentPlannerProvenance {
-  const row = record(value); keys(row, ["role", "masterId", "threadId", "turnId", "callId", "workId", "settingsSha256", "turnRequestSha256", "profileHash", "evidenceRef"]);
+  const row = record(value);
+  if(row.kind==="official-plan"){
+    keys(row,["kind","role","requestId","receiptSha256","inputDigest","profileHash","evidenceRef"]);
+    check(typeof row.requestId==="string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.requestId),"invalid official request");
+    return {kind:"official-plan",role:ref(row.role),requestId:row.requestId,receiptSha256:digest(row.receiptSha256),
+      inputDigest:digest(row.inputDigest),profileHash:digest(row.profileHash),evidenceRef:label(row.evidenceRef,2048)};
+  }
+  keys(row, ["role", "masterId", "threadId", "turnId", "callId", "workId", "settingsSha256", "turnRequestSha256", "profileHash", "evidenceRef"]);
   check(typeof row.workId === "string" && /^master-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.workId), "planner work identity invalid");
   return { role: ref(row.role), masterId: token(row.masterId), threadId: label(row.threadId), turnId: label(row.turnId), callId: label(row.callId), workId: row.workId,
     settingsSha256: digest(row.settingsSha256), turnRequestSha256: digest(row.turnRequestSha256), profileHash: digest(row.profileHash), evidenceRef: label(row.evidenceRef, 2048) };

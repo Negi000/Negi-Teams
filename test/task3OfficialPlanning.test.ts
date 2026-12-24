@@ -192,12 +192,18 @@ Private vault body
     assert.deepEqual(await reopened.read(projectId,requestId),result);
     const review=()=>reopened.reviewForPreparation(projectId,requestId,result.receiptSha256);
     const ready=await review();
+    const prepare=()=>reopened.preparationSource(projectId,requestId,result.receiptSha256);
+    const {original}=await prepare();
+    assert.equal(original.receipt.data.planner.receiptSha256,result.receiptSha256);
+    assert.equal(original.receipt.data.planner.kind,"official-plan");
+    assert.deepEqual(JSON.parse(original.receipt.data.argumentsJson),result.proposal);
     assert.equal(ready.executionAuthorized,false);
     assert.deepEqual(ready.implementationPlan,preview.proposal.task.implementationPlan);
     assert.equal(ready.baseSha,base);
     await assert.rejects(reopened.reviewForPreparation(projectId,requestId,"0".repeat(64)));
     await writeFile(spec,source+"changed");
     await assert.rejects(review());
+    await assert.rejects(prepare());
     await writeFile(spec,source);
     git("commit","--allow-empty","-qm","changed baseline");
     await assert.rejects(review());

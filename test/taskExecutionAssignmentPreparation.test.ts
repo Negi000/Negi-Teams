@@ -293,3 +293,39 @@ test("configured source preparation closes Task overrides under current admissio
     assert.equal(newer.appliedToExecution, false);
   } finally { await f.close(); }
 });
+
+test("official plan preview binds its signed receipt without a dynamic tool or execution approval", {timeout:180_000}, async()=>{
+  const f=await fixture();
+  try{
+    const {Task3PreparationInputs}=await import("../src/server/orchestration/task3PreparationInputs.ts");
+    const {HumanReviewProofStore}=await import("../src/server/orchestration/humanReviewProof.ts");
+    const {canonicalTaskBindingJson}=await import("../src/server/orchestration/taskModelBinding.ts");
+    const {assertTask3PlannerEvidence,assertTask3PlannerPreparedSource}=await import("../src/server/orchestration/taskExecutionAssignmentEvidence.ts");
+    const current=(await f.configuration.current())!,project=current.projects[0],id=randomUUID();
+    const {role,profileHash}=f.typed.input.planner;
+    const receiptSha256=hash("signed plan"),ref="official-plan:"+id+"#sha256="+receiptSha256;
+    const task={...f.fields,implementationPlan:["Read the source","Update one document","Run its fixed check"]};
+    const data={projectId:project.id,projectExecutionId:project.executionId,baseSha:f.planner.baseSha,
+      runId:"task-"+id,settingsSource:f.saved.source,argumentsJson:canonicalTaskBindingJson({profile_id:project.executionId,task}),
+      planSha256:hash(task.implementationPlan.join("\n")),planner:{kind:"official-plan" as const,requestId:id,receiptSha256,
+      role,profileHash,inputDigest:hash("input")}};
+    const at=new Date().toISOString();
+    const inputs=new Task3PreparationInputs({configuration:f.configuration,planner:{async savedSource(){
+      return {project,inputSchema:"negi-official-plan/1",receipt:{id,at,data}};
+    }}});
+    const store=await TaskExecutionAssignmentPreparation.open(f.configuration,{
+      verifyInputs:inputs.verifyInputs,async verifyPlanner(preview,bytes){
+        assertTask3PlannerEvidence(preview,bytes);
+        assertTask3PlannerPreparedSource(preview.assignment,data,bytes);
+      }
+    });
+    await HumanReviewProofStore.open(join(f.configuration.setup.root,"knowledge"));
+    await assert.rejects(inputs.stage("task3-planner:"+id+"#sha256="+receiptSha256,current.hash),/project-bound/);
+    const request=await inputs.stage(ref,current.hash);
+    const preview=await store.preview(request);
+    assert.equal(preview.requestId,id);
+    assert.ok("kind" in preview.assignment.planner);
+    assert.equal(preview.assignment.planner.receiptSha256,receiptSha256);
+    assert.ok(!(await readdir(store.root)).includes(id+".json"));
+  }finally{await f.close();}
+});

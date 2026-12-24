@@ -123,7 +123,7 @@ async function save(path: string, value: unknown): Promise<void> {
     if (!isDeepStrictEqual(await json(path), value)) throw new Error("Task authoring write conflicts with previous evidence"); }
 }
 export type TaskContractDocumentDraft = Pick<Draft, "id" | "createdAt" | "fields" | "baseSha" | "sources" | "decomposition" | "integrationBase" | "integrationResolution"> &
-  { origin: Pick<Draft["origin"], "masterId" | "threadId" | "turnId" | "callId"> };
+  { origin: Pick<Draft["origin"], "masterId" | "threadId" | "turnId" | "callId"> | { kind:"official-plan";requestId:string;receiptSha256:string } };
 type TaskContractDocumentProfile = { project: string; config: Pick<VaultRunConfig, "verification" | "taskMode"> };
 export function renderTaskContractMarkdown(draft: TaskContractDocumentDraft, profile: TaskContractDocumentProfile, requestId: string): string {
   const f = draft.fields, body = { objective: f.objective, in_scope: f.inScope, out_of_scope: f.outOfScope,
@@ -135,7 +135,7 @@ export function renderTaskContractMarkdown(draft: TaskContractDocumentDraft, pro
   return "---\n" + Object.entries({ id: taskId, kind: "Task", project: profile.project, scope: "project", status: "active",
     version: "1", updated: draft.createdAt.slice(0, 10), sensitivity: "local", approval_ref: `user:http-task-plan:${requestId}`,
     ...(profile.config.taskMode?{task_class:profile.config.taskMode}:{}) })
-    .map(([k,v]) => scalar(k,v)).join("") + "source_refs:\n" + [`master:${draft.origin.masterId}:${draft.origin.threadId}:${draft.origin.turnId}:${draft.origin.callId}`]
+    .map(([k,v]) => scalar(k,v)).join("") + "source_refs:\n" + ["kind" in draft.origin ? `official-plan:${draft.origin.requestId}:${draft.origin.receiptSha256}` : `master:${draft.origin.masterId}:${draft.origin.threadId}:${draft.origin.turnId}:${draft.origin.callId}`]
     .map(v => "  - " + JSON.stringify(v) + "\n").join("") + "depends_on:\n" + draft.sources.map(s => "  - " + JSON.stringify(s.id) + "\n").join("") +
     "---\n# " + f.title.replace(/[\r\n]/g, " ") + "\n\n```negi-task-contract\n" + JSON.stringify(body, null, 2) + "\n```\n\n## 実行計画\n" +
     f.implementationPlan.map(v => "- " + v).join("\n") + "\n\n## 依存Task\n" +

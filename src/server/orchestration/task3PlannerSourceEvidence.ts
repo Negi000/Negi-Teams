@@ -8,7 +8,7 @@ import { assertExecutionContractDataBudget } from "./providerExecutionContract.t
 import { parseExecutionSettingsSource, type ExecutionSettingsSource } from "./sourcedExecutionAssignment.ts";
 import { readTaskPlannerProposal } from "./taskPlannerProposal.ts";
 import { canonicalTaskBindingHash } from "./taskModelBinding.ts";
-import type { AssignmentPlannerProvenance, SettingVersionRef } from "./executionAssignment.ts";
+import type { ResidentAssignmentPlanner, SettingVersionRef } from "./executionAssignment.ts";
 import { resolveExecutionSettings } from "./executionSettings.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
 import type { LivePlannerContext } from "./taskPlannerProvenance.ts";
@@ -18,7 +18,7 @@ export const TASK3_PLANNER_SOURCE_MAX_BYTES = 128_000;
 export interface Task3PlannerSourceData {
   runId: string; projectId: string; projectExecutionId: string;
   configuration: { version: number; hash: string }; settingsSource: ExecutionSettingsSource;
-  baseSha: string; planner: Omit<AssignmentPlannerProvenance, "evidenceRef">;
+  baseSha: string; planner: Omit<ResidentAssignmentPlanner, "evidenceRef">;
   observation: CodexDynamicCallObservation; accountRef: string;
   context: LivePlannerContext & { conversationSha256: string };
   argumentsJson: string; planSha256: string;
