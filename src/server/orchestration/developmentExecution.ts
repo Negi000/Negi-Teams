@@ -28,48 +28,75 @@ export type DevelopmentPin = {
   generation: number;
 };
 
+export type LocalPlan = {goal:string;later:string;success:string;selectionId:string};
+
 // The preview is short lived and process-local. Only the consumed generation is durable.
 // A restart invalidates previews, never dispatches work, and keeps the signed workflow journal.
 export class DevelopmentExecution {
-  private previews = new Map<string, { identity: string; expires: number }>();
+  private previews = new Map<string, { identity: string; expires: number; singleStep:boolean }>();
   private store: () => Participants | undefined;
   private planner: Pick<Task3PlanningService, "authorityId" | "status" | "originalRequest">;
   private clock: () => number;
+  private readonly official?:import("./task3OfficialIssuer.ts").Task3OfficialIssuer["executionOrigin"];
 
   constructor(
     store: () => Participants | undefined,
     planner: DevelopmentExecution["planner"],
     clock = Date.now,
+    official?:DevelopmentExecution["official"],
   ) {
     this.store = store;
     this.planner = planner;
     this.clock = clock;
+    this.official=official;
   }
 
   private async resolve(view: Task3AuthoringView) {
     const receipt = view.planningReceipt;
-    if (!receipt) return null;
-    const text = await this.planner.originalRequest(receipt.projectId, receipt.requestId);
+    if (!receipt) {
+      requireMatch(!view.officialReceiptSha256);
+      return null;
+    }
     const store = this.store();
-    let row = store?.executionSource(receipt.requestId);
-    if (!row && !text.startsWith(developmentPrefix)) return null;
-    requireMatch(
-      store &&
-        row &&
-        row.project === receipt.projectId &&
-        row.authority === (await this.planner.authorityId()) &&
-        text === developmentText(String(row.taskId), Number(row.revision), row),
-    );
-    const status = await this.planner.status(receipt.requestId);
-    requireMatch(
-      status?.phase === "completed" &&
-        status.projectId === receipt.projectId &&
-        status.requestId === receipt.requestId &&
-        status.draftIds.includes(view.id),
-    );
-    if (row.state === "planning") {
-      store.recordDevelopment(String(row.authority), status);
-      row = store.executionSource(receipt.requestId);
+    let row:Record<string,unknown>|undefined=store?.executionSource(receipt.requestId);
+    let local:LocalPlan|undefined;
+    if(view.officialReceiptSha256){
+      requireMatch(this.official && store && view.id===receipt.requestId);
+      const origin=await this.official(receipt.projectId,receipt.requestId,view.officialReceiptSha256);
+      const authority=await this.planner.authorityId();
+      if(origin.text.startsWith(developmentPrefix)){
+        // Never relabel a participant's signed request as local work.
+        requireMatch(row && origin.authority===authority && row.authority===authority &&
+          row.project===receipt.projectId && origin.text===developmentText(String(row.taskId),Number(row.revision),row));
+        if(row.state==="planning"){
+          store.recordDevelopment(authority,{...receipt,phase:"completed"});
+          row=store.executionSource(receipt.requestId);
+        }
+      }else{
+        local={goal:view.objective,later:view.scope.out.join("／"),success:view.acceptance.join("／"),
+          selectionId:"official-plan:"+view.officialReceiptSha256};
+        if(row){
+          requireMatch(row.taskId===view.id && row.project===receipt.projectId && row.authority===authority &&
+            row.epoch==="local-owner" && row.revision===1 && row.selectionId===local.selectionId &&
+            row.goal===local.goal && row.later===local.later && row.success===local.success);
+          local=undefined;
+        }else{
+          row={...local,taskId:view.id,project:receipt.projectId,revision:1,authority,
+            generation:0,state:"closed",phase:"completed"};
+        }
+      }
+    }else{
+      const text=await this.planner.originalRequest(receipt.projectId,receipt.requestId);
+      if(!row && !text.startsWith(developmentPrefix))return null;
+      requireMatch(store && row && row.project===receipt.projectId && row.authority===await this.planner.authorityId() &&
+        text===developmentText(String(row.taskId),Number(row.revision),row));
+      const status=await this.planner.status(receipt.requestId);
+      requireMatch(status?.phase==="completed" && status.projectId===receipt.projectId &&
+        status.requestId===receipt.requestId && status.draftIds.includes(view.id));
+      if(row.state==="planning"){
+        store.recordDevelopment(String(row.authority),status);
+        row=store.executionSource(receipt.requestId);
+      }
     }
     requireMatch(row && row.phase === "completed" && row.state === "closed");
     requireMatch(
@@ -101,6 +128,7 @@ export class DevelopmentExecution {
     store.assertLocalExecution(pin.taskId);
     const summary = {
       ...pin,
+      ...(local?{shareOnStart:true}:{}),
       operation: "isolated-worktree",
       executionBudgetMicros: 0,
       paths: view.scope.allowedPaths,
@@ -111,19 +139,20 @@ export class DevelopmentExecution {
       later: row.later,
       success: row.success,
     };
-    return { store, pin, summary, identity: JSON.stringify(summary) };
+    return { store, pin, local, summary, identity: JSON.stringify(summary) };
   }
 
-  async preview(view: Task3AuthoringView, config: string) {
+  async preview(view: Task3AuthoringView, config: string, singleStep=false) {
     requireMatch(view.configSha256 === config);
     const source = await this.resolve(view);
+    if(singleStep)requireMatch(source);
     if (!source) return { formal: false as const };
     const token = randomBytes(32).toString("hex"),
       expires = this.clock() + 300_000;
     for (const [key, p] of this.previews) if (p.expires <= this.clock()) this.previews.delete(key);
     if (this.previews.size >= 128) this.previews.delete(this.previews.keys().next().value!);
-    this.previews.set(token, { identity: source.identity, expires });
-    return { formal: true as const, token, expires, summary: source.summary };
+    this.previews.set(token, { identity: source.identity, expires,singleStep });
+    return { formal: true as const, token, expires, ...(singleStep?{singleStep:true}:{}), summary: source.summary };
   }
 
   async authorize(view: Task3AuthoringView, token: string) {
@@ -133,9 +162,10 @@ export class DevelopmentExecution {
     requireMatch(preview && preview.identity === source.identity && this.clock() < preview.expires);
     return {
       config: source.pin.config,
+      singleStep:preview.singleStep,
       consume: () => {
         requireMatch(this.previews.delete(token) && this.clock() < preview.expires);
-        source.store.consumeExecution(source.pin);
+        source.store.consumeExecution(source.pin,source.local);
       },
     };
   }

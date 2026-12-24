@@ -200,7 +200,7 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       }
       return true;
     }
-    const target = /^\/api\/task-plans\/v3\/([^/]+)\/(status|detail|operation|prepare-preview|prepare-confirm|approval-preview|confirm|register|execution|activity|live-output|trial-evidence|start-preview|pause|start|stop|reconcile|verify|accept|apply-preview|apply|undo-preview|undo|application-recovery-preview|application-recovery-confirm)$/.exec(url.pathname);
+    const target = /^\/api\/task-plans\/v3\/([^/]+)\/(status|detail|operation|prepare-preview|prepare-confirm|approval-preview|confirm|register|execution|activity|live-output|trial-evidence|start-preview|step-preview|pause|start|stop|reconcile|verify|accept|apply-preview|apply|undo-preview|undo|application-recovery-preview|application-recovery-confirm)$/.exec(url.pathname);
     if (!target || !UUID.test(target[1]!) || url.search && target[2] !== "activity") { json(res, 404, { error: "契約案がありません。" }); return true; }
     const operation = target[2]!, draftId = target[1]!;
     if (operation === "operation") {
@@ -264,7 +264,7 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       catch { json(res, 409, { error: "署名済みの実行記録を確認できません。時間をおいて再取得してください。" }); }
       return true;
     }
-    if (operation === "execution" || operation === "start-preview" || operation === "pause" || Object.hasOwn(resultActions, operation)) {
+    if (operation === "execution" || operation === "start-preview" || operation === "step-preview" || operation === "pause" || Object.hasOwn(resultActions, operation)) {
       if (req.method !== (operation === "execution" ? "GET" : "POST")) {
         json(res, 405, { error: "この操作は対応していません。" }); return true;
       }
@@ -276,17 +276,20 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
           json(res, 200, withDecision(await execution.status(draftId)));
         } else {
           const expected = await body(req, true);
+          if(!development && (operation==="start-preview"||operation==="start") &&
+            (await service.status(draftId)).officialReceiptSha256)throw Error("Official start gate unavailable");
           if (operation === "pause") {
             if (!execution.pause) throw Error("Pause unavailable");
             json(res,202,execution.pause(draftId,expected));
-          } else if (operation === "start-preview") {
+          } else if (operation === "start-preview" || operation==="step-preview") {
+            if(operation==="step-preview" && !development)throw Error("Formal approval required");
             const saved = await execution.status(draftId, undefined, false);
             if (saved.id !== draftId || !saved.canStart || saved.configSha256 !== expected)
               throw Error("Task is not startable");
-            json(res,200,development ? await development.preview(await service.status(draftId),expected) : {formal:false});
+            json(res,200,development ? await development.preview(await service.status(draftId),expected,operation==="step-preview") : {formal:false});
           } else if (operation === "start" && development) {
             const approval = await development.authorize(await service.status(draftId),expected);
-            json(res,202,await execution.start(draftId,approval.config,approval.consume));
+            json(res,202,await execution.start(draftId,approval.config,approval.consume,approval.singleStep));
           } else {
             const method = resultActions[operation as keyof typeof resultActions];
             json(res, method === "start" || method === "stop" || method === "verify" ? 202 : 200, await execution[method](draftId, expected));

@@ -448,6 +448,8 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
         executionNotice.textContent+=" "+nativeProgressLabels[progress.phase];
         if(progress.processExitConfirmed===true)executionNotice.textContent+=" 元のWindowsプロセスの終了を確認しました。";
       }
+      if(execution?.canStart && !mobile && view.officialReceiptSha256 && view.planningReceipt)
+        makeButton("次の1工程だけ実行",()=>postExecution("start",view.configSha256,202,{},true),true).disabled=disabled;
       if(execution?.canStart)makeButton(execution.resumable?"次の工程から再開":"実行を開始",startExecution,true).disabled=disabled;
       else if(!mobile&&execution?.phase==="ready"&&(!startHold||startHold.startsWith("connection-"))){const link=document.createElement("a");link.href="/codex-connection";link.className="md-tonal";link.textContent="Codex接続を確認";actions.append(link);}
       if(!mobile&&execution?.resumable&&view.planningReceipt){
@@ -850,22 +852,24 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     }finally{endPost();}
   }
   function startExecution(){if(execution?.canStart)void postExecution("start",view.configSha256,202);}
-  async function postExecution(action,expectedHash,statusCode,fields={}){
+  async function postExecution(action,expectedHash,statusCode,fields={},singleStep=false){
     const stopping=action==="stop";
     if(view?.phase!=="registered"||!hashPresent(expectedHash)||(stopping&&pendingStop&&stopIdentity(execution)!=="same")||!beginPost(stopping,action))return;
     if(stopping)trackStop({configSha256:view.configSha256,stopSha256:expectedHash,
       observationId:hashPresent(execution?.stopObservationId)?execution.stopObservationId:null});
     try{
       if(action==="start"&&view.planningReceipt&&!mobile){
-        const review=await sendJson("start-preview",{expectedHash});
+        const review=await sendJson(singleStep?"step-preview":"start-preview",{expectedHash});
+        if(singleStep && (!review.value?.formal || review.value.singleStep!==true))throw Error("unavailable");
         if(review.status!==200||typeof review.value?.formal!=="boolean")throw Error("unavailable");
         if(review.value.formal){
           const s=review.value.summary;
           if(!hashPresent(review.value.token)||s.draftId!==id||s.config!==expectedHash||s.approval!==view.approvalSha256||
               s.planningId!==view.planningReceipt.requestId||s.project!==view.planningReceipt.projectId||
               s.executionBudgetMicros!==0||s.operation!=="isolated-worktree")throw Error("unavailable");
-          const question=[execution.resumable?"次の未実行工程から再開しますか？":"この正式依頼の隔離実行を承認しますか？",
+          const question=[singleStep?"次の1工程だけを実行して停止しますか？ 後続の工程は自動で開始しません。":execution.resumable?"次の未実行工程から再開しますか？":"この正式依頼の隔離実行を承認しますか？",
             s.project+" 第"+s.revision+"版 ／ "+s.taskId,
+            ...(s.shareOnStart?["開始時に目的・対象外・受入条件をTeamsの共有進捗に登録します。"]:[]),
             "隔離作業領域　"+s.draftId,"許可パス　"+s.paths.join("、"),
             "権限　"+s.policy.filesystem+" ／ 外部ネットワーク禁止",
             "Codex サブスク使用 ／ 追加API予算 0 ／ 制限 "+s.limits.timeLimitMinutes+"分",

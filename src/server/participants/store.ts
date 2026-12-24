@@ -340,9 +340,18 @@ export class Participants {
     return this.atomic(()=>resumeTransfer(this.db,taskId,evidence,a));
   }
 
-  consumeExecution(pin:DevelopmentPin) {
+  consumeExecution(pin:DevelopmentPin,local?:import("../orchestration/developmentExecution.ts").LocalPlan) {
     this.atomic(()=>{
       this.assertLocalExecution(pin.taskId);
+      if(local){
+        if(pin.taskId!==pin.planningId || pin.draftId!==pin.planningId || pin.generation!==0 || pin.revision!==1 ||
+          !/^official-plan:[a-f0-9]{64}$/.test(local.selectionId))throw new Fault(409,"execution_changed");
+        this.db.prepare(`INSERT INTO developmentRequests
+          (taskId,project,agent,epoch,submissionId,revision,goal,later,success,state,expiresAt,planningId,authority,selectionId,phase)
+          VALUES(?,?,'端末管理者','local-owner',?,1,?,?,?,'closed',?,?,?,?,'completed')`)
+          .run(pin.taskId,pin.project,pin.planningId,local.goal,local.later,local.success,this.clock(),
+            pin.planningId,pin.authority,local.selectionId);
+      }
       const row=this.executionSource(pin.planningId);
       if (!row || row.taskId!==pin.taskId || row.project!==pin.project || row.authority!==pin.authority ||
         row.phase!=="completed" || row.state!=="closed" || row.revision!==pin.revision ||

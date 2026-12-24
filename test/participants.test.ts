@@ -899,7 +899,8 @@ test("formal start binds the original receipt, isolated policy, signed config an
   let canStart = false;
   const execution = {
     async status() { return {id,configSha256:config,canStart}; },
-    async start(draft: string, hash: string, consume?: () => void) {
+    async start(draft: string, hash: string, consume?: () => void, singleStep=false) {
+      assert.equal(singleStep,true);
       assert.equal(hash, config);
       assert.equal(draft, id);
       assert.ok(consume);
@@ -933,9 +934,10 @@ test("formal start binds the original receipt, isolated policy, signed config an
       body: JSON.stringify({ expectedHash }),
     });
   const preview = async () => {
-    const response = await post("start-preview");
+    const response = await post("step-preview");
     assert.equal(response.status, 200);
     const result = (await response.json()) as any;
+    assert.equal(result.singleStep,true);
     assert.equal(result.summary.taskId, task);
     assert.equal(result.summary.executionBudgetMicros, 0);
     return result.token;
@@ -1008,4 +1010,59 @@ test("formal start binds the original receipt, isolated policy, signed config an
     db.revoke("walk","navi");
     return "host";
   }},status),fault(401));
+});
+
+test("official local start creates one shared task only at consumption and fences stale starts",async t=>{
+  const {DevelopmentExecution,developmentPrefix}=await import("../src/server/orchestration/developmentExecution.ts");
+  const {randomUUID}=await import("node:crypto");
+  const {db,join,send}=fixture(t);
+  const id=randomUUID(),config="a".repeat(64),receipt="b".repeat(64);
+  const planner={authorityId:async()=>"local-planning",status:async()=>{throw Error("legacy status");},
+    originalRequest:async()=>{throw Error("legacy request");}};
+  let origin={authority:"official",text:"private local request"};
+  const gate=new DevelopmentExecution(()=>db,planner,Date.now,async(project,request,digest)=>{
+    assert.equal(project,"walk");assert.equal(request,id);assert.equal(digest,receipt);return origin;
+  });
+  const view={id,phase:"registered",registered:true,configSha256:config,approvalSha256:"c".repeat(64),
+    officialReceiptSha256:receipt,planningReceipt:{requestId:id,projectId:"walk"},
+    objective:"walk",scope:{allowedPaths:["mood.mjs"],out:["others"]},acceptance:["node verify.mjs"],
+    policy:{network:"denied",filesystem:"workspace-write"},roles:[{provider:"openai",adapter:"codex-app-server / test"}]} as unknown as import("../src/server/orchestration/task3Authoring.ts").Task3AuthoringView;
+  await assert.rejects(new DevelopmentExecution(()=>db,planner).preview(view,config));
+  await assert.rejects(gate.preview({...view,planningReceipt:undefined},config));
+  await assert.rejects(gate.preview({...view,officialReceiptSha256:"d".repeat(64)},config));
+  const preview=await gate.preview(view,config,true);
+  assert.ok(preview.formal && preview.singleStep && preview.summary.shareOnStart);
+  const other=await gate.preview(view,config);
+  assert.ok(other.formal);
+  const one=await gate.authorize(view,preview.token),two=await gate.authorize(view,other.token);
+  assert.equal(one.singleStep,true);
+  assert.equal(two.singleStep,false);
+  assert.equal(db.executionSource(id),undefined);
+  one.consume!();
+  assert.throws(()=>two.consume!());
+  assert.equal(db.listDevelopment().length,1);
+  assert.equal(db.executionSource(id)?.generation,1);
+  assert.equal(db.executionSource(id)?.config,config);
+  assert.ok(!JSON.stringify(db.listDevelopment()).includes("private local request"));
+  const resume=await gate.preview(view,config);
+  assert.ok(resume.formal && !resume.summary.shareOnStart);
+  (await gate.authorize(view,resume.token)).consume!();
+  assert.equal(db.executionSource(id)?.generation,2);
+  await assert.rejects(gate.preview({...view,objective:"changed"},config));
+  origin={authority:"official",text:developmentPrefix+"absent"};
+  await assert.rejects(gate.preview(view,config));
+  const task=String(send(join("navi"),"submitDevelopment","official",formal).taskId);
+  const claimed=db.claimDevelopment(task,"walk",1,"local-planning","choice");
+  const participant={...view,id:claimed.requestId,planningReceipt:{projectId:"walk",requestId:claimed.requestId}};
+  const formalGate=new DevelopmentExecution(()=>db,planner,Date.now,async()=>origin);
+  origin={authority:"other",text:claimed.text};
+  await assert.rejects(formalGate.preview(participant,config));
+  origin={authority:"local-planning",text:claimed.text+"changed"};
+  await assert.rejects(formalGate.preview(participant,config));
+  origin={authority:"local-planning",text:claimed.text};
+  const review=await formalGate.preview(participant,config);
+  assert.ok(review.formal && review.summary.taskId===task);
+  (await formalGate.authorize(participant,review.token)).consume!();
+  assert.equal(db.executionSource(claimed.requestId)?.agent,"navi");
+  assert.equal(db.listDevelopment().length,2);
 });

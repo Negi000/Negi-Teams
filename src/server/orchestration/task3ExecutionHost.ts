@@ -474,7 +474,7 @@ export class Task3ExecutionHost {
     })());
   }
 
-  async start(id: string, expectedHash: string, consume?: () => void): Promise<Task3ExecutionView> {
+  async start(id: string, expectedHash: string, consume?: () => void,singleStep=false): Promise<Task3ExecutionView> {
     const connection = this.connection;
     check(connection && !this.startHold() && this.attention !== id, "Task3 execution unavailable");
     const saved = await this.readForStart(id);
@@ -496,7 +496,7 @@ export class Task3ExecutionHost {
         const stop = () => { void runner.close().catch(() => {}); };
         signal.addEventListener("abort", stop, { once: true });
         let completed = true;
-        try { await runner.run(id); } catch { completed = false; }
+        try { await runner.run(id,singleStep); } catch { completed = false; }
         finally {
           if (!job.stopRequested) job.stage = task3LiveStage("draining-runtime");
           signal.removeEventListener("abort", stop);

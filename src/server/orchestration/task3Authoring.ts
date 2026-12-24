@@ -22,6 +22,7 @@ export type Task3AuthoringPhase = "draft" | "preparation-preview" | "prepared" |
 export interface Task3AuthoringView {
   schema: "negi-task-authoring/3"; id: string; phase: Task3AuthoringPhase;
   title: string; project: string; objective: string;
+  officialReceiptSha256?:string;
   planningReceipt?: { projectId: string; requestId: string };
   scope: { in: string[]; out: string[]; allowedPaths: string[] }; plan: string[];
   acceptance: string[]; invariants: string[]; escalation: string[]; verification: string[];
@@ -62,6 +63,7 @@ export class Task3Authoring {
     const requestId = "kind" in data.planner ? data.planner.requestId : data.planner.workId.startsWith("master-") ? data.planner.workId.slice("master-".length) : "", projectId = data.projectId;
     const result: Task3AuthoringView = { schema: "negi-task-authoring/3", id: original.receipt.id, phase,
       title: task.title, project: original.project.preview.settings.title, objective: task.objective,
+      ...("kind" in data.planner ? {officialReceiptSha256:data.planner.receiptSha256}:{}),
       ...(task3PlanningProjectId.test(projectId) && task3PlanningRequestId.test(requestId) && ("kind" in data.planner || data.planner.masterId === task3PlannerMasterId(projectId))
         ? { planningReceipt: { projectId, requestId } } : {}),
       scope: { in: task.inScope, out: task.outOfScope, allowedPaths: task.allowedPaths }, plan: task.implementationPlan,

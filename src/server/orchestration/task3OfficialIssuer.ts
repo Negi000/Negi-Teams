@@ -117,6 +117,13 @@ export class Task3OfficialIssuer {
     return (await this.verified(projectId,requestId)).plan;
   }
 
+  // Called only by the local start gate. Never return request text to the browser.
+  async executionOrigin(projectId:string,requestId:string,receiptSha256:string){
+    const {plan,intent,authority}=await this.verified(projectId,requestId);
+    check(plan.receiptSha256===receiptSha256);
+    return {text:intent.text,authority:String(authority)};
+  }
+
   // Use only the signed plan as input. A historical receipt stays readable
   // after a checkout change, but must not become a fresh preparation.
   async reviewForPreparation(projectId:string,requestId:string,receiptSha256:string){
@@ -193,7 +200,7 @@ export class Task3OfficialIssuer {
       hash(argumentsJson)===source.argumentsSha256);
     const proposal=readTaskPlannerProposal(JSON.parse(argumentsJson));
     check(canonicalTaskBindingJson(proposal)===argumentsJson && hash(proposal.task.implementationPlan.join("\n"))===source.planSha256);
-    return {source,intent:observed.intent,at:plan.at,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
+    return {source,authority:key.authority,intent:observed.intent,at:plan.at,plan:{schema:"negi-official-plan/1" as const,projectId,requestId,proposal,receiptSha256:plan.sha256,
       executionAuthorized:false as const}};
   }
 }

@@ -66,6 +66,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   }
   return {
     history,
+    executionOrigin:connected?issuer.executionOrigin.bind(issuer):undefined,
     ...(canPrepare && {
       async preview(input:unknown){
         const pin=selection.parse(input);
@@ -137,4 +138,4 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
     }
   };
 }
-export type OfficialReview=Omit<Awaited<ReturnType<typeof openOfficialReview>>,"history">;
+export type OfficialReview=Omit<Awaited<ReturnType<typeof openOfficialReview>>,"history"|"executionOrigin">;

@@ -423,13 +423,13 @@ test("preflight and changing availability create no claim; a gated stop durably 
   }
 });
 
-test("pause settles one signed step and reopening resumes only the two waiting steps",
+for(const singleStep of [false,true])test((singleStep?"one-step start":"pause")+" settles one signed step and reopening resumes only the two waiting steps",
   {skip:process.platform !== "win32",timeout:300_000},async()=>{
     const f=await registeredTask3WorkflowFixture("three-roles");
     const seen:string[]=[];
     const first=new Task3WorkflowService(f.authority,runtime({execute:async request=>{
       seen.push(request.stepId);
-      first.requestPause();
+      if(!singleStep)first.requestPause();
       return outcome(request);
     }}),()=>{});
     const second=new Task3WorkflowService(f.authority,runtime({execute:async request=>{
@@ -437,7 +437,7 @@ test("pause settles one signed step and reopening resumes only the two waiting s
       return outcome(request);
     }}),()=>{});
     try {
-      const paused=await first.run(f.id);
+      const paused=await first.run(f.id,singleStep);
       assert.equal(paused.phase,"ready");
       assert.deepEqual(paused.steps.map(step=>step.status),["completed","waiting","waiting"]);
       await first.close();

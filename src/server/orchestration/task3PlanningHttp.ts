@@ -213,6 +213,11 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
               if (row.phase !== "completed" && row.state !== "planning") continue;
               const id = String(row.planningId), source = store.executionSource(id);
               if (source?.authority !== authority) continue;
+              if(source.epoch==="local-owner" && row.phase==="completed" && source.draftId===id &&
+                String(source.selectionId).startsWith("official-plan:")){
+                drafts[id]=[id];
+                continue;
+              }
               const status = await service.status(id).catch(() => undefined);
               if (status === null && row.state === "planning" && service.closeMissing) missing.push(id);
               if (!status || status.requestId !== id || status.projectId !== row.project) continue;

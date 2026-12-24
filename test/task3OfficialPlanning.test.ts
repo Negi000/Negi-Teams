@@ -191,6 +191,9 @@ Private vault body
     const reopened=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000));
     assert.deepEqual(await reopened.read(projectId,requestId),result);
     const review=()=>reopened.reviewForPreparation(projectId,requestId,result.receiptSha256);
+    const origin=await reopened.executionOrigin(projectId,requestId,result.receiptSha256);
+    assert.equal(origin.text,f.intent.text);
+    await assert.rejects(reopened.executionOrigin(projectId,requestId,"0".repeat(64)));
     const ready=await review();
     const prepare=()=>reopened.preparationSource(projectId,requestId,result.receiptSha256);
     const {original}=await prepare();

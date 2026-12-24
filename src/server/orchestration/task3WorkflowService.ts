@@ -99,7 +99,7 @@ export class Task3WorkflowService {
    * Same-ID calls share the existing job; retained claims only return status.
    * Production hosts must supply the shared admission participant as well as
    * an independently verified native runtime. */
-  run(id: string): Promise<Task3WorkflowView> {
+  run(id: string,singleStep=false): Promise<Task3WorkflowView> {
     this.writable(); check(this.runtime, "workflow runtime unavailable"); task3PreparationRequestId(id);
     if (this.current) { check(this.current.id === id, "another workflow owns this runner"); return this.current.promise; }
     if (this.unresolvedId) {
@@ -107,13 +107,13 @@ export class Task3WorkflowService {
       return this.status(id);
     }
     const stop = new AbortController();
-    const promise = this.execute(id, stop.signal);
+    const promise = this.execute(id, stop.signal,singleStep);
     this.current = { id, promise, stop };
     void promise.then(() => { if (this.current?.promise === promise) this.current = null; },
       () => { if (this.current?.promise === promise) this.current = null; });
     return promise;
   }
-  private async execute(id: string, signal: AbortSignal): Promise<Task3WorkflowView> {
+  private async execute(id: string, signal: AbortSignal,singleStep:boolean): Promise<Task3WorkflowView> {
     const runtime = this.runtime;
     check(runtime, "workflow runtime unavailable");
     // Even opening/replaying storage can lose a native acquire/release ACK.
@@ -175,7 +175,7 @@ export class Task3WorkflowService {
         await runtime.afterTerminal?.(lease.request);
         if (admitted) await admitted.finish();
         this.unresolvedId = null;
-        if (view.phase !== "ready" || this.pauseRequested || this.stopRequested || signal.aborted || this.closed) return view;
+        if (singleStep || view.phase !== "ready" || this.pauseRequested || this.stopRequested || signal.aborted || this.closed) return view;
       } catch (error) {
         if (admitted) await admitted.unknown();
         throw error;
