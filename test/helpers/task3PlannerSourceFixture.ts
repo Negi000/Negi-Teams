@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, cp } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { checkHandoffInput, handoffPlan, handoffVerification } from "./task3HandoffEdit.ts";
 import { setup } from "./taskAuthoringFixture.ts";
 import { LocalProjectSetup } from "../../src/server/orchestration/projectSetup.ts";
 import { LocalProjectConfiguration } from "../../src/server/orchestration/projectConfiguration.ts";
@@ -65,6 +66,7 @@ export async function task3PlannerSourceFixture(mode = "stable", compose?: (cont
   conversations: MasterConversationAuthority; turnRoot: string; provenance: Task3PlannerSourceProvenance }) => Promise<PlannerProvenanceParticipant>,
   syntheticAccountReference?: (opaqueId: string) => Promise<string>, nativeOptions?: NativeTask3FixtureOptions) {
   assert.ok(!nativeOptions || mode === "native-startup");
+  const handoff = mode === "handoff-edit";
   const marker = nativeOptions?.liveCommandMarker;
   assert.ok(marker === undefined || /^NEGI_LIVE_[A-Z0-9]{8,24}$/.test(marker));
   const resultLine = nativeOptions?.resultLine;
@@ -75,7 +77,7 @@ export async function task3PlannerSourceFixture(mode = "stable", compose?: (cont
   const codeTask = nativeOptions?.codeTask;
   assert.ok(!codeTask || (nativeOptions.repository && !mixedReview && !marker && !resultLine));
   assert.ok(resultLine === undefined || /^[A-Z0-9_]{1,80}$/.test(resultLine));
-  const old = await setup(nativeOptions ? () => nativeOptions.repository?.verification ?? [{ requirement: "runtime available", program: process.execPath,
+  const old = await setup(handoff ? () => handoffVerification(process.execPath) : nativeOptions ? () => nativeOptions.repository?.verification ?? [{ requirement: "runtime available", program: process.execPath,
     args: ["-e", "const fs=require('node:fs');const base=fs.readFileSync('docs/base.txt','utf8');const result=fs.readFileSync('docs/result.txt','utf8');if(base!=='base\\n'||!result.trim()||Buffer.byteLength(result)>4096)process.exit(1)"],
     timeoutMs: 5000 }] : undefined); await old.tasks.close(); let brain: CodexAppServerBrain | undefined;
   try {
@@ -84,7 +86,7 @@ export async function task3PlannerSourceFixture(mode = "stable", compose?: (cont
     if (foreignProject) await cp(old.repo, otherRepo, { recursive: true, force: false, errorOnExist: true });
     const local = await LocalProjectSetup.open(join(old.root, "settings"), foreignProject ? [repository, otherRepo] : [repository]);
     const preview = await local.preview({ id: "docs-project", title: nativeOptions?.repository ? "Negi-Teams 実リポジトリ検証" : "Task3 source fixture", project: "fixture", repository,
-      vault: old.vault, executable: process.execPath, allowedPaths: codeTask?.allowedPaths ?? ["docs"], astra: old.config.astra, sol: old.config.sol,
+      vault: old.vault, executable: process.execPath, allowedPaths: handoff ? handoffPlan().allowedPaths : codeTask?.allowedPaths ?? ["docs"], astra: old.config.astra, sol: old.config.sol,
       verification: old.config.verification, maxAttempts: 1, timeLimitMinutes: nativeOptions?.timeLimitMinutes ?? 5 });
     await local.save(preview.settings, preview.hash, randomUUID()); const configuration = await LocalProjectConfiguration.open(local);
     if (foreignProject) {
@@ -104,11 +106,13 @@ export async function task3PlannerSourceFixture(mode = "stable", compose?: (cont
         (mixedReview ? "Document author only: " : "") + "Call apply_patch to create only docs/result.txt in the assigned checkout",
         ...(resultLine ? [`Write exactly one line of plain text to docs/result.txt, followed by a newline: ${resultLine}`] : []),
         "Confirm that the edit tool applied the patch before reporting the declared output"] :
-        ["Read the source", "Update one document", "Run its fixed check"]) } };
+        ["Read the source", "Update one document", "Run its fixed check"]),
+      ...(handoff ? handoffPlan() : {}) } };
+    if (handoff) await checkHandoffInput(repository, proposal.task.allowedPaths);
     const indexed = mode === "archive-indexed" || nativeOptions?.indexedPlanner === true;
     const state = join(old.root, "state"), wire = join(old.root, "wire.json"); await mkdir(state);
     let turnRoot = join(state, "turns"), conversationRoot = join(state, "conversations"), schedulerPath = join(state, "scheduler.jsonl");
-    const masterId = indexed ? task3PlannerMasterId(projectId) : mode === "startup-history" ? "negi-master" : "master";
+    const masterId = indexed ? task3PlannerMasterId(projectId) : (mode === "startup-history" || handoff) ? "negi-master" : "master";
     if (indexed) {
       const registration = await LocalTaskService.inspectStorageRegistration((await configuration.startup(current)).tasks);
       const storage = new LocalStorageConsole({ ...registration, masterId: "negi-master" },
@@ -182,7 +186,7 @@ export async function task3PlannerSourceFixture(mode = "stable", compose?: (cont
       providerId: reviewCatalog.providerId, accountRef: reviewCatalog.accountRef,
       model: mixedReview ? nativeOptions!.model : nativeOptions?.plannerCatalog ? nativeOptions.model : "fixture-task3-model-next",
       parameters: { effort: mixedReview ? nativeOptions!.effort : "medium" }, requiredInputModalities: ["text"], requiredCapabilities: [reviewCapability] }, reviewCatalog);
-    const threeRoles = ["three-roles", "two-projects", "startup-history", "archive-indexed"].includes(mode);
+    const threeRoles = handoff || ["three-roles", "two-projects", "startup-history", "archive-indexed"].includes(mode);
     const roles = threeRoles || mixedReview ? [planner, worker, reviewer] : [planner, worker];
     const workflow = createWorkflowTemplate({ id: "document-edit", version: 1, title: "文書編集", steps: threeRoles ? [
       { id: "plan-document", role: ref(planner), dependsOn: [], contextFrom: [] },
