@@ -1,3 +1,4 @@
+import {Task3ExecutionAuthority} from "./task3ExecutionAuthority.ts";
 import {Task3PreparationInputs} from "./task3PreparationInputs.ts";
 import {TaskExecutionAssignmentPreparation} from "./taskExecutionAssignmentPreparation.ts";
 import {assertTask3PlannerEvidence,assertTask3PlannerPreparedSource} from "./taskExecutionAssignmentEvidence.ts";
@@ -21,12 +22,11 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean){
   await HumanReviewProofStore.openExisting(config.requests,100_000);
   const requests=await Task3PlanningRequests.open(config.requests);
   const issuer=new Task3OfficialIssuer(project,requests,await HumanReviewProofStore.openExisting(config.plans,100_000));
-  return {
-    ...(canPrepare && {async preview(input:unknown){
-      const {projectId,requestId,receiptSha256}=selection.parse(input);
+  async function prepare({projectId,requestId,receiptSha256}:z.infer<typeof selection>){
+      if(!canPrepare)throw Error("Preparation disabled");
       const reference="official-plan:"+requestId+"#sha256="+receiptSha256;
       const current=async()=>{
-        if(!canPrepare() || (await requests.heads()).get(projectId)?.requestId!==requestId ||
+        if(!canPrepare?.() || (await requests.heads()).get(projectId)?.requestId!==requestId ||
           (await issuer.read(projectId,requestId)).receiptSha256!==receiptSha256)throw Error("Planning request changed");
       };
       await current();
@@ -44,12 +44,38 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean){
           assertTask3PlannerPreparedSource(preview.assignment,original.receipt.data,bytes);
         }
       });
-      const preview=await store.preview(await inputs.stage(reference,configurationHash));
+      const request=await inputs.stage(reference,configurationHash);
+      const preview=await store.preview(request);
       await issuer.reviewForPreparation(projectId,requestId,receiptSha256);
       await current();
-      return {projectId,requestId,receiptSha256,preparationSha256:preview.hash,
-        roles:preview.assignment.roles.map(r=>r.binding.role.id),executionAuthorized:false};
-    }}),
+      return {request,store,preview,current};
+  }
+  return {
+    ...(canPrepare && {
+      async preview(input:unknown){
+        const pin=selection.parse(input);
+        const {preview}=await prepare(pin);
+        return {...pin,preparationSha256:preview.hash,
+          roles:preview.assignment.roles.map(r=>r.binding.role.id),executionAuthorized:false};
+      },
+      async savePreparation(input:unknown){
+        const {preparationSha256,...pin}=selection.extend({preparationSha256:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+        const {request,store,preview,current}=await prepare(pin);
+        if(preview.hash!==preparationSha256)throw Error("Preparation changed");
+        await current();
+        await store.confirm(request,preparationSha256);
+        await current();
+        const authority=await Task3ExecutionAuthority.open(project,store);
+        const {subject,hash}=await authority.preview(pin.requestId);
+        await current();
+        if(subject.preparation.hash!==preparationSha256)throw Error("Preparation changed");
+        const {roles,policy}=subject.preparation.assignment;
+        return {...pin,preparationSha256,approvalSha256:hash,executionAuthorized:false,
+          roles:roles.map(({definition,binding})=>({id:definition.id,model:binding.profile.model,access:definition.access})),
+          filesystem:policy.filesystem,network:policy.network,tools:policy.tools,
+          verification:subject.verification.map(v=>v.requirement)};
+      }
+    }),
     async list(){
       const rows=[];
       for(const [projectId,{requestId}] of await requests.heads()){

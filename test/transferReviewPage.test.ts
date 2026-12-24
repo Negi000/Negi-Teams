@@ -85,6 +85,11 @@ test("official review stays local, checks the selected receipt and does not auth
   let calls=0;
   const handler=createTask3DevelopmentHttp({token:"local"},{official:{
       list:async()=>[{...row,title:"Walk"}],
+      savePreparation:async input=>{
+        assert.deepEqual(input,{...row,preparationSha256:"e".repeat(64)});
+        return {...row,executionAuthorized:false,preparationSha256:"e".repeat(64),approvalSha256:"f".repeat(64),
+          roles:[],tools:[],filesystem:"read-only",network:"none",verification:["check"]};
+      },
       preview:async input=>{
         assert.deepEqual(input,row);
         return {...row,executionAuthorized:false,roles:["worker"],preparationSha256:"e".repeat(64)};
@@ -116,4 +121,11 @@ test("official review stays local, checks the selected receipt and does not auth
   assert.equal((await preview({origin:"https://other.invalid"})).status,403);
   assert.equal((await preview({forwarded:"host=localhost"})).status,404);
   assert.deepEqual((await (await preview()).json()).roles,["worker"]);
+  const save=(extra={},hash="e".repeat(64))=>fetch(api+"/official-save-preparation",{method:"POST",headers:{...headers,...extra},
+    body:JSON.stringify({...row,preparationSha256:hash})});
+  assert.equal((await save({cookie:""})).status,401);
+  assert.equal((await save({origin:"https://other.invalid"})).status,403);
+  assert.equal((await save({forwarded:"host=localhost"})).status,404);
+  assert.equal((await save({},"c".repeat(64))).status,409);
+  assert.equal((await (await save()).json()).executionAuthorized,false);
 });

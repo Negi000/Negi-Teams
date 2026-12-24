@@ -100,8 +100,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     // Only the destination's authenticated local UI can inspect registered file contents.
     const operator=isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
       !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-"));
-    if(url.pathname===root+"/development/official-review"||url.pathname===root+"/development/official-preview"){
-      const action=url.pathname.endsWith("/official-preview")?official?.preview:official?.review;
+    if(url.pathname===root+"/development/official-review"||url.pathname===root+"/development/official-preview"||
+      url.pathname===root+"/development/official-save-preparation"){
+      const action=url.pathname.endsWith("/official-preview")?official?.preview:
+        url.pathname.endsWith("/official-save-preparation")?official?.savePreparation:official?.review;
       if(!operator||!action)json(res,404,{});
       else if(req.method!=="POST")json(res,405,{});
       else if(!sameOrigin(req))json(res,403,{});

@@ -419,6 +419,27 @@ function officialPanel(plan){
             add(result,'p','担当　'+p.roles.join('、'));
             add(result,'small','準備内容のハッシュ　'+p.preparationSha256);
             state.textContent='準備内容を確認できます。実行は未承認です。';
+            const save=add(result,'button','準備記録を保存して実行条件を確認');
+            save.onclick=async()=>{
+              button.disabled=save.disabled=true;
+              state.textContent='準備記録と実行条件を確認中…';
+              try{
+                const response=await fetch(api+'/official-save-preparation',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({projectId,requestId,receiptSha256,preparationSha256:p.preparationSha256})});
+                if(!response.ok)throw Error();
+                const a=await response.json();
+                if(a.projectId!==projectId||a.requestId!==requestId||a.receiptSha256!==receiptSha256||
+                  a.preparationSha256!==p.preparationSha256||a.executionAuthorized!==false)throw Error();
+                add(result,'h3','実行条件');
+                for(const role of a.roles)add(result,'p',role.id+' ／ '+role.model+' ／ '+role.access);
+                add(result,'p','ファイル操作　'+a.filesystem+'　通信　'+a.network);
+                add(result,'p','ツール　'+(a.tools.join('、')||'なし'));
+                add(result,'p','固定検証　'+a.verification.join('、'));
+                add(result,'small','実行条件のハッシュ　'+a.approvalSha256);
+                state.textContent='準備記録を保存しました。実行は未承認です。';
+              }catch{state.textContent='保存結果または実行条件を確認できません。計画を再照合してください。';}
+              finally{button.disabled=false;}
+            };
           }catch{state.textContent='準備できません。依頼、設定、仕様と作業状態を再確認してください。';}
           finally{button.disabled=false;}
         };

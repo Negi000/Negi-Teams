@@ -310,6 +310,11 @@ test("official plan preview binds its signed receipt without a dynamic tool or e
       planSha256:hash(task.implementationPlan.join("\n")),planner:{kind:"official-plan" as const,requestId:id,receiptSha256,
       role,profileHash,inputDigest:hash("input")}};
     const at=new Date().toISOString();
+    const {renderTaskContractMarkdown}=await import("../src/server/orchestration/taskAuthoring.ts");
+    const origin={kind:"master",masterId:"master",threadId:"thread",turnId:"turn",callId:"call"};
+    const legacy=renderTaskContractMarkdown({id,createdAt:at,fields:task,baseSha:data.baseSha,sources:[],origin},
+      {project:"fixture",config:f.config},id);
+    assert.match(legacy,/master:master:thread:turn:call/);
     const inputs=new Task3PreparationInputs({configuration:f.configuration,planner:{async savedSource(){
       return {project,inputSchema:"negi-official-plan/1",receipt:{id,at,data}};
     }}});
@@ -326,6 +331,19 @@ test("official plan preview binds its signed receipt without a dynamic tool or e
     assert.equal(preview.requestId,id);
     assert.ok("kind" in preview.assignment.planner);
     assert.equal(preview.assignment.planner.receiptSha256,receiptSha256);
+    await assert.rejects(store.confirm(request,"0".repeat(64)),/preview changed/);
     assert.ok(!(await readdir(store.root)).includes(id+".json"));
+    const stagedAgain=await inputs.stage(ref,current.hash);
+    assert.equal((await store.preview(stagedAgain)).hash,preview.hash);
+    const saved=await store.confirm(request,preview.hash);
+    assert.deepEqual(await store.confirm(request,preview.hash),saved);
+    const {Task3ExecutionAuthority}=await import("../src/server/orchestration/task3ExecutionAuthority.ts");
+    const authority=await Task3ExecutionAuthority.open(f.configuration,store);
+    const conditions=await authority.preview(id);
+    assert.equal(conditions.subject.preparation.hash,preview.hash);
+    assert.equal(conditions.registered,false);
+    assert.equal(conditions.executionStarted,false);
+    assert.equal(await authority.approvals.read(id),null);
+    assert.equal(await authority.registrations.read(id),null);
   }finally{await f.close();}
 });
