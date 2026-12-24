@@ -59,9 +59,12 @@ function handoff(box,r,authority,transferReceipts){
           const inspect=add(changes,'button','反映内容・取り消しを確認');
           const detail=add(changes,'section','');
           async function show(operation,previewSha256){
-            if(operation!=='preview'&&!confirm(operation==='apply'?
-              '表示した変更を元リポジトリに反映しますか？ コミットはしません。':
-              '表示したファイルを反映前に戻しますか？'))return;
+            const question={apply:'表示した変更を元リポジトリに反映しますか？ コミットはしません。',
+              undo:'作業中のファイルを反映前に戻しますか？ 作成済みのコミットとリモートのブランチは残ります。',
+              commit:'表示した専用ブランチにコミットしますか？ GitHubにはまだ送信しません。',
+              remote:'表示したGitHubリポジトリに接続してブランチを確認しますか？',
+              push:'表示したコミットをGitHubの新しいブランチに送信しますか？ 公開範囲と自動処理を確認してください。'};
+            if(question[operation]&&!confirm(question[operation]))return;
             sign.disabled=inspect.disabled=true;
             detail.replaceChildren();
             const status=add(detail,'p','照合しています…');
@@ -72,6 +75,23 @@ function handoff(box,r,authority,transferReceipts){
               if(!res.ok)throw Error();
               const a=await res.json();
               note.textContent='署名済みの引き継ぎ受入記録　'+receiptSha256;
+              if(a.branch){
+                status.textContent=({commit_ready:'コミット内容を確認してください。',committed:'専用ブランチに保存済みです。',
+                  push_ready:'新しいブランチに送信できます。',published:'GitHubで同じコミットを確認しました。'})[a.status];
+                add(detail,'p','専用ブランチ　'+a.branch);
+                add(detail,'p','基準　'+a.base);
+                add(detail,'p',a.message);
+                add(detail,'p','コミットの作成者　'+a.author);
+                for(const name of a.files)add(detail,'strong',name).style.display='block';
+                if(a.commit)add(detail,'p','コミット　'+a.commit);
+                if(a.url)add(detail,'p','送信先　'+a.url);
+                else if(a.commit)add(detail,'p','origin の取得先と送信先に同じ GitHub URL を設定してください。');
+                add(detail,'p','現在のブランチと作業ファイルはそのまま残ります。取り消しは作業ファイルだけが対象です。');
+                const next={commit_ready:['専用ブランチにコミット','commit'],committed:a.url&&['GitHubの送信先を確認','remote'],
+                  push_ready:['GitHubにプッシュ','push']}[a.status];
+                if(next)add(detail,'button',next[0]).onclick=()=>show(next[1],a.previewSha256);
+                return;
+              }
               status.textContent=({ready:'反映先　'+a.ref+'　'+a.head,applied:'元リポジトリに反映済みです。',rolled_back:'反映を取り消しました。',held:'反映を保留しています。元の作業状態と操作記録を確認してください。',
                 missing:'成果ファイルが未回収です。移行先の引き継ぎ状況から再送してください。'})[a.status];
               for(const file of a.files||[]){
@@ -83,9 +103,12 @@ function handoff(box,r,authority,transferReceipts){
               }
               if(a.previewSha256&&(a.status==='ready'||a.status==='applied')){
                 const apply=a.status==='ready';
+                if(!apply)add(detail,'button','コミット・送信先を確認').onclick=()=>show('publication');
                 add(detail,'button',apply?'元リポジトリに反映':'反映を取り消す').onclick=()=>show(apply?'apply':'undo',a.previewSha256);
               }else if(a.status==='applied')add(detail,'p','現在の変更を保護するため取り消せません。');
-            }catch{status.textContent='操作結果を確認できません。再実行せず、元のファイルと反映状況を確認してください。';}
+            }catch{status.textContent=operation==='remote'||operation==='push'?
+              'GitHubの状態を確認できません。認証、同名ブランチと基準コミットを確認してください。再送前に送信先を再確認してください。':
+              '操作結果を確認できません。再実行せず、元のファイルと反映状況を確認してください。';}
             finally{sign.disabled=inspect.disabled=false;}
           }
           inspect.onclick=()=>show('preview');

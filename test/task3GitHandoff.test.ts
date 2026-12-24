@@ -143,7 +143,23 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
   const {Participants}=await import("../src/server/participants/store.ts");
   const {createServer}=await import("node:net");
   const {X509Certificate}=await import("node:crypto");
-  const {scope,source,dest,release}=await fixture(t);
+  const {scope,source,dest,release,git}=await fixture(t);
+  const bare=join(source.repository,"..","remote.git");
+  if(process.platform==="linux"){
+    // SSH transport stays inside the temporary fixture, with no network or credentials.
+    git(source.repository,"clone","--bare","--no-hardlinks",".",bare);
+    const shim=join(source.repository,"..","ssh-test");
+    await writeFile(shim,`#!/bin/sh
+case "$*" in
+  *git-upload-pack*) exec git upload-pack ../remote.git ;;
+  *git-receive-pack*) exec git receive-pack ../remote.git ;;
+  *) exit 1 ;;
+esac
+`,{mode:0o700});
+    for(const [key,value] of [["user.name","Trial"],["user.email","trial@example.invalid"],["core.sshCommand",shim],
+      ["ssh.variant","simple"],["remote.origin.url","git@github.com:example/fixture.git"]])
+      git(source.repository,"config",key,value);
+  }
   const root=join(source.repository,"..");
   await writeFile(join(source.checkout,"src/a"),"changed\n"); // git diff --check rejects the CRLF transport fixture
   const openssl=(...args:string[])=>execFileSync("openssl",args,{cwd:root,stdio:"pipe"});
@@ -526,10 +542,40 @@ test("mTLS pull, interrupted receipt, durable source fencing and verified restar
     assert.equal((await action("apply",confirm)).status,409);
     authority.registrations=await HumanReviewProofStore.openExisting(proofs);
     assert.equal((await (await action("preview")).json()).previewSha256,applied.previewSha256);
+    const publish=async(operation:string,previewSha256?:string)=>{
+      const res=await action(operation,{previewSha256});
+      assert.equal(res.status,200,operation);
+      return res.json();
+    };
+    const plan=await publish("publication");
+    assert.equal(plan.status,"commit_ready");
+    assert.equal((await action("commit",confirm)).status,409);
+    const local=await publish("commit",plan.previewSha256);
+    assert.equal(local.status,"committed");
+    assert.equal(git(source.repository,"rev-parse","HEAD"),scope.baseSha);
+    assert.equal(git(source.repository,"diff","--cached","--name-only"),"");
+    assert.equal(git(source.repository,"show",local.commit+":src/b"),"edited");
+    assert.equal(git(bare,"branch","--list",local.branch),"");
+    authority.registrations=await HumanReviewProofStore.openExisting(proofs);
+    assert.deepEqual(await publish("publication"),local);
+    assert.equal((await action("push",{previewSha256:local.previewSha256})).status,409);
+    const remote=await publish("remote",local.previewSha256);
+    assert.equal(remote.status,"push_ready");
+    const ref="refs/heads/"+local.branch;
+    git(bare,"update-ref",ref,scope.baseSha);
+    assert.equal((await action("push",{previewSha256:remote.previewSha256})).status,409);
+    assert.equal(git(bare,"rev-parse",ref),scope.baseSha);
+    git(bare,"update-ref","-d",ref);
+    const published=await publish("push",remote.previewSha256);
+    assert.equal(published.status,"published");
+    assert.equal(git(bare,"rev-parse",ref),local.commit);
+    assert.equal(git(bare,"rev-parse","main"),scope.baseSha);
+    assert.deepEqual(await publish("remote",local.previewSha256),published);
     const undo={previewSha256:applied.previewSha256};
     await writeFile(file,"user edit");
     assert.equal((await action("undo",undo)).status,409);
     assert.equal(await readFile(file,"utf8"),"user edit");
+    assert.equal((await action("publication")).status,409);
     await writeFile(file,"edited\n");
     assert.equal((await (await action("undo",undo)).json()).status,"rolled_back");
     assert.equal(await readFile(file,"utf8"),"remove\n");

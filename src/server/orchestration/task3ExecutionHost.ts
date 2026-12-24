@@ -391,7 +391,7 @@ export class Task3ExecutionHost {
   async handoffApplication(current:Parameters<typeof recordTransferAcceptance>[1],input:TransferAction){
     const {draftId,config}=current().scope.pin;
     check(this.transferred(draftId) && !this.unresolved,"transfer not confirmed");
-    const phase=input.operation==="apply"?"applying":input.operation==="undo"?"restoring":"verifying";
+    const phase=["apply","commit","push"].includes(input.operation)?"applying":input.operation==="undo"?"restoring":"verifying";
     return this.withResultJob(this.view(draftId,config,phase),phase,async writable=>
       transferApplication(this.authority,current,input,writable,target=>this.applicationHold(target)));
   }

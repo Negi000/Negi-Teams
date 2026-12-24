@@ -1,3 +1,4 @@
+import {publishTransfer,type Publication} from "./task3TransferPublish.ts";
 import {randomUUID} from "node:crypto";
 import {lstat,mkdir,realpath,rm} from "node:fs/promises";
 import {join} from "node:path";
@@ -40,7 +41,7 @@ export async function collectTransfer({worktreeRoot,repository,source,config}:Ta
   }catch(error){await rm(dir,{recursive:true,force:true});throw error;}
 }
 
-export type TransferAction={operation:"preview"|"apply"|"undo";receiptSha256:string;previewSha256?:string};
+export type TransferAction={operation:"preview"|"apply"|"undo"|Publication;receiptSha256:string;previewSha256?:string};
 export async function transferApplication(authority:Task3ExecutionAuthority,current:Parameters<typeof recordTransferAcceptance>[1],
     input:TransferAction,writable:()=>void,hold:(target:TaskApplicationTarget)=>Promise<unknown>){
   const original=current(),{scope,current:checkpoint}=original;
@@ -52,6 +53,8 @@ export async function transferApplication(authority:Task3ExecutionAuthority,curr
   const proofs=authority.registrations;
   const identity={runId:config.runId,configSha256:config.configSha256,bindingHash:config.assignment.hash};
   const {operation,previewSha256}=input;
+  const publishing=operation==="publication"||operation==="commit"||operation==="remote"||operation==="push";
+  let appliedPin:string|undefined;
   async function nativeState(){
     const state=await readApplicationAction(proofs,identity,operationId,true);
     if(state.application.status==="rolled_back" || state.undo.status==="rolled_back")return {status:"rolled_back"};
@@ -61,14 +64,19 @@ export async function transferApplication(authority:Task3ExecutionAuthority,curr
   }
   if(process.platform==="win32" && await applicationActionExists(proofs,identity,operationId)){
     const state=await nativeState();
-    if(operation==="preview")return state;
-    check(operation==="undo" && previewSha256 && state.previewSha256===previewSha256);
-    const options={proofs,runId:config.runId,operationId,confirmationId:randomUUID(),previewSha256};
-    fresh();
-    await confirmTaskApplicationUndo(options);
-    fresh();
-    await executeTaskApplicationUndo(options);
-    return nativeState();
+    if(publishing){
+      check(state.status==="applied"&&state.previewSha256);
+      appliedPin=state.previewSha256;
+    }else{
+      if(operation==="preview")return state;
+      check(operation==="undo" && previewSha256 && state.previewSha256===previewSha256);
+      const options={proofs,runId:config.runId,operationId,confirmationId:randomUUID(),previewSha256};
+      fresh();
+      await confirmTaskApplicationUndo(options);
+      fresh();
+      await executeTaskApplicationUndo(options);
+      return nativeState();
+    }
   }
   const {dir,checkout,exists}=await location(worktreeRoot,checkpoint);
   if(!exists){check(operation==="preview");return {status:"missing"};}
@@ -96,8 +104,16 @@ export async function transferApplication(authority:Task3ExecutionAuthority,curr
   const linux=process.platform==="linux"?linuxTransferAction({proofs,dir,repository,result,taskId,
     runId:config.runId,receiptSha256,fresh,recapture}):null;
   if(linux){
-    const previous=await linux.previous(input);
-    if(previous)return previous;
+    const previous=await linux.previous(publishing?{...input,operation:"preview"}:input);
+    if(publishing){
+      check(previous?.status==="applied"&&previous.previewSha256);
+      appliedPin=previous.previewSha256;
+    }else if(previous)return previous;
+  }
+  if(publishing){
+    check(appliedPin);
+    return publishTransfer({operation,previewSha256,taskId,receiptSha256,application:appliedPin,
+      proofs,runId:identity.runId,repository,dir,checkout,result,fresh});
   }
   check(operation!=="undo");
   if(!target.ready||(!linux&&process.platform!=="win32")){

@@ -102,7 +102,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       else try{
         const sha=z.string().regex(/^[a-f0-9]{64}$/);
         const input=z.strictObject({taskId:z.string().uuid(),version:z.number().int().positive(),digest:sha,
-          receiptSha256:sha,operation:z.enum(["preview","apply","undo"]),previewSha256:sha.optional()}).parse(await body(req));
+          receiptSha256:sha,operation:z.enum(["preview","apply","undo","publication","commit","remote","push"]),previewSha256:sha.optional()}).parse(await body(req));
         const authority=await service?.authorityId?.(),store=participantStore?.();
         if(!authority||!store||!execution||req.headers["x-negi-planning-authority"]!==authority)throw Error();
         const current=()=>store.acceptedTransfer(authority,input.taskId,input.version,input.digest);
