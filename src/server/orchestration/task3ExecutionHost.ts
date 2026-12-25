@@ -439,6 +439,12 @@ export class Task3ExecutionHost {
     return inspectRegisteredHandoff(this.authority,request);
   }
 
+  // Called synchronously just before reserving the paths. A local start can
+  // otherwise slip in while the last handoff inspection is closing.
+  assertHandoffIdle(){
+    check(!this.active && !this.closed && !this.resultJob && !this.unresolved && this.available(),"handoff boundary changed");
+  }
+
   handoffPacket(scope:HandoffScope, checkpoint:string) {
     return this.trackRead((async()=>{
       const {draftId:id,config}=scope.pin;

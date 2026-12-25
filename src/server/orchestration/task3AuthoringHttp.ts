@@ -1,3 +1,4 @@
+import { EditOccupied } from "./workContinuity.ts";
 import type { DevelopmentExecution } from "./developmentExecution.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
@@ -296,7 +297,8 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
           }
         }
       } catch (error) {
-        json(res, error instanceof RequestError ? error.status : 409, { error: "元のTaskと実行状態を照合してください。" });
+        if(error instanceof EditOccupied)json(res,409,{code:"scope-occupied",conflict:error.conflict});
+        else json(res, error instanceof RequestError ? error.status : 409, { error: "元のTaskと実行状態を照合してください。" });
       }
       return true;
     }

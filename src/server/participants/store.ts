@@ -1,9 +1,9 @@
-import {acceptTransferResult} from "../orchestration/transferLedger.ts";
+import {acceptTransferResult,finishPublication} from "../orchestration/transferLedger.ts";
 import {reviewSchema,requestReview,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
 import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
-import { ensureContinuity, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
+import { editConflict, EditOccupied, ensureContinuity, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
 import { developmentText, type DevelopmentPin } from "../orchestration/developmentExecution.ts";
 import { quoteSchema, quotes } from "./quotes.ts";
 import { Meetings, meetingSchema } from "./meetings.ts";
@@ -230,7 +230,7 @@ export class Participants {
       pin.move==="redirected"?"redirected":undefined;
     const handoff=transferStage?undefined:pin.transferPhase==="ready"?"awaiting-receipt":
       pin.transferPhase==="active" && Number(pin.ownerEpoch)>=2?"transferred":undefined;
-    const progress=pin.transfer && pin.transferPhase!=="closed" ? "check" : authority && execution && current.phase==="completed"
+    const progress=pin.transfer && (pin.transferPhase!=="closed"||pin.move==="review") ? "check" : authority && execution && current.phase==="completed"
       ? await this.executionProgress(taskId,authority,execution) : undefined;
     const result=lookup();
     return this.atomic(()=>{
@@ -265,18 +265,25 @@ export class Participants {
   // Once reserved for transfer, this registration cannot launch locally again.
   // No process-local fallback on a disconnect or a Core restart.
   transferredDraft(draftId:string) {
-    return !!this.db.prepare(`SELECT 1 FROM developmentExecutions e
-      JOIN continuity_heads h ON h.task=e.taskId WHERE e.draftId=? AND h.phase!='closed'`).get(draftId);
+    const row=this.db.prepare(`SELECT e.taskId,h.phase FROM developmentExecutions e
+      JOIN continuity_heads h ON h.task=e.taskId WHERE e.draftId=?`).get(draftId);
+    return !!row && (row.phase!=="closed" || transferState(this.db,String(row.taskId))?.phase==="review");
   }
 
   assertLocalExecution(taskId:string) {
-    if(this.db.prepare("SELECT 1 FROM continuity_heads WHERE task=? AND phase!='closed'").get(taskId))
+    if(this.db.prepare("SELECT 1 FROM continuity_heads WHERE task=? AND phase!='closed'").get(taskId) ||
+      transferState(this.db,taskId)?.phase==="review")
       throw new Fault(409,"execution_transferred");
   }
 
   // Authority checks and mutations run inside the same immediate transaction.
   private transferCore() {
     return new WorkContinuity(this.db,()=>this.db.isTransaction);
+  }
+
+  assertEditAvailable(project:string,paths:readonly string[],repository?:string){
+    const conflict=editConflict(this.db,project,paths,repository);
+    if(conflict)throw new EditOccupied(conflict);
   }
 
   handoffOccupied(scope:HandoffScope){
@@ -326,6 +333,11 @@ export class Participants {
     });
   }
 
+  finishPublication(authority:string,taskId:string,version:number,digest:string,commit:string){
+    const core=this.transferCore();
+    this.atomic(()=>finishPublication(this.db,core,authority,taskId,version,digest,commit));
+  }
+
   acceptTransferResult(authority:string,taskId:string,version:number,digest:string){
     return this.atomic(()=>acceptTransferResult(this.db,authority,taskId,version,digest));
   }
@@ -344,9 +356,11 @@ export class Participants {
     return this.atomic(()=>resumeTransfer(this.db,taskId,evidence,a));
   }
 
-  consumeExecution(pin:DevelopmentPin,local?:import("../orchestration/developmentExecution.ts").LocalPlan) {
+  consumeExecution(pin:DevelopmentPin,local?:import("../orchestration/developmentExecution.ts").LocalPlan,
+      edit?:{paths:readonly string[];repository?:string}) {
     this.atomic(()=>{
       this.assertLocalExecution(pin.taskId);
+      if(edit)this.assertEditAvailable(pin.project,edit.paths,edit.repository);
       if(local){
         if(pin.taskId!==pin.planningId || pin.draftId!==pin.planningId || pin.generation!==0 || pin.revision!==1 ||
           !/^official-plan:[a-f0-9]{64}$/.test(local.selectionId))throw new Fault(409,"execution_changed");

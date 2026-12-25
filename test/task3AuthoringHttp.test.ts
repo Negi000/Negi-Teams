@@ -1019,3 +1019,18 @@ test("Task3 separates registration, read-only execution status, and an explicit 
     assert.equal((await post("/undo", { expectedHash: digest })).status, 200);
   } finally { await f.close(); }
 });
+
+test("start conflict identifies the holder and gives phase-specific instructions without another request",()=>{
+  const html=task3PlanPageHtml(id);
+  const text={textContent:""},panel={hidden:true};
+  const render=new Script(html.slice(html.indexOf("function showEditConflict("),html.indexOf("function startExecution("))+";showEditConflict")
+    .runInNewContext({$:(name:string)=>name==="conflict"?panel:text});
+  for(const [phase,expected] of [["active",/範囲を分け/],["ready",/受信待ち/],["uncertain",/切断だけでは/]] as const){
+    panel.hidden=true;
+    assert.equal(render({status:409,value:{code:"scope-occupied",conflict:{path:"docs",taskId:"other",host:"pi",phase}}}),true);
+    assert.equal(panel.hidden,false);
+    assert.match(text.textContent,/docs.*other.*pi/);
+    assert.match(text.textContent,expected);
+  }
+  assert.equal(render({status:409,value:{}}),false);
+});

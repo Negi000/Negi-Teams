@@ -182,12 +182,33 @@ export function decideTransfer(db:DatabaseSync,core:WorkContinuity,d:Decision){
   return r;
 }
 
+// Release only the path reservation. Keep the original execution fenced and
+// the accepted snapshot readable for publication reconciliation and undo.
+export function finishPublication(db:DatabaseSync,core:WorkContinuity,authority:string,taskId:string,
+    version:number,digest:string,commit:string){
+  const r=transferState(db,taskId),h=head(db,taskId);
+  check(r && r.phase==="review" && r.verified?.acceptedAt && r.verified.digest===digest &&
+    r.scope.pin.authority===authority && r.version===version && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit));
+  verify(db,r.scope);
+  check(h && same(h,r.scope.target) && h.epoch===r.scope.epoch+1);
+  const evidence=createHash("sha256").update(JSON.stringify([taskId,version,digest,commit])).digest("hex");
+  if(h.phase==="closed"){
+    check(db.prepare("SELECT 1 FROM continuity_events WHERE task=? AND operation=?").get(taskId,"published-"+evidence));
+    return;
+  }
+  check(h.phase==="active");
+  core.apply({kind:"close",taskId,project:r.scope.pin.project,revision:r.scope.pin.revision,...r.scope.target,
+    epoch:h.epoch,version:h.version,operation:"published-"+evidence,checkpoint:r.current,evidence});
+}
+
 export function resumeTransfer(db:DatabaseSync,taskId:string,evidence:string,a:ResumeAction){
   const r=transferState(db,taskId);
   check(r&&r.evidence===evidence && r.initial>0 && ["received","claimed","review"].includes(r.phase));
   verify(db,r.scope);
   const h=head(db,taskId);
-  check(h?.phase==="active" && same(h,r.scope.target)&&h.epoch===r.scope.epoch+1);
+  const published=h?.phase==="closed" && r.phase==="review" && r.verified?.acceptedAt &&
+    h.checkpoint===r.current && a.action==="preview";
+  check((h?.phase==="active" || published) && same(h,r.scope.target)&&h.epoch===r.scope.epoch+1);
   if(a.action==="claim"){
     check(r.phase==="received"&&a.version===r.version&&a.checkpoint===r.current&&hash(a.approval));
     check(db.prepare("SELECT 1 FROM transfer_approvals WHERE taskId=? AND version=? AND approval=? AND expires>?")

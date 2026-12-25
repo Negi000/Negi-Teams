@@ -81,13 +81,13 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
       const offer=prior?{scope:prior.scope,checkpoint:prior.checkpoint}:
         await host.registeredOffer({pin,repositoryId,target,epoch:1});
       check(!blocked() && store.executionSource(planningId)?.generation===generation);
-      if(!prior && store.handoffOccupied(offer.scope))throw new PairBlocked("scope-occupied");
+      if(!prior)store.assertEditAvailable(c.project,offer.scope.allowedPaths,repositoryId);
       const expires=Date.now()+60*60_000;
       const stop=await serveTransfer({...c,...offer,expires,discoverable:true},store,host);
       if(blocked()){stop();throw Error("Pair closed");}
       active={taskId,expires,stop};
     }finally{busy=false;}
   }
-  return {info,receiver,start,close(){closed=true;active?.stop();}};
+  return {repository:{project:c.project,repositoryId:c.repositoryId},info,receiver,start,close(){closed=true;active?.stop();}};
 }
 export type Task3Pair=ReturnType<typeof createPair>;

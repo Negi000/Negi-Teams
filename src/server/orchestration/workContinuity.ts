@@ -72,6 +72,21 @@ export function ensureContinuity(db:DatabaseSync) {
 
 const heads="SELECT e.body FROM continuity_heads h JOIN continuity_events e USING(project,seq)";
 
+export type EditConflict={path:string;taskId?:string;host?:string;phase?:Phase};
+export class EditOccupied extends Error {
+  readonly conflict:EditConflict;
+  constructor(conflict:EditConflict){super("T3.5: scope occupied");this.conflict=conflict;}
+}
+// Only operator routes may show the owner, and only within this project.
+export function editConflict(db:DatabaseSync,project:string,paths:readonly string[],repository?:string):EditConflict|undefined{
+  for(const row of db.prepare(heads+" WHERE h.phase!='closed' ORDER BY h.project,h.task").iterate()){
+    const w:Work=JSON.parse(String(row.body));
+    if(w.project!==project && w.repository!==repository?.toLowerCase())continue;
+    const path=paths.find(p=>w.writes.some(other=>overlap(p.toLowerCase(),other)));
+    if(path)return w.project===project?{path,taskId:w.taskId,host:w.host,phase:w.phase}:{path};
+  }
+}
+
 export class WorkContinuity {
   // Preflight is advisory. apply() repeats the same check under the write transaction.
   occupied(repository:string,paths:string[],resources:string[]=[],reopen?:{taskId:string;project:string}){

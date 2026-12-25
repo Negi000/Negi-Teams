@@ -88,6 +88,8 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
 <p id="t3-connection" class="t3-connection" role="status">自宅PCとの接続を確認しています。</p>
 <p id="t3-last-confirmed" class="t3-connection" hidden></p>
 <p id="t3-state" class="t3-state" role="status" aria-live="polite" data-tone="neutral">保存状態を読み込みます。</p>
+<aside id="t3-conflict" hidden role="alert"><p id="t3-conflict-text" class="t3-attention"></p>
+<a href="/planning/development">正式な開発依頼で担当端末と進捗を確認</a></aside>
 <p id="t3-live-stage" class="t3-live-stage" role="status" hidden></p>
 <p id="t3-elapsed" class="t3-connection" hidden></p>
 <div id="t3-result-progress" class="t3-result-progress" hidden><p id="t3-result-progress-copy" role="status"></p><p id="t3-result-progress-time" class="t3-connection"></p></div>
@@ -186,6 +188,10 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     if(response.type==="opaqueredirect"||response.status===401)throw Error("login");
     if(response.status===502||response.status===504)throw Error("offline");
     if(path==="/detail"&&response.status===404)throw Error("missing");
+    if(response.status===409&&["/step-preview","/start-preview","/start"].includes(path)){
+      const value=await response.json();
+      if(value.code==="scope-occupied"&&value.conflict?.path)return {status:409,value};
+    }
     if(!response.ok)throw Error("unavailable");
     try{return {status:response.status,value:await response.json()};}
     catch(error){throw Error(signal?.aborted||error instanceof TypeError?"offline":"unavailable");}
@@ -858,6 +864,17 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
       else previewError=true;
     }finally{endPost();}
   }
+  function showEditConflict(result){
+    if(result.status!==409||result.value?.code!=="scope-occupied")return false;
+    const c=result.value.conflict;
+    const owner=c.taskId?"依頼 "+c.taskId+"（"+c.host+"）":"別の依頼";
+    const next=c.phase==="uncertain"?"切断前の作業が停止したか確認してください。切断だけでは予約は解除されません。":
+      c.phase==="ready"?"受信待ちです。引き継ぎを完了するか、送信側で取消状況を確認してください。":
+      "先の作業の予約が解除されるまで待つか、編集範囲を分けて計画を作成してください。";
+    $("conflict-text").textContent="開始を保留しました。「"+c.path+"」が"+owner+"の編集範囲と重なります。"+next+" 解消後にもう一度開始条件を確認してください。";
+    $("conflict").hidden=false;
+    return true;
+  }
   function startExecution(){if(execution?.canStart)void postExecution("start",view.configSha256,202);}
   async function postExecution(action,expectedHash,statusCode,fields={},singleStep=false){
     const stopping=action==="stop";
@@ -866,7 +883,9 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
       observationId:hashPresent(execution?.stopObservationId)?execution.stopObservationId:null});
     try{
       if(action==="start"&&view.planningReceipt&&!mobile){
+        $("conflict").hidden=true;
         const review=await sendJson(singleStep?"step-preview":"start-preview",{expectedHash});
+        if(showEditConflict(review))return;
         if(singleStep && (!review.value?.formal || review.value.singleStep!==true))throw Error("unavailable");
         if(review.status!==200||typeof review.value?.formal!=="boolean")throw Error("unavailable");
         if(review.value.formal){
@@ -887,6 +906,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
         }
       }
       const {status,value}=await sendJson(action,{...fields,expectedHash});
+      if(action==="start"&&showEditConflict({status,value}))return;
       if(status!==statusCode||!validExecution(value,view)||stopping&&value.phase!=="stopping")throw Error("unavailable");
       if(stopping)trackStop(null);
       confirmConnection();execution=value;

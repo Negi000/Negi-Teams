@@ -80,6 +80,7 @@ function handoff(box,r,authority,transferReceipts,dirtyCheckout){
               if(a.branch){
                 status.textContent=({commit_ready:'コミット内容を確認してください。',committed:'専用ブランチに保存済みです。',
                   push_ready:'新しいブランチに送信できます。',published:'GitHubで同じコミットを確認しました。'})[a.status];
+                if(a.status==='published')add(detail,'p','編集範囲の予約を解除しました。次の依頼を始める前に、元の作業フォルダに残る変更を確認してください。');
                 add(detail,'p','専用ブランチ　'+a.branch);
                 add(detail,'p','基準　'+a.base);
                 add(detail,'p',a.message);
@@ -350,7 +351,13 @@ async function manage(button,operation,input,authority){
     const response=await fetch(api+'/'+operation,{method:'POST',headers:{'Content-Type':'application/json',
       ...(authority?{'X-Negi-Planning-Authority':authority}:{})},body:JSON.stringify(input)});
     if(operation==='pair'&&response.status===409){
-      const {code}=await response.json();
+      const {code,conflict}=await response.json();
+      if(code==='scope-occupied'&&conflict?.path){
+        const by=conflict.taskId?'依頼 '+conflict.taskId+'（'+conflict.host+'）':'別の依頼';
+        msg.textContent='「'+conflict.path+'」が'+by+'の編集範囲と重なります。先の依頼の進捗を確認し、予約の解除後に開き直すか、範囲を分けてください。';
+        msg.setAttribute('role','alert');
+        return;
+      }
       const reasons={
         'scope-occupied':'別の作業が同じ編集範囲を使用中です。親フォルダや大文字・小文字だけが違うパスも重複します。作業の終了を待つか、編集範囲を分けてください。',
         'profile-mismatch':'受信側のプロジェクト設定を一つに特定できません。登録先と編集範囲を確認してください。',

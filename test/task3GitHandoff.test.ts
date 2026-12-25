@@ -252,9 +252,10 @@ esac
   await assert.rejects(sender.start({...input,bind:"127.0.0.1"},db,"auth"));
   await assert.rejects(sender.start({...input,generation:2},db,"auth"));
   await assert.rejects(sender.start(input,db,"different"));
+  const {EditOccupied}=await import("../src/server/orchestration/workContinuity.ts");
   await assert.rejects(sender.start(input,Object.assign(Object.create(db),{
-    executionSource:db.executionSource.bind(db),transferStatus:db.transferStatus.bind(db),handoffOccupied:()=>true
-  }),"auth"),{reason:"scope-occupied"});
+    executionSource:db.executionSource.bind(db),transferStatus:db.transferStatus.bind(db),assertEditAvailable:()=>{throw new EditOccupied({path:"src"})}
+  }),"auth"),EditOccupied);
   assert.equal(sender.info()?.taskId,undefined);
   await sender.start(input,db,"auth");
   try{
@@ -661,8 +662,15 @@ esac
     assert.equal((await action("push",{previewSha256:remote.previewSha256})).status,409);
     assert.equal(git(bare,"rev-parse",ref),scope.baseSha);
     git(bare,"update-ref","-d",ref);
+    assert.equal(db.handoffOccupied(scope),true);
+    assert.throws(()=>db.finishPublication("other",pin.taskId,pin.version,pin.digest,local.commit));
     const published=await publish("push",remote.previewSha256);
     assert.equal(published.status,"published");
+    db.close();db=new Participants(path);
+    assert.equal(db.handoffOccupied(scope),false);
+    assert.equal(db.transferredDraft(scope.pin.draftId),true);
+    assert.throws(()=>db.assertLocalExecution(pin.taskId));
+    assert.throws(()=>db.finishPublication("auth",pin.taskId,pin.version,pin.digest,"a".repeat(40)));
     assert.equal(git(bare,"rev-parse",ref),local.commit);
     assert.equal(git(bare,"rev-parse","main"),scope.baseSha);
     assert.deepEqual(await publish("remote",local.previewSha256),published);

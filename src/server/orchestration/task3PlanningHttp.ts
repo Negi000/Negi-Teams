@@ -1,3 +1,4 @@
+import { EditOccupied } from "./workContinuity.ts";
 import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
 import { PairBlocked } from "./task3Pair.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
@@ -166,7 +167,8 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           }
         }
       }catch(error){
-        if(error instanceof HandoffNotPaused || error instanceof PairBlocked)json(res,409,{code:error.reason});
+        if(error instanceof EditOccupied)json(res,409,{code:"scope-occupied",conflict:error.conflict});
+        else if(error instanceof HandoffNotPaused || error instanceof PairBlocked)json(res,409,{code:error.reason});
         else json(res,409,{error:"登録内容または端末の状態を確認してください。"});
       }
       return true;
@@ -189,7 +191,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
         const authority=await service?.authorityId?.(),store=participantStore?.();
         if(!authority||!store||!execution||req.headers["x-negi-planning-authority"]!==authority)throw Error();
         const current=()=>store.acceptedTransfer(authority,input.taskId,input.version,input.digest);
-        json(res,200,await execution.handoffApplication(current,input));
+        const result=await execution.handoffApplication(current,input);
+        if((input.operation==="push"||input.operation==="remote") && result.status==="published" && "commit" in result && result.commit)
+          store.finishPublication(authority,input.taskId,input.version,input.digest,result.commit);
+        json(res,200,result);
       }catch{json(res,409,{error:"受入記録、回収した成果と元の作業状態を再確認してください。"});}
       return true;
     }

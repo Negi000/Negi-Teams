@@ -36,7 +36,7 @@ export function transferEvidence(c:Pick<Offer,"owner"|"checkpoint"|"peerSha256">
 
 export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
     Partial<Pick<Participants,"requestTransferReview">>,
-    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff">>){
+    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff"|"assertHandoffIdle">>){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
   check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
@@ -87,6 +87,7 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         const {packet:data,boundary,workflow}=await host.handoffPacket(c.scope,c.checkpoint);
         live(c);
         check(!closed && !socket.destroyed && data.length<=limit);
+        host.assertHandoffIdle?.();
         const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer",boundary,c.peerSha256,workflow);
         if(state==="transferred"){res.writeHead(204).end();return;}
         res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/octet-stream"}).end(data);

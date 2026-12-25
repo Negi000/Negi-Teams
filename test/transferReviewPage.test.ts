@@ -318,11 +318,13 @@ test("handoff distinguishes a failed step from a paused run without contacting t
   const {Participants}=await import("../src/server/participants/store.ts");
   const {createServer}=await import("node:http");
   const db=new Participants(":memory:");
+  const {EditOccupied}=await import("../src/server/orchestration/workContinuity.ts");
   const {PairBlocked}=await import("../src/server/orchestration/task3Pair.ts");
   let phase="failed",config="config";
   const pair={info:()=>({mode:"send" as const,project:"walk",target:{host:"pi",agent:"codex"}}),
     receiver:()=>undefined,close(){},async start(){
-      if(phase==="scope-occupied"||phase==="profile-mismatch")throw new PairBlocked(phase);
+      if(phase==="scope-occupied")throw new EditOccupied({path:"docs",host:"pi",taskId:"other",phase:"active"});
+      if(phase==="profile-mismatch")throw new PairBlocked(phase);
       await Task3ExecutionHost.prototype.registeredOffer.call({
         status:async()=>({id:"draft",configSha256:config,phase})
       } as any,{pin:{draftId:"draft",config:"config"}} as any);
@@ -335,14 +337,14 @@ test("handoff distinguishes a failed step from a paused run without contacting t
   const address=server.address();assert.ok(address&&typeof address==="object");
   const origin="http://127.0.0.1:"+address.port;
   const script=developmentPage.split("<script>")[1].split("</script>")[0];
-  const message={textContent:""};
+  const message={textContent:"",setAttribute(){}};
   let calls=0;
   const manage=runInNewContext(script.slice(script.indexOf("async function manage"),script.indexOf("function requestForm"))+";manage",{
     api:origin+"/api/planning/development",add:()=>message,fetch:(url:string,init:RequestInit)=>{
       calls++;return fetch(url,{...init,headers:{...init.headers,cookie:"ebi_auth=local",origin}});
     }
   });
-  for(const [state,expected] of [["scope-occupied",/同じ編集範囲/],["profile-mismatch",/受信側のプロジェクト/],["failed",/工程が失敗/],["running",/まだ処理中/],["needs-reconciliation",/再開できる状態/]] as const){
+  for(const [state,expected] of [["scope-occupied",/docs.*other.*pi.*予約の解除/],["profile-mismatch",/受信側のプロジェクト/],["failed",/工程が失敗/],["running",/まだ処理中/],["needs-reconciliation",/再開できる状態/]] as const){
     phase=state;
     await manage({},"pair",{},"auth");
     assert.match(message.textContent,expected);

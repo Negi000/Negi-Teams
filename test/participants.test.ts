@@ -946,6 +946,26 @@ test("formal start binds the original receipt, isolated policy, signed config an
   assert.equal((await post("start")).status, 409);
   assert.equal((await post("start-preview")).status,409);
   canStart = true;
+  {
+    const pendingStart=await gate.authorize(view,await preview());
+    const conflictTask=String(send(key,"submitDevelopment","parallel",formal).taskId);
+    const conflictRequest=db.claimDevelopment(conflictTask,"walk",1,"host","second");
+    db.recordDevelopment("host",{...conflictRequest,phase:"completed"});
+    const pin={taskId:conflictTask,planningId:conflictRequest.requestId,project:"walk",authority:"host",
+      revision:1,draftId:other,config,approval:"b".repeat(64),generation:0};
+    db.consumeExecution(pin);
+    const scope={pin:{...pin,generation:1},repositoryId:"repo",baseSha:"a".repeat(40),epoch:1,
+      target:{host:"pi",agent:"codex"},allowedPaths:["DOCS/sub"]};
+    db.transferExecution(scope,{host:"win",agent:"codex"},"c".repeat(64),"d".repeat(64),"offer");
+    assert.throws(()=>pendingStart.consume!(),/scope occupied/);
+    assert.equal(db.executionSource(request.requestId)?.generation,0);
+    const held=await post("step-preview");
+    assert.equal(held.status,409);
+    assert.deepEqual((await held.json()).conflict,{path:"docs",taskId:conflictTask,host:"win",phase:"ready"});
+    assert.equal(launches,0);
+    assert.ok((await gate.preview({...view,scope:{...view.scope,allowedPaths:["src"]}},config)).formal);
+    db.decideTransfer({action:"cancel",version:1,taskId:conflictTask,proof:"e".repeat(64)});
+  }
   const expired = await preview();
   now += 300000;
   assert.equal((await post("start", expired)).status, 409);

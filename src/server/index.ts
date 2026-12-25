@@ -446,7 +446,7 @@ const planningOverview = task3Startup?.planningService;
 const task3AuthoringApi=createTask3AuthoringHttp(task3Startup?.authoring??null,authConfig,task3Execution,
   dotsReviewResults!==null,fileBridge!==null,createTask3DecisionObserver(process.env.NEGI_DECISIONS_MODE),
   planningOverview?.overview.bind(planningOverview),
-  planningOverview ? new DevelopmentExecution(() => participants?.participantStore, planningOverview, Date.now, officialReview?.executionOrigin) : undefined);
+  planningOverview ? new DevelopmentExecution(() => participants?.participantStore, planningOverview, Date.now, officialReview?.executionOrigin,handoffPair?.repository) : undefined);
 const fileBridgeApi = createFileBridgeHttp(fileBridge, authConfig,
   fileBridgeRoot && fileBridge ? manifest => readDriveTransferReceipts(fileBridgeRoot, manifest) : undefined,
   fileBridgeRoot && fileBridge ? new FileBridgeMuseResults(fileBridgeRoot) : undefined,

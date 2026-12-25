@@ -33,6 +33,7 @@ export type LocalPlan = {goal:string;later:string;success:string;selectionId:str
 // The preview is short lived and process-local. Only the consumed generation is durable.
 // A restart invalidates previews, never dispatches work, and keeps the signed workflow journal.
 export class DevelopmentExecution {
+  private readonly pair?:{project:string;repositoryId:string};
   private previews = new Map<string, { identity: string; expires: number; singleStep:boolean }>();
   private store: () => Participants | undefined;
   private planner: Pick<Task3PlanningService, "authorityId" | "status" | "originalRequest">;
@@ -44,11 +45,13 @@ export class DevelopmentExecution {
     planner: DevelopmentExecution["planner"],
     clock = Date.now,
     official?:DevelopmentExecution["official"],
+    pair?:{project:string;repositoryId:string},
   ) {
     this.store = store;
     this.planner = planner;
     this.clock = clock;
     this.official=official;
+    this.pair=pair;
   }
 
   private async resolve(view: Task3AuthoringView) {
@@ -126,6 +129,10 @@ export class DevelopmentExecution {
       generation: Number(row.generation),
     };
     store.assertLocalExecution(pin.taskId);
+    const edit=view.policy.filesystem==="workspace-write"?{
+      paths:[...view.scope.allowedPaths],repository:this.pair?.project===pin.project?this.pair.repositoryId:undefined
+    }:undefined;
+    if(edit)store.assertEditAvailable(pin.project,edit.paths,edit.repository);
     const summary = {
       ...pin,
       ...(local?{shareOnStart:true}:{}),
@@ -139,7 +146,7 @@ export class DevelopmentExecution {
       later: row.later,
       success: row.success,
     };
-    return { store, pin, local, summary, identity: JSON.stringify(summary) };
+    return { store, pin, local, edit, summary, identity: JSON.stringify(summary) };
   }
 
   async preview(view: Task3AuthoringView, config: string, singleStep=false) {
@@ -165,7 +172,7 @@ export class DevelopmentExecution {
       singleStep:preview.singleStep,
       consume: () => {
         requireMatch(this.previews.delete(token) && this.clock() < preview.expires);
-        source.store.consumeExecution(source.pin,source.local);
+        source.store.consumeExecution(source.pin,source.local,source.edit);
       },
     };
   }
