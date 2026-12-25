@@ -218,7 +218,7 @@ esac
   const {checkpoint}=await inspectGitHandoff(scope,source);
   const common={scope,checkpoint,port:address.port,expires:Date.now()+300000,ca:join(root,"ca.crt")};
   const client={...common,...dest,...win,hostname:"127.0.0.1",peerSha256:pi.hash};
-  let calls=0,lost=true,lostReview=true,lostFinish=true;
+  let calls=0,lost=true,lostReview=true,lostFinish=true,loseCollectionReply=false;
   const {createWorkflowTemplate}=await import("../src/server/orchestration/executionAssignment.ts");
   const workflow=createWorkflowTemplate({id:"walk",title:"歩数表示",version:1,
     steps:["inspect","edit","check"].map((id,i)=>{
@@ -284,7 +284,10 @@ esac
       if(lost&&args[4]==="accept"){lost=false;throw Error("connection lost");}
       return db.transferExecution(...args);
     }},{async handoffContext(_scope,id,results){return projectHandoffContext(fixtureContext,id,evidence,results);},
-      collectHandoff:(...args)=>execution.collectHandoff(...args),
+      async collectHandoff(...args){
+        await execution.collectHandoff(...args);
+        if(loseCollectionReply){loseCollectionReply=false;throw Error("lost collection reply");}
+      },
       async handoffPolicy(){return verificationPolicy(["edited example"],verification);},
       async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
@@ -563,8 +566,18 @@ esac
   const retry={version:report.version,approval:verified.final.verified.digest};
   assert.equal(verified.version,report.version);
   assert.equal((await localPost("collect",{...retry,version:report.version-1})).status,409);
-  assert.equal((await (await localPost("collect",retry)).json()).returned,true);
-  assert.equal((await status()).version,report.version);
+  // The receiver saved the packet but its response did not reach the sender.
+  // Read the stored verification record again without invoking verify.
+  loseCollectionReply=true;
+  assert.equal((await localPost("collect",retry)).status,409);
+  assert.equal(loseCollectionReply,false);
+  const resumed=await (await localPost("status")).json();
+  assert.equal(resumed.verified.digest,report.verified.digest);
+  assert.equal(resumed.version,report.version);
+  const recovered=await (await localPost("collect",{version:resumed.version,approval:resumed.verified.digest})).json();
+  assert.equal(recovered.returned,true);
+  assert.equal(recovered.verified.digest,report.verified.digest);
+  assert.deepEqual(await status(),report);
   assert.equal(await readFile(join(source.repository,"src/b"),"utf8"),"remove\n");
   const accept=async(data:object,extra={})=>(await fetch(url+"/accept-transfer",{
     method:"POST",headers:{...headers,...extra},body:JSON.stringify(data)})).status;
