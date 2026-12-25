@@ -6,7 +6,8 @@ import {developmentPage} from "../src/server/orchestration/developmentPage.ts";
 test("development page confirms the selected step and sends only review pins",async()=>{
   const elements:Element[]=[];
   class Element {
-    textContent="";disabled=false;value="";
+    textContent="";disabled=false;value="";id="";style={};
+    scrollIntoView(){focused=this.id==="task-task";}
     onclick?:()=>Promise<void>;
     oninput?:()=>void;
     append(child:Element){elements.push(child);}
@@ -36,7 +37,10 @@ test("development page confirms the selected step and sends only review pins",as
     return confirmed;
   };
   const script=developmentPage.split("<script>")[1].split("</script>")[0];
-  await runInNewContext(script,{document,fetch,confirm});
+  let focused=false;
+  await runInNewContext(script,{document,fetch,confirm,location:{hash:"#task-task"},
+    requestAnimationFrame:(callback:()=>void)=>callback()});
+  assert.ok(focused);
   assert.ok(elements.some(e=>e.textContent==="計画ID　plan　計画作成済み"));
   const field=elements.find(e=>e.tag==="input")!,button=elements.find(e=>e.textContent==="この工程だけ再開を許可")!;
   assert.ok(button.disabled);

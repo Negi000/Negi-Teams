@@ -601,8 +601,9 @@ async function load(){
     }
     for(const r of rows){
       const box=add(main,'article','');
-      if(r.planningId && typeof location!=="undefined" && location.hash==="#plan-"+encodeURIComponent(r.planningId)){
-        box.id="plan-"+r.planningId;
+      const taskLink=typeof location!=="undefined" && location.hash==="#task-"+encodeURIComponent(r.taskId);
+      if(taskLink || (r.planningId && typeof location!=="undefined" && location.hash==="#plan-"+encodeURIComponent(r.planningId))){
+        box.id=taskLink?"task-"+r.taskId:"plan-"+r.planningId;
         box.style.borderColor="#146453";
         requestAnimationFrame(()=>box.scrollIntoView({block:"start"}));
       }

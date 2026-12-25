@@ -1020,17 +1020,23 @@ test("Task3 separates registration, read-only execution status, and an explicit 
   } finally { await f.close(); }
 });
 
-test("start conflict identifies the holder and gives phase-specific instructions without another request",()=>{
-  const html=task3PlanPageHtml(id);
-  const text={textContent:""},panel={hidden:true};
-  const render=new Script(html.slice(html.indexOf("function showEditConflict("),html.indexOf("function startExecution("))+";showEditConflict")
-    .runInNewContext({$:(name:string)=>name==="conflict"?panel:text});
+test("formal start conflict links to the holder without losing the connection or starting work",async()=>{
+  const page=planPageFixture(),turn=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  page.take("status").reply(200,{...view("registered"),planningReceipt:{projectId:"docs-project",requestId:id}});
+  await turn();
+  page.take("execution").reply(200,{schema:"negi-task3-execution-view/1",id,configSha256:digest,phase:"ready",canStart:true});
+  await turn();
   for(const [phase,expected] of [["active",/範囲を分け/],["ready",/受信待ち/],["uncertain",/切断だけでは/]] as const){
-    panel.hidden=true;
-    assert.equal(render({status:409,value:{code:"scope-occupied",conflict:{path:"docs",taskId:"other",host:"pi",phase}}}),true);
-    assert.equal(panel.hidden,false);
-    assert.match(text.textContent,/docs.*other.*pi/);
-    assert.match(text.textContent,expected);
+    const start=page.element("actions").childNodes.find(node=>node.textContent==="実行を開始")!;
+    assert.equal(start.disabled,false);
+    start.listeners.get("click")!();
+    page.take("start-preview","POST").reply(409,{code:"scope-occupied",conflict:{path:"docs",taskId:"other",host:"pi",phase}});
+    await turn();
+    assert.equal(page.element("conflict").hidden,false);
+    assert.match(page.element("conflict-text").textContent,/docs.*other.*pi/);
+    assert.match(page.element("conflict-text").textContent,expected);
+    assert.equal(page.element("conflict-link").href,"/planning/development#task-other");
+    assert.equal(page.element("connection").dataset.connection,"online");
+    assert.deepEqual(page.requests,[]);
   }
-  assert.equal(render({status:409,value:{}}),false);
 });
