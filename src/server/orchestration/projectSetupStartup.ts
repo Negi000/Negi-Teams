@@ -8,10 +8,23 @@ export class ProjectSetupMasterStartupError extends Error {
   }
 }
 
+export function residentToolIsolationHeld(error: unknown): boolean {
+  return error instanceof ProjectSetupMasterStartupError && error.cause instanceof ResidentMasterToolIsolationHeldError;
+}
+
+/** Independent T3 approval is local to a connected setup. Never resume the held resident. */
+export function officialApprovalAvailable(state:{
+  shuttingDown:boolean; storageHeld:boolean; legacyHeld:boolean; sameSetup:boolean;
+  residentIsolationHeld:boolean; task3Ready:boolean;
+}) {
+  return !state.shuttingDown && !state.storageHeld && (!state.legacyHeld ||
+    (state.sameSetup && state.residentIsolationHeld && state.task3Ready));
+}
+
 /** Only a known host error selects a public message; never expose arbitrary
  * causes, exception text, account values or paths through the setup API. */
 export function projectSetupMasterStartupMessage(error: unknown): string | null {
-  return error instanceof ProjectSetupMasterStartupError && error.cause instanceof ResidentMasterToolIsolationHeldError
+  return residentToolIsolationHeld(error)
     ? RESIDENT_MASTER_TOOL_POLICY_HOLD_MESSAGE : null;
 }
 

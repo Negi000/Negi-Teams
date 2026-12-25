@@ -51,13 +51,16 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
   };
   try {
     available = false;
+    assert.equal(host.readyForOfficialApproval,false);
     assert.equal((await host.status(id)).startHold, "host-held");
     await assert.rejects(host.start(id, configSha256));
     available = true;
     accountReady = false;
+    assert.equal(host.readyForOfficialApproval,false);
     assert.equal((await host.status(id)).startHold, "connection-unavailable");
     await assert.rejects(host.start(id, configSha256));
     accountReady = true;
+    assert.equal(host.readyForOfficialApproval,true);
     assert.equal((await host.status(id)).canStart, true);
     delete process.env.NEGI_TASK3_LIVE_OUTPUT;
     assert.deepEqual(host.liveOutput(id), { id, status: "disabled" });
@@ -75,6 +78,7 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
     const transfer=()=>host.handoffPacket({pin:{draftId:id,config:configSha256}} as any,"c".repeat(64));
     await assert.rejects(transfer(),/no confirmed task boundary/);
     const paused=await host.start(id,configSha256,()=>{ approvals++; });
+    assert.equal(host.readyForOfficialApproval,false);
     assert.throws(()=>host.pause(id,configSha256));
     assert.equal(host.pause(id,paused.stopSha256!).pausing,true);
     await assert.rejects(transfer(),/no confirmed task boundary/);

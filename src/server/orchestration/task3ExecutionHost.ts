@@ -95,6 +95,8 @@ export class Task3ExecutionHost {
     if (connection.phase !== "ready" || connection.selectedAccount?.ready !== true) return "connection-unavailable";
     return undefined;
   }
+  // Only a readiness check. Approval, registration and start each need their own consent.
+  get readyForOfficialApproval() { return this.startHold() === undefined; }
   get readOnly() { return this.connection === null; }
   currentOperation() {
     if (this.closed) return undefined;

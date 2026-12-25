@@ -105,7 +105,7 @@ import { LiveCodexExecutionCatalog } from "./orchestration/codexExecutionCatalog
 import { readSetupTask3Catalogs } from "./orchestration/setupTask3Catalogs.ts";
 import { createProjectSetupHttp } from "./orchestration/projectSetupHttp.ts";
 import { createResidentDiagnosticHttp } from "./orchestration/residentDiagnosticHttp.ts";
-import { startConfirmedSetupMaster, projectSetupMasterStartupMessage } from "./orchestration/projectSetupStartup.ts";
+import { startConfirmedSetupMaster, projectSetupMasterStartupMessage, residentToolIsolationHeld, officialApprovalAvailable } from "./orchestration/projectSetupStartup.ts";
 import { LocalStorageConsole } from "./orchestration/storageConsole.ts";
 import { settingsHoldMessage, taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
 import { createStorageHttp } from "./orchestration/storageHttp.ts";
@@ -228,6 +228,7 @@ if(bootConfiguration)try{setupStartup=await startupTrace.measure("configuration-
   allowDirtyHistory:storageMode==="indexed"&&process.env.NEGI_VERSIONED_TASKS==="saved-setup/1"}))}catch{configurationStartupHeld=true;}
 const executionRuntimeHeld=setupStartup?.executionRuntimeAvailable===false;
 let openingTaskReaders=true;
+let residentIsolationHeld=false;
 let setupModelsVerified=!setupStartup&&!configurationStartupHeld;
 let setupActivationError:string|null=configurationStartupHeld?"設定・作業場所の起動条件を確認できません。プロジェクト設定で保存状態を確認してください。":null;
 const reviewConfigPath = process.env.NEGI_REVIEW_CONFIG;
@@ -261,7 +262,10 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
     const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
     officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
       process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
-      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?()=>!executionHeld()&&!shuttingDown:undefined,
+      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?sameSetup=>officialApprovalAvailable({
+        shuttingDown,storageHeld:task3StorageHeld(),legacyHeld:executionHeld(),sameSetup,residentIsolationHeld,
+        task3Ready:!!task3Startup && task3Execution?.readyForOfficialApproval===true
+      }):undefined,
       projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup,
         planner:codexSubscription && process.env.NEGI_CODEX_CONNECTION_ROOT?{
           subscription:codexSubscription,connectionRoot:process.env.NEGI_CODEX_CONNECTION_ROOT,
@@ -2305,6 +2309,7 @@ async function startFixedEbi(): Promise<void> {
     }
   } catch (err) {
     if(shuttingDown)return;
+    residentIsolationHeld=residentToolIsolationHeld(err);
     if(setupStartup&&!storageMaintenance&&!storageStartupHeld&&!configurationStartupHeld)setupActivationError=projectSetupMasterStartupMessage(err)??"担当モデル・ログイン・起動設定を確認できないため保留しています。現在の設定とサーバーの起動状態を確認してください。";
     if(managedTasksOnly)broadcast({type:"notice",id:"fixed-startup",text:"統括の起動設定を確認できません。Task環境では旧CLIの担当を起動せず、作業一覧の登録済みTaskを使用します。"});
     console.warn(`[ebi-team] 固定エビ config の読み込みに失敗:`, err);

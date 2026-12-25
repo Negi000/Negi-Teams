@@ -24,7 +24,7 @@ const approval=prepared.extend({approvalSha256:digest});
 
 // The registered stores, never a browser-supplied location, define the source.
 // Only the current request per project may be advanced to a fresh review.
-export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:()=>boolean,
+export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:(sameSetup:boolean)=>boolean,
   runtime?:{configuration:LocalProjectConfiguration;available:()=>boolean;
     planner?:{subscription:CodexSubscriptionConnection;connectionRoot:string;available:()=>boolean}}){
   const config=z.strictObject({setup:path,requests:path,plans:path,planning:planningPolicy.optional()}).parse(raw);
@@ -33,6 +33,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   const requests=await Task3PlanningRequests.open(config.requests);
   const issuer=new Task3OfficialIssuer(project,requests,await HumanReviewProofStore.openExisting(config.plans,100_000));
   const connected=runtime?.configuration.setup.root===project.setup.root?runtime:undefined;
+  const approvalReady=()=>canApprove?.(!!connected)===true;
   const history:import("./task3PreparationInputs.ts").OfficialHistory|undefined=connected?
     preview=>issuer.historicalSource(connected.configuration,preview):undefined;
   async function prepare({projectId,requestId,receiptSha256}:z.infer<typeof selection>){
@@ -130,7 +131,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         if(approved && approved.hash!==hash)throw Error("Approval changed");
         await current();
         return {...pin,preparationSha256,approvalSha256:hash,executionAuthorized:!!approved,
-          executionAvailable:!!connected?.available(),canApprove:!!canApprove?.(),registered:!!registration,configSha256:approved?.config.configSha256,
+          executionAvailable:!!connected?.available(),canApprove:approvalReady(),registered:!!registration,configSha256:approved?.config.configSha256,
           roles:roles.map(({definition,binding})=>({id:definition.id,model:binding.profile.model,access:definition.access})),
           filesystem:policy.filesystem,network:policy.network,tools:policy.tools,
           verification:subject.verification.map(v=>v.requirement)};
@@ -139,7 +140,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
     ...(canPrepare && canApprove && {
       async approveAndRegister(input:unknown){
         const pin=approval.parse(input);
-        if(!canApprove())throw Error("Approval disabled");
+        if(!approvalReady())throw Error("Approval disabled");
         const {store,preview,current}=await prepare(pin);
         if(preview.hash!==pin.preparationSha256)throw Error("Preparation changed");
         const authority=await Task3ExecutionAuthority.open(project,store,"existing");
@@ -147,10 +148,10 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         if(conditions.subject.preparation.hash!==preview.hash||conditions.hash!==pin.approvalSha256)
           throw Error("Execution conditions changed");
         await current();
-        if(!canApprove())throw Error("Approval disabled");
+        if(!approvalReady())throw Error("Approval disabled");
         const approved=await authority.confirm(pin.requestId,conditions.hash);
         await current();
-        if(!canApprove())throw Error("Registration disabled");
+        if(!approvalReady())throw Error("Registration disabled");
         const registered=await authority.register(pin.requestId,approved.config.configSha256);
         await current();
         return {...pin,configSha256:registered.config.configSha256,runId:registered.config.runId,

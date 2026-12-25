@@ -4,7 +4,7 @@ import { CodexAppServerBrain } from "../src/server/master/codexAppServerBrain.ts
 import { MasterSession } from "../src/server/master/session.ts";
 import type { MasterBrain } from "../src/server/master/brain.ts";
 import { ResidentMasterToolIsolationHeldError, RESIDENT_MASTER_TOOL_POLICY_HOLD_MESSAGE } from "../src/server/master/residentMasterToolPolicy.ts";
-import { ProjectSetupMasterStartupError, projectSetupMasterStartupMessage, startConfirmedSetupMaster } from "../src/server/orchestration/projectSetupStartup.ts";
+import { officialApprovalAvailable, residentToolIsolationHeld, ProjectSetupMasterStartupError, projectSetupMasterStartupMessage, startConfirmedSetupMaster } from "../src/server/orchestration/projectSetupStartup.ts";
 
 test("confirmed setup preserves the real tool-policy hold without provider launch or restart", async () => {
   let launches = 0, brains = 0;
@@ -57,4 +57,15 @@ test("an ordinary successful restart clears the previous startup diagnosis", asy
     while (session.state !== "idle") { assert.ok(Date.now() < deadline); await new Promise(resolve => setTimeout(resolve, 5)); }
     assert.equal(brains, 2); assert.equal(session.startupFailure, null);
   } finally { await session.stop(); }
+});
+
+test("only an isolated resident hold allows the same ready T3 host to offer official approval",()=>{
+  const cause=new ResidentMasterToolIsolationHeldError();
+  const state={sameSetup:true,shuttingDown:false,storageHeld:false,legacyHeld:true,task3Ready:true,
+    residentIsolationHeld:residentToolIsolationHeld(new ProjectSetupMasterStartupError(cause))};
+  assert.equal(officialApprovalAvailable(state),true);
+  for(const override of [{sameSetup:false},{shuttingDown:true},{storageHeld:true},{task3Ready:false},
+    {residentIsolationHeld:residentToolIsolationHeld(new ProjectSetupMasterStartupError(new Error(cause.message)))}])
+    assert.equal(officialApprovalAvailable({...state,...override}),false);
+  assert.equal(officialApprovalAvailable({...state,legacyHeld:false,residentIsolationHeld:false}),true);
 });
