@@ -107,7 +107,7 @@ import { createProjectSetupHttp } from "./orchestration/projectSetupHttp.ts";
 import { createResidentDiagnosticHttp } from "./orchestration/residentDiagnosticHttp.ts";
 import { startConfirmedSetupMaster, projectSetupMasterStartupMessage } from "./orchestration/projectSetupStartup.ts";
 import { LocalStorageConsole } from "./orchestration/storageConsole.ts";
-import { taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
+import { settingsHoldMessage, taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
 import { createStorageHttp } from "./orchestration/storageHttp.ts";
 import { createMasterTurnProviderInspector } from "./orchestration/masterTurnProviderInspection.ts";
 import { composeAccountIdentityService } from "./orchestration/accountIdentityService.ts";
@@ -373,7 +373,7 @@ try{
   versionedStartup=null;
   task3Startup=null;
   task3Execution=null;
-  setupActivationError="保存状態・実行設定を確認できないため開始を保留しています。保存状態の画面で元の記録を確認してください。";
+  setupActivationError=settingsHoldMessage(storageStartupHoldReason)??"保存状態・実行設定を確認できないため開始を保留しています。保存状態の画面で元の記録を確認してください。";
 }
 openingTaskReaders=false;
 if(setupStartup?.dirtyCheckout&&!storageStartupHeld)setupActivationError="作業フォルダに未コミットの変更があります。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。";

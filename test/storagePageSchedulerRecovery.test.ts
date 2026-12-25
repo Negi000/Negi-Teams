@@ -213,9 +213,13 @@ test("contract mismatch shows a read-only recovery explanation and clears it on 
   await elements.get("refresh")!.fire("click");
   assert.equal(elements.get("startup-contract-help")!.hidden,true);
   assert.match(elements.get("startup-next-title")!.textContent,/起動条件/);
+  current={...current,startupHoldReason:"settings-legacy",startupError:"第1版の担当モデル設定を確認してください。"};
+  await elements.get("refresh")!.fire("click");
+  assert.equal(elements.get("startup-next-copy")!.textContent,current.startupError);
+  assert.equal(elements.get("startup-work")!.hidden,true);
   current={...current,startupHoldReason:null,executionHeld:false,startupError:""};
   await elements.get("refresh")!.fire("click");
   assert.equal(elements.get("startup-contract-help")!.hidden,true);
   assert.equal(elements.get("startup-work")!.hidden,false);
-  assert.deepEqual(methods,["GET","GET","GET"]);
+  assert.deepEqual(methods,["GET","GET","GET","GET"]);
 });

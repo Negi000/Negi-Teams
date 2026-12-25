@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import type { StartupTrace } from "../startupTrace.ts";
 import type { CodexModelCapability } from "../master/appServerClient.ts";
 import { HumanReviewProofStore } from "./humanReviewProof.ts";
-import type { LocalProjectConfiguration } from "./projectConfiguration.ts";
+import { TaskSettingsHold } from "./taskStartupHold.ts";
+import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import { parseExecutionProfile, savedSetupCodexCatalog, type ExecutionProfileVersion } from "./modelRegistry.ts";
 import { RuntimeModelGenerations } from "./runtimeModelGenerations.ts";
 import { TaskPlannerDraftAuthority } from "./taskPlannerDraft.ts";
@@ -24,6 +25,13 @@ type SchedulerRecoveryParticipants = Pick<NonNullable<ConstructorParameters<type
   "versionedTasks" | "verifyResultRevision" | "verifyRevisionCandidateAbandon" | "verifyCorrectionRestore" | "task3Source">;
 
 function check(value: unknown, reason: string): asserts value { if (!value) throw Error("V2 startup: " + reason); }
+function requireSettings(current: ProjectConfiguration | null, bootHash:string):
+  asserts current is Extract<ProjectConfiguration,{schema:"negi-project-configuration/2"}> {
+  if(!current)throw new TaskSettingsHold("settings-missing");
+  if(current.hash!==bootHash)throw new TaskSettingsHold("settings-changed");
+  if(!current.projects.length)throw new TaskSettingsHold("settings-empty");
+  if(current.schema!=="negi-project-configuration/2")throw new TaskSettingsHold("settings-legacy");
+}
 const normalized = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 export function versionedTaskStartupEnabled(value: string | undefined): boolean {
   if (value === undefined || value === "") return false;
@@ -38,8 +46,7 @@ export async function existingVersionedSchedulerParticipants(options: {
   modelGenerations?: RuntimeModelGenerations;
 }): Promise<SchedulerRecoveryParticipants & { task3Authority: Task3ExecutionAuthority | null }> {
   const current = await options.configuration.current(), setup = options.configuration.setup;
-  check(current?.schema === "negi-project-configuration/2" && current.hash === options.bootHash && current.projects.length,
-    "existing versioned settings required");
+  requireSettings(current,options.bootHash);
   const registration = structuredClone(options.registration), root = join(setup.root, "task-state");
   check(normalized(registration.root) === normalized(join(root, "master-conversations")) &&
     normalized(registration.turnRoot) === normalized(join(root, "master-turns")) &&
@@ -81,8 +88,7 @@ export async function openVersionedTaskStartup(options: {
   trace?: StartupTrace;
 }) {
   const current = await (options.trace ? options.trace.measure("versioned-current",()=>options.configuration.current()) : options.configuration.current()), setup = options.configuration.setup;
-  check(current?.schema === "negi-project-configuration/2" && current.hash === options.bootHash && current.projects.length,
-    "original current versioned settings required");
+  requireSettings(current,options.bootHash);
   const registration = structuredClone(options.registration), root = join(setup.root, "task-state");
   check(normalized(registration.root) === normalized(join(root, "master-conversations")) &&
     normalized(registration.turnRoot) === normalized(join(root, "master-turns")) &&
@@ -95,7 +101,8 @@ export async function openVersionedTaskStartup(options: {
     const binding = current.modelRegistry.bindings.find(b => b.role === role && b.scope.kind === "project" && b.scope.projectId === projectId) ??
       current.modelRegistry.bindings.find(b => b.role === role && b.scope.kind === "global");
     const raw = binding && current.modelRegistry.profiles.find(p => p.id === binding.profileId && p.version === binding.profileVersion && p.hash === binding.profileHash);
-    check(raw, "exact role profile missing"); const profile = parseExecutionProfile(raw);
+    if(!raw)throw new TaskSettingsHold(role==="coordinator"?"coordinator-missing":"implementer-missing");
+    const profile = parseExecutionProfile(raw);
     check(profile.adapterId === "codex-app-server" && profile.adapterVersion === "negi-codex-adapter.1" &&
       profile.providerId === "openai" && profile.effort !== null && profile.capabilityEvidence.accountIdentity === "verified",
       "role requires a supported verified profile"); return profile;

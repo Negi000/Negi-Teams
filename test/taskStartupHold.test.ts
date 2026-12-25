@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StagedTaskAuthorityChangedError } from "../src/server/orchestration/versionedTaskApprovalEvidence.ts";
-import { taskStartupHoldReason } from "../src/server/orchestration/taskStartupHold.ts";
+import { existingVersionedSchedulerParticipants, openVersionedTaskStartup } from "../src/server/orchestration/versionedTaskStartup.ts";
+import { settingsHoldMessage, taskStartupHoldReason, TaskSettingsHold } from "../src/server/orchestration/taskStartupHold.ts";
 
 test("startup publishes a closed contract diagnosis without interpreting arbitrary errors", () => {
   const mismatch = new StagedTaskAuthorityChangedError();
@@ -11,4 +12,31 @@ test("startup publishes a closed contract diagnosis without interpreting arbitra
     { name: mismatch.name, code: "task-contract-authority-changed", message: mismatch.message }])
     assert.equal(taskStartupHoldReason(other), null);
   assert.equal(JSON.stringify({ startupHoldReason: taskStartupHoldReason(mismatch) }).includes("private"), false);
+});
+
+test("normal and maintenance startup distinguish configuration holds before opening storage",async()=>{
+  const initial={schema:"negi-project-configuration/1",hash:"private",projects:[{}]};
+  for(const [current,reason,copy] of [
+    [null,"settings-missing",/登録状況/],
+    [{...initial,hash:"changed"},"settings-changed",/起動中/],
+    [{...initial,projects:[]},"settings-empty",/作業先/],
+    [initial,"settings-legacy",/担当モデル/],
+  ] as const){
+    for(const open of [openVersionedTaskStartup,existingVersionedSchedulerParticipants]){
+      await assert.rejects(open({configuration:{current:async()=>current},bootHash:"private"} as never),error=>{
+        assert.ok(error instanceof TaskSettingsHold);
+        error.message+=" private input";
+        const code=taskStartupHoldReason(error);
+        assert.equal(code,reason);
+        const text=settingsHoldMessage(code)!;
+        assert.match(text,copy);
+        assert.doesNotMatch(text,/private/);
+        return true;
+      });
+    }
+  }
+  assert.equal(taskStartupHoldReason(new Error("V2 startup: settings-legacy")),null);
+  assert.equal(settingsHoldMessage(null),null);
+  for(const role of ["coordinator-missing","implementer-missing"] as const)
+    assert.match(settingsHoldMessage(taskStartupHoldReason(new TaskSettingsHold(role)))!,role==="coordinator-missing"?/統括/:/実装/);
 });

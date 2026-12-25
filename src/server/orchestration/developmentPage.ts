@@ -551,10 +551,11 @@ async function load(){
     if(dirtyCheckout)add(main,'p','作業フォルダに未コミットの変更があるため、履歴の閲覧のみ可能です。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。');
     if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'&&!r.transfer?.verified?.acceptedAt)){
       add(main,'p','実行管理に接続できないため、一部の依頼で引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');
-      add(main,'a','保存状態を確認').href='/storage';
     }
     if(!authority&&rows.some(r=>r.transfer?.verified?.acceptedAt))
       add(main,'p','保存済みの計画と受け入れ記録を照合しました。実行管理は停止中です。');
+    if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'))
+      add(main,'a','保存状態を確認').href='/storage';
     if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
     for(const plan of plans||[]){
       if(dirtyCheckout)add(main,'p','署名付き計画　'+plan.requestId);

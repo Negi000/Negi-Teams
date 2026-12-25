@@ -84,11 +84,12 @@ test("accepted transfer requests only its pinned receipt and shows a blocked tar
   await elements.find(e=>e.textContent==="T3の受入記録を保存して反映先を確認")!.onclick!();
   assert.equal(posts,1);
   assert.ok(elements.some(e=>e.textContent?.includes("反映を保留")));
-  const history=async()=>({ok:true,json:async()=>({rows:[row],dirtyCheckout:true,
+  const history=async()=>({ok:true,json:async()=>({rows:[{...row,phase:"completed"}],dirtyCheckout:true,
     plans:[{requestId:"saved-plan"}],drafts:{},missing:[]})});
   await runInNewContext(developmentPage.split("<script>")[1].split("</script>")[0],{document,fetch:history});
   assert.ok(elements.some(e=>e.textContent.includes("未コミット")));
   assert.ok(elements.some(e=>e.textContent.includes("実行管理は停止中")));
+  assert.ok(elements.some(e=>e.tag==="a"&&e.textContent==="保存状態を確認"));
   assert.ok(!elements.some(e=>e.textContent.includes("照合できません")));
   assert.ok(elements.some(e=>e.textContent.includes("受け入れ済み")));
   assert.ok(elements.some(e=>e.textContent.includes("saved-plan")));
