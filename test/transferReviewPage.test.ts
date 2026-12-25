@@ -46,6 +46,13 @@ test("development page confirms the selected step and sends only review pins",as
   confirmed=true;
   await button.onclick!();assert.equal(posts,1);
   assert.equal(note.textContent,"1 件");
+  assert.ok(!elements.some(e=>e.textContent==="保存状態を確認"));
+  const offline=async()=>({ok:true,json:async()=>({rows:[{...row,transfer:undefined}],drafts:{},missing:[]})});
+  await runInNewContext(script,{document,fetch:offline});
+  assert.ok(elements.some(e=>e.textContent.includes("受け入れ記録を照合できません")));
+  assert.ok(elements.some(e=>e.tag==="a"&&e.textContent==="保存状態を確認"));
+  assert.ok(!elements.some(e=>e.tag==="button"));
+  assert.equal(posts,1);
 });
 
 test("accepted transfer requests only its pinned receipt and shows a blocked target",async()=>{

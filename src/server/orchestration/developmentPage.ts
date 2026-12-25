@@ -547,6 +547,10 @@ async function load(){
     if(!res.ok) throw Error();
     const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
+    if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed')){
+      add(main,'p','実行管理に接続できないため、引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');
+      add(main,'a','保存状態を確認').href='/storage';
+    }
     if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
     for(const plan of plans||[])officialPanel(plan);
     if(canCreate&&catalog?.projects?.length){
