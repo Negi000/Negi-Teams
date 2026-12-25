@@ -26,7 +26,7 @@ function check(ok:unknown):asserts ok{if(!ok)throw Error("Pi subscription unavai
 
 export async function createPiReceiver(pair:unknown,raw:unknown,held:()=>boolean){
   const c=registration.parse(raw);
-  const peer=z.object({mode:z.literal("receive"),project:z.literal(c.project),repository:z.literal(c.repository)}).parse(pair);
+  const peer=z.object({mode:z.literal("receive"),project:z.literal(c.project),repository:z.literal(c.repository).default(c.repository)}).parse(pair);
   check(process.platform==="linux" && !held() && (await lstat(c.executable)).isFile() &&
     await realpath(c.codexHome)===c.codexHome && (await lstat(c.codexHome)).isDirectory());
   const profile={active:true,project:peer.project,repository:peer.repository,

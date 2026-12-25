@@ -998,6 +998,15 @@ async function replaceCreatedMetadata(path: string, content: string) {
   check((await stableMetadataFile(path)).text === content, "created Git metadata write unconfirmed");
 }
 
+// Only for a newly restored, private standalone copy immediately before rename.
+// No Git command may run in the staged tree after the hooks path is rebound.
+export async function prepareStandaloneMove(checkout:string, destination:string, baseSha:string) {
+  const path=join(checkout,".git","config");
+  check((await stableMetadataFile(path)).text===standaloneConfig(checkout,baseSha.length),
+    "staged standalone configuration changed");
+  await replaceCreatedMetadata(path,standaloneConfig(destination,baseSha.length));
+}
+
 async function captureStandaloneMetadata(checkout: string, baseSha: string) {
   const root = join(checkout, ".git"), directories = await directoryPins(SNAPSHOT_DIRECTORIES.map(name => join(root, name)));
   const knownFiles = new Set(["HEAD", "config", "shallow", "index"]), packs: string[] = [];

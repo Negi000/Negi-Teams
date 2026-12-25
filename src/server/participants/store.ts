@@ -279,6 +279,10 @@ export class Participants {
     return new WorkContinuity(this.db,()=>this.db.isTransaction);
   }
 
+  handoffOccupied(scope:HandoffScope){
+    return this.transferCore().occupied(scope.repositoryId,scope.allowedPaths);
+  }
+
   transferExecution(scope:HandoffScope, owner:{host:string;agent:string}, checkpoint:string,
       evidence:string, action:"offer"|"accept",steps?:Step[],peer?:string,workflow?:import("../orchestration/executionAssignment.ts").WorkflowTemplateVersion) {
     const core=this.transferCore();

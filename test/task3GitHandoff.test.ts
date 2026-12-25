@@ -252,13 +252,20 @@ esac
   await assert.rejects(sender.start({...input,bind:"127.0.0.1"},db,"auth"));
   await assert.rejects(sender.start({...input,generation:2},db,"auth"));
   await assert.rejects(sender.start(input,db,"different"));
+  await assert.rejects(sender.start(input,Object.assign(Object.create(db),{
+    executionSource:db.executionSource.bind(db),transferStatus:db.transferStatus.bind(db),handoffOccupied:()=>true
+  }),"auth"),{reason:"scope-occupied"});
+  assert.equal(sender.info()?.taskId,undefined);
   await sender.start(input,db,"auth");
   try{
     await assert.rejects(sender.start(input,db,"auth"));
     const receiverConfig={...pair,mode:"receive",hostname:"127.0.0.1",cert:win.cert,key:win.key,
       peerSha256:pi.hash,repository:dest.repository,checkoutRoot:root,hooksRoot:dest.hooksRoot,receiptRoot:root,file:"src/b"};
     const profile={active:true,project:"walk",repository:dest.repository,allowedPaths:["src"],config:{verification}};
-    const receiver=createPair(receiverConfig,()=>false,null,undefined,[profile]);
+    const inferred={...receiverConfig,repository:undefined};
+    assert.throws(()=>createPair(inferred,()=>false,null,undefined,[]));
+    assert.throws(()=>createPair(inferred,()=>false,null,undefined,[profile,profile]));
+    const receiver=createPair(inferred,()=>false,null,undefined,[profile]);
     await assert.rejects(receiver.start({hostname:"localhost"}));
     await assert.rejects(discoverTransfer({...receiverConfig,...other}));
     await assert.rejects(discoverTransfer({...receiverConfig,peerSha256:other.hash}));
@@ -560,6 +567,7 @@ esac
   await writeFile(join(dest.checkout,"src/b"),"edited\n");
   const verified=await (await localPost("verify",verify)).json();
   assert.equal(verified.final?.returned,true);
+  assert.equal((await (await localPost("status")).json()).returned,true);
   assert.ok(verified.final?.verified?.digest,JSON.stringify(verified));
   assert.equal((await localPost("verify",verify)).status,409);
   const report=await status();
@@ -572,10 +580,12 @@ esac
   assert.equal((await localPost("collect",retry)).status,409);
   assert.equal(loseCollectionReply,false);
   const resumed=await (await localPost("status")).json();
+  assert.equal(resumed.returned,undefined);
   assert.equal(resumed.verified.digest,report.verified.digest);
   assert.equal(resumed.version,report.version);
   const recovered=await (await localPost("collect",{version:resumed.version,approval:resumed.verified.digest})).json();
   assert.equal(recovered.returned,true);
+  assert.equal((await (await localPost("status")).json()).returned,true);
   assert.equal(recovered.verified.digest,report.verified.digest);
   assert.deepEqual(await status(),report);
   assert.equal(await readFile(join(source.repository,"src/b"),"utf8"),"remove\n");
@@ -867,4 +877,29 @@ test("plan review only shows a single matching GitHub origin and never contacts 
   assert.equal(await githubDestination(repository),"git@github.com:example/trial.git");
   git(repository,"config","url.https://example.invalid/.insteadOf","https://github.com/");
   assert.equal(await githubDestination(repository),null);
+});
+
+test("publish only a complete return, preserve interrupted staging and refuse a changed retry",async t=>{
+  const {scope,source,dest}=await fixture(t);
+  const {collectTransfer}=await import("../src/server/orchestration/task3TransferApplication.ts");
+  const worktreeRoot=dest.checkout;
+  await mkdir(worktreeRoot);
+  const old=join(worktreeRoot,"collect-interrupted");
+  await mkdir(old);
+  const {checkpoint}=await inspectGitHandoff(scope,source);
+  const packet=await exportGitHandoff(scope,source,checkpoint);
+  const published=join(worktreeRoot,"return-"+checkpoint);
+  const registration={worktreeRoot,repository:dest.repository,source:{scope},
+    config:{configSha256:scope.pin.config,assignment:{baseSha:scope.baseSha}}};
+  const collect=(check:()=>void)=>collectTransfer(registration as any,scope,checkpoint,packet,check);
+  const {existsSync}=await import("node:fs");
+  await assert.rejects(collect(()=>{assert.equal(existsSync(published),false);throw Error("shutdown");}),/shutdown/);
+  assert.equal(existsSync(published),false);
+  await collect(()=>assert.equal(existsSync(published),false));
+  assert.ok(existsSync(old));
+  await collect(()=>assert.fail("already published"));
+  const file=join(published,"tree","src","a");
+  await writeFile(file,"local change");
+  await assert.rejects(collect(()=>{}));
+  assert.equal(await readFile(file,"utf8"),"local change");
 });

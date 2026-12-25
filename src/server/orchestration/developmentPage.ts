@@ -267,6 +267,7 @@ function destinationPanel(d){
         add(body,'p','検証記録　'+v.digest);
         if(s.returned||f?.returned)add(body,'p','元端末に成果ファイルを回収しました。');
         else if(f?.returned===false)add(body,'p','成果の回収を確認できません。固定検証を繰り返さず、ファイルだけ再送できます。');
+        else if(!f||f.collect)add(body,'p','この接続では回収の完了を確認できていません。元端末で確認し、必要な場合だけ再送してください。');
         if(!s.returned&&!f?.returned&&(!f||f.collect))add(body,'button','成果ファイルだけ再送').onclick=()=>{
           if(confirm('検証済みの変更ファイルを元端末の隔離領域へ再送しますか？'))
             run('collect',{version:s.version,approval:v.digest});
@@ -350,7 +351,10 @@ async function manage(button,operation,input,authority){
       ...(authority?{'X-Negi-Planning-Authority':authority}:{})},body:JSON.stringify(input)});
     if(operation==='pair'&&response.status===409){
       const {code}=await response.json();
-      const reasons={'step-failed':'工程が失敗したため引き継げません。実行画面で工程ログを確認してください。',
+      const reasons={
+        'scope-occupied':'別の作業が同じ編集範囲を使用中です。親フォルダや大文字・小文字だけが違うパスも重複します。作業の終了を待つか、編集範囲を分けてください。',
+        'profile-mismatch':'受信側のプロジェクト設定を一つに特定できません。登録先と編集範囲を確認してください。',
+        'step-failed':'工程が失敗したため引き継げません。実行画面で工程ログを確認してください。',
         'still-running':'まだ処理中です。工程の完了と停止を確認してから引き継いでください。',
         'not-paused':'引き継ぎには、工程が完了し、次の工程を再開できる状態での停止が必要です。'};
       if(Object.hasOwn(reasons,code)){msg.textContent=reasons[code];return;}
@@ -555,6 +559,14 @@ async function load(){
     if(!res.ok) throw Error();
     const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate,dirtyCheckout}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
+    const setup=add(main,'details','');
+    add(setup,'summary',peer?(peer.mode==='send'?'送信設定':'受信設定')+'　'+peer.project+' ／ '+peer.target.host:'端末間の引き継ぎ設定を確認');
+    if(peer){
+      add(setup,'p',peer.mode==='send'?'工程間で停止し、依頼の「引き継ぎを開く」を押してください。':'送信側で待ち受けを開始してから、引き継ぎ可能な依頼を確認してください。');
+      add(setup,'p','ペア設定を読み込みました。通信と証明書は接続時に確認します。');
+    }else if(destination)add(setup,'p','登録済みの受信設定を使用中です。');
+    else add(setup,'p','端末ペアを利用できません。引き継ぐ場合は両端末の NEGI_T35_PAIR、プロジェクト名、証明書、保存状態を確認してください。');
+    add(setup,'p','同時に編集する場合は作業コピーと編集範囲を分けてください。端末ペアの転送は一度に1件です。');
     if(dirtyCheckout)add(main,'p','作業フォルダに未コミットの変更があるため、履歴の閲覧のみ可能です。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。');
     if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'&&!r.transfer?.verified?.acceptedAt)){
       add(main,'p','実行管理に接続できないため、一部の依頼で引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');

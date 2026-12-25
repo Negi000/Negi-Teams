@@ -318,9 +318,11 @@ test("handoff distinguishes a failed step from a paused run without contacting t
   const {Participants}=await import("../src/server/participants/store.ts");
   const {createServer}=await import("node:http");
   const db=new Participants(":memory:");
+  const {PairBlocked}=await import("../src/server/orchestration/task3Pair.ts");
   let phase="failed",config="config";
   const pair={info:()=>({mode:"send" as const,project:"walk",target:{host:"pi",agent:"codex"}}),
     receiver:()=>undefined,close(){},async start(){
+      if(phase==="scope-occupied"||phase==="profile-mismatch")throw new PairBlocked(phase);
       await Task3ExecutionHost.prototype.registeredOffer.call({
         status:async()=>({id:"draft",configSha256:config,phase})
       } as any,{pin:{draftId:"draft",config:"config"}} as any);
@@ -340,7 +342,7 @@ test("handoff distinguishes a failed step from a paused run without contacting t
       calls++;return fetch(url,{...init,headers:{...init.headers,cookie:"ebi_auth=local",origin}});
     }
   });
-  for(const [state,expected] of [["failed",/工程が失敗/],["running",/まだ処理中/],["needs-reconciliation",/再開できる状態/]] as const){
+  for(const [state,expected] of [["scope-occupied",/同じ編集範囲/],["profile-mismatch",/受信側のプロジェクト/],["failed",/工程が失敗/],["running",/まだ処理中/],["needs-reconciliation",/再開できる状態/]] as const){
     phase=state;
     await manage({},"pair",{},"auth");
     assert.match(message.textContent,expected);
@@ -348,5 +350,5 @@ test("handoff distinguishes a failed step from a paused run without contacting t
   config="changed";phase="failed";
   await manage({},"pair",{},"auth");
   assert.match(message.textContent,/引き継ぎを確認できません/);
-  assert.equal(calls,4);
+  assert.equal(calls,6);
 });

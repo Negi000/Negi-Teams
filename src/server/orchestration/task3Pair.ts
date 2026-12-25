@@ -13,7 +13,7 @@ const shared={project:id,repositoryId:id,target:endpoint,port:z.number().int().m
   ca:path,cert:path,key:path,peerSha256:z.string().regex(/^[a-f0-9]{64}$/)};
 const config=z.discriminatedUnion("mode",[
   z.strictObject({...shared,mode:z.literal("send"),bind:z.string(),owner:endpoint}),
-  z.strictObject({...shared,mode:z.literal("receive"),hostname:z.string().min(1),repository:path,
+  z.strictObject({...shared,mode:z.literal("receive"),hostname:z.string().min(1),repository:path.optional(),
     checkoutRoot:path,receiptRoot:path,hooksRoot:path,file:reviewPath.optional()})
 ]);
 const send=z.strictObject({taskId:z.string().uuid(),planningId:z.string(),generation:z.number().int().positive()});
@@ -21,8 +21,19 @@ type Host=Pick<Task3ExecutionHost,"registeredOffer"|"handoffPacket"|"handoffPoli
 type Args=Parameters<typeof createDestination>;
 function check(ok:unknown):asserts ok{if(!ok)throw Error("Pair unavailable");}
 
+export class PairBlocked extends Error {
+  constructor(readonly reason:"scope-occupied"|"profile-mismatch"){super("Pair unavailable");}
+}
+
 export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connection:Args[2],profiles:Args[3]=[]){
-  const c=config.parse(raw);
+  const parsed=config.parse(raw);
+  // Resolve defaults from local registration only, before contacting a peer.
+  const c=parsed.mode==="send"?parsed:{...parsed,repository:parsed.repository??localRepository(parsed.project)};
+  function localRepository(project:string){
+    const matches=profiles.filter(p=>p.active && p.project===project);
+    if(matches.length!==1)throw new PairBlocked("profile-mismatch");
+    return path.parse(matches[0].repository);
+  }
   let active:{taskId:string;expires:number;stop:()=>void}|undefined;
   let destination:LocalDestination|undefined;
   let busy=false,closed=false;
@@ -48,8 +59,8 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
           pin.project===c.project && scope.repositoryId===c.repositoryId &&
           target.host===c.target.host && target.agent===c.target.agent &&
           allowedPaths.length && allowedPaths.every(p=>reviewPath.safeParse(p).success));
-        check(profiles.filter(p=>p.active && p.project===pin.project && p.repository===c.repository &&
-          allowedPaths.every(a=>p.allowedPaths.some(root=>a===root||a.startsWith(root+"/")))).length===1);
+        if(profiles.filter(p=>p.active && p.project===pin.project && p.repository===c.repository &&
+          allowedPaths.every(a=>p.allowedPaths.some(root=>a===root||a.startsWith(root+"/")))).length!==1)throw new PairBlocked("profile-mismatch");
         const checkout=join(c.checkoutRoot,pin.taskId+"-"+scope.epoch);
         destination=createDestination({...c,checkout,scope,checkpoint,expires},blocked,connection,profiles);
         return;
@@ -70,6 +81,7 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
       const offer=prior?{scope:prior.scope,checkpoint:prior.checkpoint}:
         await host.registeredOffer({pin,repositoryId,target,epoch:1});
       check(!blocked() && store.executionSource(planningId)?.generation===generation);
+      if(!prior && store.handoffOccupied(offer.scope))throw new PairBlocked("scope-occupied");
       const expires=Date.now()+60*60_000;
       const stop=await serveTransfer({...c,...offer,expires,discoverable:true},store,host);
       if(blocked()){stop();throw Error("Pair closed");}

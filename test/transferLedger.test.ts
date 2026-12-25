@@ -207,3 +207,15 @@ test("T3 template must match the journal and cannot be replaced on a repeated of
   assert.deepEqual(preview.workflow,template);
   assert.deepEqual(preview.access,steps.map(s=>s.access));
 });
+
+test("preflight sees an offered reservation across connections but permits independent Pi and Windows paths",t=>{
+  const {db,other,scope,offer,accept}=setup(t);
+  const overlapping={...scope,allowedPaths:["SRC/ui/file.ts"]};
+  assert.equal(other.handoffOccupied(overlapping),false);
+  offer();
+  assert.equal(other.handoffOccupied(overlapping),true);
+  assert.equal(other.handoffOccupied({...scope,allowedPaths:["docs"]}),false);
+  accept();
+  assert.equal(db.handoffOccupied(overlapping),true);
+  assert.equal(db.handoffOccupied({...scope,allowedPaths:["src2"]}),false);
+});

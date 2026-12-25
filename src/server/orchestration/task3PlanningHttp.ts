@@ -1,4 +1,5 @@
 import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
+import { PairBlocked } from "./task3Pair.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
 import { developmentPage } from "./developmentPage.ts";
@@ -165,7 +166,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           }
         }
       }catch(error){
-        if(error instanceof HandoffNotPaused)json(res,409,{code:error.reason});
+        if(error instanceof HandoffNotPaused || error instanceof PairBlocked)json(res,409,{code:error.reason});
         else json(res,409,{error:"登録内容または端末の状態を確認してください。"});
       }
       return true;

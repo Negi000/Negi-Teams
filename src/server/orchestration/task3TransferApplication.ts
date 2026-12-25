@@ -1,6 +1,7 @@
 import {publishTransfer,type Publication} from "./task3TransferPublish.ts";
 import {randomUUID} from "node:crypto";
-import {lstat,mkdir,realpath,rm} from "node:fs/promises";
+import {prepareStandaloneMove} from "./task3WorktreeGit.ts";
+import {lstat,mkdir,realpath,rename,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {isDeepStrictEqual as same} from "node:util";
 import type {TaskApplicationTarget} from "../../shared/taskApplication.ts";
@@ -32,13 +33,18 @@ export async function collectTransfer({worktreeRoot,repository,source,config}:Ta
     check(packet.equals(await exportGitHandoff(scope,{repository,checkout},checkpoint)));
     return;
   }
-  await mkdir(dir,{mode:0o700});
+  // A terminated restore must never leave a partial return at the published path.
+  const staging=join(worktreeRoot,"collect-"+randomUUID());
+  await mkdir(staging,{mode:0o700});
   try{
-    const hooksRoot=join(dir,"hooks");
+    const hooksRoot=join(staging,"hooks"),tree=join(staging,"tree");
     await mkdir(hooksRoot);
-    await restoreGitHandoff(scope,{repository,checkout,hooksRoot},checkpoint,packet);
+    await restoreGitHandoff(scope,{repository,checkout:tree,hooksRoot},checkpoint,packet);
+    await prepareStandaloneMove(tree,checkout,scope.baseSha);
+    check(!(await location(worktreeRoot,checkpoint)).exists);
     writable();
-  }catch(error){await rm(dir,{recursive:true,force:true});throw error;}
+    await rename(staging,dir);
+  }catch(error){await rm(staging,{recursive:true,force:true});throw error;}
 }
 
 export type TransferAction={operation:"preview"|"apply"|"undo"|Publication;receiptSha256:string;previewSha256?:string};

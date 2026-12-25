@@ -70,7 +70,21 @@ export function ensureContinuity(db:DatabaseSync) {
       CREATE INDEX IF NOT EXISTS continuity_open ON continuity_heads(phase) WHERE phase!='closed';`);
 }
 
+const heads="SELECT e.body FROM continuity_heads h JOIN continuity_events e USING(project,seq)";
+
 export class WorkContinuity {
+  // Preflight is advisory. apply() repeats the same check under the write transaction.
+  occupied(repository:string,paths:string[],resources:string[]=[],reopen?:{taskId:string;project:string}){
+    const writes=scopePaths(paths);
+    for(const row of this.db.prepare(heads+" WHERE h.phase!='closed'").iterate()){
+      const w:Work=JSON.parse(String(row.body));
+      if(reopen && w.taskId===reopen.taskId && w.project===reopen.project)continue;
+      if(resources.some(r=>w.resources.includes(r.toLowerCase())) ||
+        (w.repository===repository.toLowerCase() && writes.some(a=>w.writes.some(b=>overlap(a,b)))))return true;
+    }
+    return false;
+  }
+
   private readonly db:DatabaseSync;
   private readonly verify:(command:Readonly<Request>,previous:Readonly<Work>|null)=>boolean;
 
@@ -156,7 +170,7 @@ export class WorkContinuity {
     try {
       const prior=db.prepare("SELECT * FROM continuity_events WHERE project=? AND operation=?")
         .get(c.project,c.operation) as RecordRow|undefined;
-      const heads="SELECT e.body FROM continuity_heads h JOIN continuity_events e USING(project,seq)";
+
       const saved=db.prepare(heads+" WHERE h.project=? AND h.task=?").get(c.project,c.taskId);
       const last:Work|null=saved?JSON.parse(String(saved.body)):null;
       if(prior){
@@ -169,12 +183,7 @@ export class WorkContinuity {
       let next:Work;
       if(c.kind==="start"||c.kind==="reopen"){
         check(c.kind==="start"?!last:(last?.phase==="closed"||last?.phase==="uncertain") && last.revision===c.revision,"task already registered");
-        for(const row of db.prepare(heads+" WHERE h.phase!='closed'").iterate()){
-          const w:Work=JSON.parse(String(row.body));
-          if(c.kind==="reopen" && w.taskId===c.taskId && w.project===c.project)continue;
-          check(!c.resources.some(r=>w.resources.includes(r)) &&
-            (w.repository!==c.repository.toLowerCase() || !c.writes.some(a=>w.writes.some(b=>overlap(a,b)))),"scope occupied");
-        }
+        check(!this.occupied(c.repository,c.writes,c.resources,c.kind==="reopen"?c:undefined),"scope occupied");
         next={project:c.project,taskId:c.taskId,revision:c.revision,host:c.host,agent:c.agent,phase:"active",
           repository:c.repository.toLowerCase(),base:c.base,writes:c.writes,resources:c.resources,
           checkpoint:null,target:null,epoch:c.epoch+1,version:c.version+1};

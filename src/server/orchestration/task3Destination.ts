@@ -60,6 +60,8 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
   const verification=matches.length===1?localChecks.parse(matches[0].config.verification):undefined;
   const info={registration:randomUUID(),taskId,project,host:c.scope.target.host,agent:c.scope.target.agent,expires:c.expires};
   let busy=false;
+  // A UI hint for this registration only. Never use it to authorize application.
+  let acknowledged:{checkpoint:string;digest:string}|undefined;
   let draft:{version:number;replacement:string}|undefined;
   async function run(raw:unknown){
     const a=action.parse(raw);
@@ -73,16 +75,22 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
         .map((s,i)=>({...s,access:remote.access[i]})):undefined;
       const progress={phase:remote.phase,version:remote.version,completed:remote.completed,next:remote.next?.id??null,plan};
       if(remote.phase==="review" && plan && receiptRoot && verification){
+        const confirmation=acknowledged && acknowledged.checkpoint===remote.checkpoint &&
+          acknowledged.digest===remote.verified?.digest?{returned:true}:{};
         if(a.operation==="collect"){
           if(!remote.verified || a.version!==remote.version || a.approval!==remote.verified.digest)throw Error("Report changed");
+          acknowledged=undefined;
           await returnHandoff(c,remote.checkpoint,remote.verified.digest);
+          acknowledged={checkpoint:remote.checkpoint,digest:remote.verified.digest};
           return {...progress,canReview:true,verified:remote.verified,returned:true};
         }
-        if(a.operation==="status")return {...progress,canReview:true,verified:remote.verified};
+        if(a.operation==="status")return {...progress,canReview:true,verified:remote.verified,...confirmation};
         if(a.operation==="final" || a.operation==="verify"){
           if(a.version!==remote.version || (a.operation==="verify" && !a.approval))throw Error("Review changed");
           const final=await reviewTransfer(c,receiptRoot,verification,remote,a.operation==="verify"?a.approval:undefined,held);
-          return {...progress,final,...("version" in final?{version:final.version}:{})};
+          if("returned" in final && final.returned && final.verified)
+            acknowledged={checkpoint:remote.checkpoint,digest:final.verified.digest};
+          return {...progress,...confirmation,final,...("version" in final?{version:final.version}:{})};
         }
       }
       const registered=entries.find(x=>x.step.id===progress.next);
