@@ -388,7 +388,7 @@ export class Task3ExecutionHost {
     const {draftId,config}=scope.pin;
     check(this.transferred(draftId) && !this.unresolved,"transfer not confirmed");
     return this.withResultJob(this.view(draftId,config,"verifying"),"verifying",async writable=>
-      this.authority.withRegisteredWorktreeRead(draftId,source=>collectTransfer(source,scope,checkpoint,packet,writable)));
+      collectTransfer(this.authority,scope,checkpoint,packet,writable));
   }
 
   async handoffApplication(current:Parameters<typeof recordTransferAcceptance>[1],input:TransferAction){

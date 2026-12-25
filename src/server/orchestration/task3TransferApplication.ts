@@ -5,7 +5,7 @@ import {lstat,mkdir,realpath,rename,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {isDeepStrictEqual as same} from "node:util";
 import type {TaskApplicationTarget} from "../../shared/taskApplication.ts";
-import type {Task3ExecutionAuthority,Task3WorktreeSource} from "./task3ExecutionAuthority.ts";
+import type {Task3ExecutionAuthority} from "./task3ExecutionAuthority.ts";
 import {exportGitHandoff,inspectCollectedSource,restoreGitHandoff,type HandoffScope} from "./task3GitHandoff.ts";
 import {recordTransferAcceptance} from "./task3TransferAcceptance.ts";
 import {captureTransferApplication} from "./versionedTaskApplication.ts";
@@ -24,27 +24,37 @@ async function location(root:string,checkpoint:string){
   return {dir,exists,checkout:join(dir,"tree")};
 }
 
-export async function collectTransfer({worktreeRoot,repository,source,config}:Task3WorktreeSource,
+export async function collectTransfer(authority:Pick<Task3ExecutionAuthority,"withRegisteredWorktreeRead">,
     scope:HandoffScope,checkpoint:string,packet:Buffer,writable:()=>void){
-  check(config.configSha256===scope.pin.config && config.assignment.baseSha===scope.baseSha &&
-    same([...source.scope.allowedPaths].sort(),[...scope.allowedPaths].sort()));
-  const {dir,checkout,exists}=await location(worktreeRoot,checkpoint);
-  if(exists){
-    check(packet.equals(await exportGitHandoff(scope,{repository,checkout},checkpoint)));
-    return;
-  }
-  // A terminated restore must never leave a partial return at the published path.
-  const staging=join(worktreeRoot,"collect-"+randomUUID());
-  await mkdir(staging,{mode:0o700});
+  let staging:string|undefined;
   try{
-    const hooksRoot=join(staging,"hooks"),tree=join(staging,"tree");
-    await mkdir(hooksRoot);
-    await restoreGitHandoff(scope,{repository,checkout:tree,hooksRoot},checkpoint,packet);
-    await prepareStandaloneMove(tree,checkout,scope.baseSha);
-    check(!(await location(worktreeRoot,checkpoint)).exists);
+    // The authority performs closing signed reads and releases its configuration
+    // writer AFTER the callback. Never publish or acknowledge inside the callback.
+    const ready=await authority.withRegisteredWorktreeRead(scope.pin.draftId,async ({worktreeRoot,repository,source,config})=>{
+      check(config.configSha256===scope.pin.config && config.assignment.baseSha===scope.baseSha &&
+        same([...source.scope.allowedPaths].sort(),[...scope.allowedPaths].sort()));
+      const {dir,checkout,exists}=await location(worktreeRoot,checkpoint);
+      if(exists){
+        check(packet.equals(await exportGitHandoff(scope,{repository,checkout},checkpoint)));
+        return;
+      }
+      const pending=join(worktreeRoot,"collect-"+randomUUID());
+      await mkdir(pending,{mode:0o700});
+      staging=pending;
+      const hooksRoot=join(pending,"hooks"),tree=join(pending,"tree");
+      await mkdir(hooksRoot);
+      await restoreGitHandoff(scope,{repository,checkout:tree,hooksRoot},checkpoint,packet);
+      await prepareStandaloneMove(tree,checkout,scope.baseSha);
+      return {worktreeRoot,dir,pending};
+    });
+    if(!ready)return;
+    check(!(await location(ready.worktreeRoot,checkpoint)).exists);
     writable();
-    await rename(staging,dir);
-  }catch(error){await rm(staging,{recursive:true,force:true});throw error;}
+    await rename(ready.pending,ready.dir);
+    staging=undefined;
+  }finally{
+    if(staging)await rm(staging,{recursive:true,force:true});
+  }
 }
 
 export type TransferAction={operation:"preview"|"apply"|"undo"|Publication;receiptSha256:string;previewSha256?:string};

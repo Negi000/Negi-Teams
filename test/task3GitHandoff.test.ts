@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile, unlink, stat } from "node:fs/promises";
+import { readdir, mkdir, mkdtemp, readFile, realpath, rm, writeFile, unlink, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { WorkContinuity } from "../src/server/orchestration/workContinuity.ts";
@@ -891,8 +891,29 @@ test("publish only a complete return, preserve interrupted staging and refuse a 
   const published=join(worktreeRoot,"return-"+checkpoint);
   const registration={worktreeRoot,repository:dest.repository,source:{scope},
     config:{configSha256:scope.pin.config,assignment:{baseSha:scope.baseSha}}};
-  const collect=(check:()=>void)=>collectTransfer(registration as any,scope,checkpoint,packet,check);
   const {existsSync}=await import("node:fs");
+  let rejectClosing=true,locked=false;
+  const authority:Parameters<typeof collectTransfer>[0]={
+    async withRegisteredWorktreeRead(id,read){
+      assert.equal(id,scope.pin.draftId);
+      locked=true;
+      try{
+        const value=await read(registration as any);
+        if(rejectClosing){
+          assert.equal(existsSync(published),false);
+          throw Error("closing check failed");
+        }
+        return value;
+      }finally{locked=false;}
+    }
+  };
+  const collect=(check:()=>void)=>collectTransfer(authority,scope,checkpoint,packet,()=>{
+    assert.equal(locked,false);
+    check();
+  });
+  await assert.rejects(collect(()=>assert.fail("published before closing")),/closing check failed/);
+  assert.deepEqual(await readdir(worktreeRoot),["collect-interrupted"]);
+  rejectClosing=false;
   await assert.rejects(collect(()=>{assert.equal(existsSync(published),false);throw Error("shutdown");}),/shutdown/);
   assert.equal(existsSync(published),false);
   await collect(()=>assert.equal(existsSync(published),false));
