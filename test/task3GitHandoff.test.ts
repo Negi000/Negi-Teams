@@ -932,3 +932,41 @@ test("publish only a complete return, preserve interrupted staging and refuse a 
   await assert.rejects(collect(()=>{}));
   assert.equal(await readFile(file,"utf8"),"local change");
 });
+
+test("combine two pinned parallel results once and verify both files together in a third checkout",async t=>{
+  const {scope,source,dest}=await fixture(t);
+  const {combineGitHandoffs}=await import("../src/server/orchestration/task3GitHandoff.ts");
+  const {reviewParallelResults}=await import("../src/server/orchestration/task3ParallelReview.ts");
+  const repository=source.repository;
+  await createTask3StandaloneGit({...dest,baseSha:scope.baseSha,entries:await task3GitBaseTree(dest.repository,scope.baseSha)});
+  await writeFile(join(dest.checkout,"notes.txt"),"second\n");
+  const part=async(s:typeof scope,w:typeof source)=>{
+    const {checkpoint}=await inspectGitHandoff(s,w);
+    return {scope:s,checkpoint,packet:await exportGitHandoff(s,w,checkpoint)};
+  };
+  await writeFile(join(source.checkout,"src/a"),"changed\n");
+  const a=await part(scope,source);
+  const b=await part({...scope,pin:{...scope.pin,taskId:"two"},allowedPaths:["notes.txt"]},dest);
+  const target=join(repository,"..","combined");
+  const fixed={required:["both"],commands:[{requirement:"both",program:process.execPath,timeoutMs:5000,args:["-e",
+    "const r=require('fs').readFileSync;if(r('src/a','utf8')!=='changed\\n'||r('notes.txt','utf8')!=='second\\n')process.exit(1)"]}]};
+  for(const bad of [a,{...b,scope:{...b.scope,baseSha:"0".repeat(40)}},
+    {...b,scope:{...b.scope,allowedPaths:["SRC/a"]}},{...b,packet:a.packet},
+    {...b,packet:Buffer.from(JSON.stringify({...JSON.parse(b.packet.toString()),contents:["QQ=="]}))}]){
+    await assert.rejects(reviewParallelResults(repository,target,[a,bad],fixed));
+    await assert.rejects(stat(target),{code:"ENOENT"});
+  }
+  const result=await reviewParallelResults(repository,target,[a,b],fixed);
+  assert.equal(result.outcome,"passed",await readFile(join(target,"verification.json"),"utf8"));
+  assert.equal(result.humanAcceptance,null);
+  const failed=await reviewParallelResults(repository,target+"-failed",[a,b],{
+    required:["both"],commands:[{...fixed.commands[0],args:["-e","process.exit(1)"]}]});
+  assert.equal(failed.outcome,"failed");
+  assert.equal(failed.humanAcceptance,null);
+  assert.deepEqual(result.paths,["notes.txt","src/a"]);
+  assert.equal(result.checkpoint,(await combineGitHandoffs(repository,[b,a])).checkpoint);
+  await assert.rejects(reviewParallelResults(repository,target,[a,b],fixed),{code:"EEXIST"});
+  assert.equal(await readFile(join(repository,"src/a"),"utf8"),"base\n");
+  await assert.rejects(stat(join(source.checkout,"notes.txt")),{code:"ENOENT"});
+  assert.equal(await readFile(join(dest.checkout,"src/a"),"utf8"),"base\n");
+});

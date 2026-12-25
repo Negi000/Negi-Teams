@@ -103,16 +103,14 @@ export async function exportGitHandoff(scope:HandoffScope,workspace:Workspace,ap
   return bytes;
 }
 
-export async function restoreGitHandoff(registration:HandoffScope,where:Workspace & {hooksRoot:string},
-    expectedCheckpoint:string,packet:Buffer) {
+function readPacket(scope:HandoffScope,expectedCheckpoint:string,packet:Buffer){
   check(Buffer.isBuffer(packet)&&packet.length<=maxPacket,"packet size");
-  const scope=structuredClone(registration),{repository,checkout,hooksRoot}=where;
-  binding(scope);
   const bytes=Buffer.from(packet);
   const {summary,contents}=JSON.parse(bytes.toString("utf8"));
   check(hash(JSON.stringify(summary))===expectedCheckpoint && summary.binding===binding(scope),"checkpoint mismatch");
-  await task3PlannerBaseline(repository,scope.baseSha);
-  const entries=await task3GitBaseTree(repository,scope.baseSha);
+  return {bytes,summary,contents};
+}
+function decode(scope:HandoffScope,entries:Task3GitTreeEntry[],{bytes,summary,contents}:ReturnType<typeof readPacket>){
   const verified=manifest(scope,entries,summary.files);
   check(Array.isArray(contents)&&contents.length===verified.files.length &&
     bytes.equals(Buffer.from(JSON.stringify({summary:verified,contents}))),"invalid envelope");
@@ -125,6 +123,46 @@ export async function restoreGitHandoff(registration:HandoffScope,where:Workspac
     check(data.length===f.size&&data.toString("base64")===encoded&&hash(data)===f.after,"content mismatch");
     return data;
   });
+  return {verified,files};
+}
+
+export type HandoffPart={scope:HandoffScope;checkpoint:string;packet:Buffer};
+
+// Host-supplied pins only. Do not derive either authority or scope from the packets.
+export async function combineGitHandoffs(repository:string,parts:readonly HandoffPart[]){
+  check(parts.length===2 && parts.every(p=>Buffer.isBuffer(p.packet)&&p.packet.length<=maxPacket),"expected two bounded results");
+  const inputs=parts.map(p=>({scope:structuredClone(p.scope),checkpoint:p.checkpoint,packet:readPacket(p.scope,p.checkpoint,p.packet)}))
+    .sort((a,b)=>a.checkpoint===b.checkpoint?0:a.checkpoint<b.checkpoint?-1:1);
+  const [a,b]=inputs.map(p=>p.scope);
+  check(a.pin.taskId!==b.pin.taskId && a.pin.project===b.pin.project && a.pin.authority===b.pin.authority &&
+    a.repositoryId===b.repositoryId && a.baseSha===b.baseSha,"different base or duplicate task");
+  const paths=a.allowedPaths.map(p=>p.toLowerCase());
+  for(const path of b.allowedPaths){
+    const q=path.toLowerCase();
+    check(!paths.some(p=>p===q||p.startsWith(q+"/")||q.startsWith(p+"/")),"overlapping edit scopes");
+  }
+  const entries=await task3GitBaseTree(repository,a.baseSha);
+  const changes=inputs.flatMap(({scope,packet})=>{
+    const {verified,files}=decode(scope,entries,packet);
+    check(files.length>0,"empty result");
+    return verified.files.map((file,i)=>({file,data:files[i]}));
+  }).sort((x,y)=>x.file.path<y.file.path?-1:1);
+  const sources=inputs.map(p=>({taskId:p.scope.pin.taskId,checkpoint:p.checkpoint}));
+  const runId=hash(JSON.stringify(["negi-t35-integration/1",sources]));
+  const scope={...a,pin:{...a.pin,taskId:runId,config:runId},allowedPaths:[...a.allowedPaths,...b.allowedPaths]};
+  const summary=manifest(scope,entries,changes.map(c=>c.file));
+  const packet=Buffer.from(JSON.stringify({summary,contents:changes.map(c=>c.data?.toString("base64")??null)}));
+  check(packet.length<=maxPacket,"combined packet size");
+  return {scope,checkpoint:hash(JSON.stringify(summary)),packet,sources,runId,paths:summary.files.map(f=>f.path)};
+}
+
+export async function restoreGitHandoff(registration:HandoffScope,where:Workspace & {hooksRoot:string},
+    expectedCheckpoint:string,packet:Buffer) {
+  const scope=structuredClone(registration),{repository,checkout,hooksRoot}=where;
+  const input=readPacket(scope,expectedCheckpoint,packet);
+  await task3PlannerBaseline(repository,scope.baseSha);
+  const entries=await task3GitBaseTree(repository,scope.baseSha);
+  const {verified,files}=decode(scope,entries,input);
   // The destination is a fresh host-owned quarantine, never a user's checkout.
   await createTask3StandaloneGit({repository,checkout,hooksRoot,baseSha:scope.baseSha,entries});
   for(const [i,f] of verified.files.entries()){
