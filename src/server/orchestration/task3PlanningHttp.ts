@@ -40,6 +40,7 @@ function sameOrigin(req: IncomingMessage) {
   try { const origin = new URL(String(req.headers.origin)); return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host; } catch { return false; }
 }
 type DevelopmentServices = {
+  dirtyCheckout?:boolean;
   pair?:import("./task3Pair.ts").Task3Pair;
   official?:import("./task3OfficialReview.ts").OfficialReview;
 };
@@ -57,7 +58,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  {pair,official}:DevelopmentServices={}) {
+  {pair,official,dirtyCheckout}:DevelopmentServices={}) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -96,6 +97,9 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       }
       else json(res, 401, { error: "ログインしてください。" });
       return true;
+    }
+    if(dirtyCheckout && req.method!=="GET"){
+      json(res,503,{error:"未コミットの変更があるため、履歴の閲覧のみ可能です。"});return true;
     }
     if (url.search && !followUp && !bridgePin && !reuse) { json(res, 404, { error: "画面または依頼がありません。" }); return true; }
     if (development && !url.search && req.method === "GET") {
@@ -227,7 +231,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
         const authority = await service?.authorityId?.();
         if (req.method === "GET") {
           const missing: string[] = [], drafts: Record<string,string[]> = {};
-          if (authority && service) {
+          if (authority && service && !dirtyCheckout) {
             for (const row of store.listDevelopment()) {
               if (row.phase !== "completed" && row.state !== "planning") continue;
               const id = String(row.planningId), source = store.executionSource(id);
@@ -250,14 +254,14 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
                 drafts[id] = status.draftIds.filter(d => !source.draftId || source.draftId === d);
             }
           }
-          const catalog=await service?.catalog().then(developmentCatalog).catch(() => null) ?? null;
+          const catalog=dirtyCheckout?null:await service?.catalog().then(developmentCatalog).catch(() => null) ?? null;
           const rows=store.listDevelopment().map(row=>{
             if(!authority||row.phase!=="completed")return row;
             const transfer=store.transferReview(String(row.taskId),authority);
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
+          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,dirtyCheckout,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});

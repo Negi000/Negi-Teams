@@ -145,3 +145,25 @@ test("setup confirmation generates valid request identity without secure-context
   assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.match(html,/checking\(true\);try\{requestId=requestId\|\|uuid\(\)/);
 });
+
+test("dirty checkout permits explicit history only and preserves changes until a clean restart",async()=>{
+  const f=await fixture();
+  try{
+    const preview=await f.service.preview(f.settings);
+    await f.service.save(preview.settings,preview.hash,randomUUID());
+    const entries=[{id:preview.settings.id,preview,active:true}];
+    const path=join(f.repo,"local-note.txt");
+    await writeFile(path,"retain this");
+    await assert.rejects(f.service.runtimeProfiles(entries,{allowMissingExecutable:true}),/clean committed baseline/);
+    const history=await f.service.runtimeProfiles(entries,{allowDirtyHistory:true});
+    assert.equal(history.dirtyCheckout,true);
+    assert.equal(history.executionRuntimeAvailable,false);
+    assert.equal(history.legacyAuthoringAvailable,false);
+    assert.equal(await readFile(path,"utf8"),"retain this");
+    await unlink(path);
+    const clean=await f.service.runtimeProfiles(entries,{allowDirtyHistory:true});
+    assert.equal(clean.dirtyCheckout,false);
+    assert.equal(clean.executionRuntimeAvailable,true);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await f.close()}
+});

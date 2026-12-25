@@ -348,7 +348,7 @@ export class LocalProjectConfiguration {
           implementer:resolveTaskRolePin(registry,observed,{role:"implementer",projectId:request.projectId,override:request.overrides?.implementer})}};
     });
   }
-  async startup(configuration:ProjectConfiguration,options:{allowMissingExecutable?:boolean}={}){
+  async startup(configuration:ProjectConfiguration,options:{allowMissingExecutable?:boolean;allowDirtyHistory?:boolean}={}){
     if(await this.writerHeld())throw Error("Configuration writer requires reconciliation before startup");
     const rows=await this.history();if(!isDeepStrictEqual(rows.at(-1),configuration))throw Error("Configuration changed before startup");
     const all=new Map<string,ProjectVersion>();for(const r of rows)for(const p of r.projects)all.set(p.executionId,p);

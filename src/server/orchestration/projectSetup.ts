@@ -164,9 +164,12 @@ export class LocalProjectSetup {
     const core={schema:"negi-project-setup/1" as const,settings,baseSha,sources:refs.sources},preview={...core,hash:hash(core)};
     if(Buffer.byteLength(JSON.stringify(preview))>20000)throw Error("Setup preview too large");return preview;
   }
-  private async cleanRepository(repository:string) {
-    if((await exec("git",["status","--porcelain"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim())
+  private async cleanRepository(repository:string,allowDirtyHistory=false) {
+    if((await exec("git",["status","--porcelain"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim()){
+      if(allowDirtyHistory)return false;
       throw Error("Project setup requires a clean committed baseline; existing changes are retained");
+    }
+    return true;
   }
   private async unusedRuntime() {
     for(const name of ["profile","authoring","task-state","reviews","knowledge","worktrees","scheduler.jsonl"]){
@@ -195,10 +198,10 @@ export class LocalProjectSetup {
     return this.runtimeProfiles([{id:preview.settings.id,preview,active:true}]);
   }
   /** Only the signed configuration registry supplies these immutable execution versions. */
-  async runtimeProfiles(entries:Array<{id:string;preview:ProjectSetupPreview;active:boolean}>,options:{allowMissingExecutable?:boolean}={}) {
+  async runtimeProfiles(entries:Array<{id:string;preview:ProjectSetupPreview;active:boolean}>,options:{allowMissingExecutable?:boolean;allowDirtyHistory?:boolean}={}) {
     await this.assertIdle();
     if(!entries.length||!entries.some(p=>p.active))throw Error("Active project required");
-    let executionRuntimeAvailable=true,legacyAuthoringAvailable=true;
+    let executionRuntimeAvailable=true,legacyAuthoringAvailable=true,dirtyCheckout=false;
     for(const entry of entries){const p=entry.preview.settings;
     assertExternalAccountRuntimeDisjoint(p.repository,p.vault);
     for(const source of [p.repository,p.vault]){const actual=await existing(source,"directory");if(actual!==source||inside(source,this.root)||inside(this.root,source))throw Error("Setup root identity changed")}
@@ -210,7 +213,11 @@ export class LocalProjectSetup {
       legacyAuthoringAvailable=false;
       if(entry.active)executionRuntimeAvailable=false;
     }
-    if(entry.active)await this.cleanRepository(p.repository);
+    if(entry.active&&!await this.cleanRepository(p.repository,options.allowDirtyHistory)){
+      dirtyCheckout=true;
+      executionRuntimeAvailable=false;
+      legacyAuthoringAvailable=false;
+    }
     for(const c of p.verification)if(await existing(c.program,"file")!==c.program)throw Error("Verification program changed location");
     }
     for(const d of ["profile","authoring","task-state","reviews","worktrees"])await mkdir(join(this.root,d),{recursive:true});
@@ -220,7 +227,7 @@ export class LocalProjectSetup {
       return {id:entry.id,title:p.title,project:p.project,config,repository:p.repository,worktreeRoot:join(this.root,"worktrees"),
         allowedPaths:p.allowedPaths,maxAttempts:p.maxAttempts,timeLimitMinutes:p.timeLimitMinutes,active:entry.active};});
     const config=profiles.find(p=>p.active)!.config;
-    return {executionRuntimeAvailable,legacyAuthoringAvailable,tasks:{stateRoot:join(this.root,"task-state"),schedulerPath:config.schedulerPath,runs:[]},
+    return {executionRuntimeAvailable,legacyAuthoringAvailable,dirtyCheckout,tasks:{stateRoot:join(this.root,"task-state"),schedulerPath:config.schedulerPath,runs:[]},
       reviews:{storageRoot:join(this.root,"reviews"),writableRoots:[...new Set(entries.flatMap(e=>[e.preview.settings.repository,e.preview.settings.vault])),join(this.root,"worktrees")],cases:[]},
       knowledge:{storageRoot:join(this.root,"knowledge"),registrations:entries.map(entry=>({
         vault:entry.preview.settings.vault,project:entry.preview.settings.project,checkout:entry.preview.settings.repository}))},

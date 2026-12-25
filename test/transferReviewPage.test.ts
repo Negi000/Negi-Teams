@@ -84,6 +84,13 @@ test("accepted transfer requests only its pinned receipt and shows a blocked tar
   await elements.find(e=>e.textContent==="T3の受入記録を保存して反映先を確認")!.onclick!();
   assert.equal(posts,1);
   assert.ok(elements.some(e=>e.textContent?.includes("反映を保留")));
+  const history=async()=>({ok:true,json:async()=>({rows:[row],authority:"auth",dirtyCheckout:true,
+    plans:[{requestId:"saved-plan"}],drafts:{},missing:[]})});
+  await runInNewContext(developmentPage.split("<script>")[1].split("</script>")[0],{document,fetch:history});
+  assert.ok(elements.some(e=>e.textContent.includes("未コミット")));
+  assert.ok(elements.some(e=>e.textContent.includes("受け入れ済み")));
+  assert.ok(elements.some(e=>e.textContent.includes("saved-plan")));
+  assert.ok(!elements.some(e=>e.tag==="button"));
 });
 
 test("official review stays local, checks the selected receipt and does not authorize a start",async t=>{

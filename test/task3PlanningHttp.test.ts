@@ -359,3 +359,28 @@ test("archive follow-up requires the linked archive and destination revision bef
     assert.equal(writes, 2);
   } finally { await Promise.all([server, mobile].map(value => new Promise<void>(resolve => value.close(() => resolve())))); }
 });
+
+test("dirty startup reads accepted transfer without reconciling plans or allowing changes", async t=>{
+  const store={
+    listDevelopment:()=>[{taskId:"task",phase:"completed",planningId:"plan"}],
+    transferReview:(id:string,authority:string)=>{
+      assert.equal(id,"task"); assert.equal(authority,"owner");
+      return {verified:{acceptedAt:123}};
+    }
+  };
+  const handler=createTask3PlanningHttp({
+    authorityId:async()=>"owner",catalog:async()=>assert.fail(),status:async()=>assert.fail(),submit:async()=>assert.fail()
+  },{token:"trial"},undefined,undefined,undefined,undefined,()=>store as never,undefined,undefined,{dirtyCheckout:true});
+  const server=createServer((req,res)=>handler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.close()});
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const origin="http://127.0.0.1:"+address.port;
+  const url=origin+"/api/planning/development",headers={Cookie:"ebi_auth=trial",Origin:origin};
+  const view=await (await fetch(url,{headers})).json();
+  assert.equal(view.dirtyCheckout,true);
+  assert.equal(view.rows[0].transfer.verified.acceptedAt,123);
+  assert.equal(view.canCreate,false);
+  for(const route of ["/accept","/pair","/create","/official-register"])
+    assert.equal((await fetch(url+route,{headers,method:"POST"})).status,503);
+});

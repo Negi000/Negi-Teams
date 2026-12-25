@@ -24,7 +24,7 @@ const main=document.querySelector('main'), note=document.querySelector('span'), 
 function add(parent,tag,value) {
   const el=document.createElement(tag); el.textContent=value; parent.append(el); return el;
 }
-function handoff(box,r,authority,transferReceipts){
+function handoff(box,r,authority,transferReceipts,dirtyCheckout){
   const t=r.transfer,p=t.review,area=add(box,'section','');
   const labels={offered:'受信待ち',received:'受信済み',claimed:'開始許可を使用済み・完了を照合中',
     review:'工程完了・成果の確認待ち',cancelled:'取消済み',redirected:'再指名済み'};
@@ -34,6 +34,7 @@ function handoff(box,r,authority,transferReceipts){
   add(area,'p',who(t.from)+' → '+who(t.to)+'\\n完了　'+(t.completed.join('、')||'なし')+
     (t.next && !['cancelled','redirected'].includes(t.phase)?'\\n次の工程　'+t.next:''));
   if(t.authorizedUntil)add(area,'p','承認済み・開始待ち　期限 '+new Date(t.authorizedUntil).toLocaleString());
+  if(dirtyCheckout)return;
   if(t.verified){
     const v=t.verified;
     add(area,'strong',v.acceptedAt?'引き継ぎ成果を受け入れ済み':'移行先から固定検証の合格報告が届きました');
@@ -545,14 +546,18 @@ async function load(){
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate,dirtyCheckout}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
+    if(dirtyCheckout)add(main,'p','作業フォルダに未コミットの変更があるため、履歴の閲覧のみ可能です。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。');
     if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed')){
       add(main,'p','実行管理に接続できないため、引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');
       add(main,'a','保存状態を確認').href='/storage';
     }
     if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
-    for(const plan of plans||[])officialPanel(plan);
+    for(const plan of plans||[]){
+      if(dirtyCheckout)add(main,'p','署名付き計画　'+plan.requestId);
+      else officialPanel(plan);
+    }
     if(canCreate&&catalog?.projects?.length){
       if(catalog.unavailableReason==='subscription-held')
         add(main,'p','Codexの接続を確認できません。依頼は保存できます。接続後に画面を更新し、「計画作成を依頼」を押してください。自動では送信されません。');
@@ -581,7 +586,8 @@ async function load(){
         add(box,'p','計画ID　'+r.planningId+'　'+(phase[r.phase]||r.phase||'未確認・再送禁止'));
       }
       offerPanel(box,r,peer,authority);
-      if(r.transfer)handoff(box,r,authority,transferReceipts);
+      if(r.transfer)handoff(box,r,authority,transferReceipts,dirtyCheckout);
+      if(dirtyCheckout)continue;
       if(r.state==='planning' && missing.includes(r.planningId)){
         const close=add(box,'button','受付記録がない計画IDを終了');
         close.onclick=async()=>{

@@ -224,7 +224,8 @@ try{
 }catch{configurationStartupHeld=true;}
 try{bootConfiguration=projectConfiguration?await startupTrace.measure("configuration-current",()=>projectConfiguration!.current()):null}catch{configurationStartupHeld=true;}
 let setupStartup:Awaited<ReturnType<LocalProjectConfiguration["startup"]>>|null=null;
-if(bootConfiguration)try{setupStartup=await startupTrace.measure("configuration-startup",()=>projectConfiguration!.startup(bootConfiguration!,{allowMissingExecutable:true}))}catch{configurationStartupHeld=true;}
+if(bootConfiguration)try{setupStartup=await startupTrace.measure("configuration-startup",()=>projectConfiguration!.startup(bootConfiguration!,{allowMissingExecutable:true,
+  allowDirtyHistory:storageMode==="indexed"&&process.env.NEGI_VERSIONED_TASKS==="saved-setup/1"}))}catch{configurationStartupHeld=true;}
 const executionRuntimeHeld=setupStartup?.executionRuntimeAvailable===false;
 let openingTaskReaders=true;
 let setupModelsVerified=!setupStartup&&!configurationStartupHeld;
@@ -375,7 +376,8 @@ try{
   setupActivationError="保存状態・実行設定を確認できないため開始を保留しています。保存状態の画面で元の記録を確認してください。";
 }
 openingTaskReaders=false;
-if(executionRuntimeHeld)setupActivationError="設定済みのCodex実行ファイルが見つかりません。履歴は閲覧できますが、実行は保留しています。";
+if(setupStartup?.dirtyCheckout&&!storageStartupHeld)setupActivationError="作業フォルダに未コミットの変更があります。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。";
+else if(executionRuntimeHeld&&!storageStartupHeld)setupActivationError="設定済みのCodex実行ファイルが見つかりません。履歴は閲覧できますが、実行は保留しています。";
 if(Boolean(process.env.NEGI_RESTORE_ARCHIVE)!==Boolean(process.env.NEGI_RESTORE_SHA256))
   throw Error("NEGI_RESTORE_ARCHIVE and NEGI_RESTORE_SHA256 must be configured together");
 const archiveOrigin=process.env.NEGI_RESTORE_ARCHIVE&&projectConfiguration?
@@ -427,7 +429,7 @@ const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??nu
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,official:officialReview});
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,official:officialReview,dirtyCheckout:setupStartup?.dirtyCheckout});
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;
