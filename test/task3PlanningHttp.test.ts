@@ -384,3 +384,44 @@ test("dirty startup reads accepted transfer without reconciling plans or allowin
   for(const route of ["/accept","/pair","/create","/official-register"])
     assert.equal((await fetch(url+route,{headers,method:"POST"})).status,503);
 });
+
+test("offline official history exposes only matching accepted transfers without an execution authority",async t=>{
+  const plan={projectId:"walk",requestId:randomUUID(),receiptSha256:"a".repeat(64),title:"Walk"};
+  let owner="signed-store",accepted=true,matched=true,valid=true;
+  const store={
+    listDevelopment:({readOnly}:{readOnly:boolean})=>{
+      assert.equal(readOnly,true);
+      return [{taskId:"task",phase:"completed",project:"walk",planningId:plan.requestId}];
+    },
+    executionSource:()=>({authority:owner,taskId:"task"}),
+    transferReview:(id:string,key:string)=>{
+      assert.equal(id,"task");assert.equal(key,"signed-store");
+      return accepted?{phase:"review",verified:{acceptedAt:123}}:{phase:"received",review:{ticket:"private"}};
+    }
+  };
+  const handler=createTask3PlanningHttp(null,{token:"trial"},undefined,undefined,undefined,undefined,()=>store as never,
+    undefined,undefined,{dirtyCheckout:true,official:{
+      historyAuthority:async()=>"signed-store",
+      list:async()=>{if(!valid)throw Error("invalid receipt");return matched?[plan]:[{...plan,projectId:"other"}]},
+      review:async()=>assert.fail()
+    }});
+  const server=createServer((req,res)=>handler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.close()});
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const url="http://127.0.0.1:"+address.port+"/api/planning/development";
+  const headers={Cookie:"ebi_auth=trial"};
+  const read=async(extra={})=>{
+    const view=await (await fetch(url,{headers:{...headers,...extra}})).json();
+    assert.equal(view.authority,undefined);
+    assert.equal(view.canCreate,false);
+    return view.rows[0].transfer;
+  };
+  assert.equal((await read()).verified.acceptedAt,123);
+  assert.equal(await read({"X-Forwarded-For":"127.0.0.1"}),undefined);
+  owner="different";assert.equal(await read(),undefined);
+  owner="signed-store";accepted=false;assert.equal(await read(),undefined);
+  accepted=true;matched=false;assert.equal(await read(),undefined);
+  matched=true;valid=false;assert.equal(await read(),undefined);
+  assert.equal((await fetch(url+"/accept",{headers,method:"POST"})).status,503);
+});

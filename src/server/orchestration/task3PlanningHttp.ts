@@ -255,8 +255,19 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             }
           }
           const catalog=dirtyCheckout?null:await service?.catalog().then(developmentCatalog).catch(() => null) ?? null;
-          const rows=store.listDevelopment().map(row=>{
-            if(!authority||row.phase!=="completed")return row;
+          // Keep the execution authority absent. A signed plan can identify a past
+          // acceptance for the local operator, never authorize new work.
+          const historyKey=!service && dirtyCheckout && plans?.length
+            ? await official?.historyAuthority?.().catch(()=>undefined) : undefined;
+          const rows=store.listDevelopment({readOnly:dirtyCheckout}).map(row=>{
+            if(row.phase!=="completed")return row;
+            if(!authority){
+              if(!historyKey||!plans?.some(p=>p.requestId===row.planningId&&p.projectId===row.project))return row;
+              const source=store.executionSource(String(row.planningId));
+              if(source?.authority!==historyKey||source.taskId!==row.taskId)return row;
+              const transfer=store.transferReview(String(row.taskId),historyKey);
+              return transfer?.phase==="review"&&transfer.verified?.acceptedAt?{...row,transfer}:row;
+            }
             const transfer=store.transferReview(String(row.taskId),authority);
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};

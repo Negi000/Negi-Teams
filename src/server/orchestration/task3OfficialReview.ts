@@ -7,7 +7,7 @@ import {Task3ExecutionAuthority} from "./task3ExecutionAuthority.ts";
 import {Task3PreparationInputs} from "./task3PreparationInputs.ts";
 import {TaskExecutionAssignmentPreparation} from "./taskExecutionAssignmentPreparation.ts";
 import {assertTask3PlannerEvidence,assertTask3PlannerPreparedSource} from "./taskExecutionAssignmentEvidence.ts";
-import {isAbsolute} from "node:path";
+import {isAbsolute,join,resolve} from "node:path";
 import {z} from "zod";
 import {LocalProjectSetup} from "./projectSetup.ts";
 import {LocalProjectConfiguration} from "./projectConfiguration.ts";
@@ -72,6 +72,9 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   }
   return {
     history,
+    // Only the saved project's own request store can identify its local transfer history.
+    ...(connected && resolve(config.requests)===join(project.setup.root,"authoring","task3-planning-requests") &&
+      {historyAuthority:()=>requests.authorityId()}),
     ...(config.planning && {planning:{
       project:config.planning.project,
       ready:()=>process.platform==="win32"&&!!connected?.planner?.available()&&

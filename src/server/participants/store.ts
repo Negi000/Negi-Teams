@@ -155,10 +155,10 @@ export class Participants {
       return {taskId};
     });
   }
-  listDevelopment() {
+  listDevelopment({readOnly=false}={}) {
     return this.atomic(() => {
       const now = this.clock();
-      this.db.prepare(`UPDATE developmentRequests SET state=CASE WHEN expiresAt<=? THEN 'expired' ELSE 'revoked' END
+      if(!readOnly)this.db.prepare(`UPDATE developmentRequests SET state=CASE WHEN expiresAt<=? THEN 'expired' ELSE 'revoked' END
         WHERE state='pending' AND (expiresAt<=? OR epoch!='local-owner' AND NOT EXISTS (
           SELECT 1 FROM members m WHERE m.epoch=developmentRequests.epoch AND m.revoked=0 AND m.expiresAt>?))`)
         .run(now,now,now);
