@@ -518,8 +518,15 @@ function officialPanel(plan){
               try{
                 const response=await fetch(api+'/official-save-preparation',{method:'POST',headers:{'Content-Type':'application/json'},
                   body:JSON.stringify({projectId,requestId,receiptSha256,preparationSha256:p.preparationSha256})});
-                if(!response.ok)throw Error();
                 const a=await response.json();
+                if(!response.ok){
+                  if(response.status===409&&a.code==='authoring-locked'){
+                    state.textContent=(p.preparationSaved?'準備記録は保存済みです。':'')+
+                      '書き込みロックのため実行条件を確認できません。他の処理が終わっても続く場合は、ロックの所有者を確認してください。';
+                    return;
+                  }
+                  throw Error();
+                }
                 if(a.projectId!==projectId||a.requestId!==requestId||a.receiptSha256!==receiptSha256||
                   a.preparationSha256!==p.preparationSha256||typeof a.executionAuthorized!=="boolean")throw Error();
                 add(result,'h3','実行条件');
@@ -529,7 +536,7 @@ function officialPanel(plan){
                 add(result,'p','固定検証　'+a.verification.join('、'));
                 add(result,'small','実行条件のハッシュ　'+a.approvalSha256);
                 registrationPanel(result,state,button,a);
-              }catch{state.textContent='実行条件を取得できませんでした。準備記録は保存済みの可能性があります。「実行準備の前に計画を照合」からもう一度プレビューし、保存状態を確認してください。';}
+              }catch{state.textContent=p.preparationSaved?'準備記録は保存済みです。実行条件を取得できなかったため、承認は保留中です。':'実行条件を取得できませんでした。準備記録は保存済みの可能性があります。「実行準備の前に計画を照合」からもう一度プレビューし、保存状態を確認してください。';}
               finally{button.disabled=false;}
             };
           }catch{state.textContent='準備できません。依頼、設定、仕様と作業状態を再確認してください。';}

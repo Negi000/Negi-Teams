@@ -100,6 +100,12 @@ test("official review stays local, checks the selected receipt and does not auth
   const {createServer}=await import("node:http");
   const {createTask3DevelopmentHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
   const row={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};
+  const {withTaskAuthoringWriter}=await import("../src/server/orchestration/taskAuthoringWriter.ts");
+  const {mkdtemp,rm}=await import("node:fs/promises");
+  const {tmpdir}=await import("node:os");
+  const {join}=await import("node:path");
+  const root=await mkdtemp(join(tmpdir(),"negi-authoring-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
   let calls=0;
   const handler=createTask3DevelopmentHttp({token:"local"},{official:{
       list:async()=>[{...row,title:"Walk"}],
@@ -110,6 +116,7 @@ test("official review stays local, checks the selected receipt and does not auth
       },
       savePreparation:async input=>{
         assert.deepEqual(input,{...row,preparationSha256:"e".repeat(64)});
+        await withTaskAuthoringWriter(root,async()=>{});
         return {...row,executionAuthorized:false,preparationSha256:"e".repeat(64),approvalSha256:"f".repeat(64),
           roles:[],tools:[],filesystem:"read-only",network:"denied",verification:["check"],registered:false,canApprove:true,executionAvailable:false,configSha256:undefined};
       },
@@ -150,6 +157,13 @@ test("official review stays local, checks the selected receipt and does not auth
   assert.equal((await save({origin:"https://other.invalid"})).status,403);
   assert.equal((await save({forwarded:"host=localhost"})).status,404);
   assert.equal((await save({},"c".repeat(64))).status,409);
+  await withTaskAuthoringWriter(root,async()=>{
+    const blocked=await save();
+    assert.equal(blocked.status,409);
+    const body=await blocked.json();
+    assert.equal(body.code,"authoring-locked");
+    assert.ok(!JSON.stringify(body).includes(root));
+  });
   assert.equal((await (await save()).json()).executionAuthorized,false);
   const register=(extra={},hash="f".repeat(64))=>fetch(api+"/official-register",{method:"POST",headers:{...headers,...extra},
     body:JSON.stringify({...row,preparationSha256:"e".repeat(64),approvalSha256:hash})});
@@ -224,7 +238,10 @@ test("lost preparation response allows a fresh preview without automatic retry o
     fetch:async(url:string)=>{
       const op=url.split("/official-")[1];
       calls.push(op);
-      if(op==="save-preparation")throw Error("response lost");
+      if(op==="save-preparation"){
+        if(calls.length===3)throw Error("response lost");
+        return {ok:false,status:409,json:async()=>({code:"authoring-locked"})};
+      }
       return {ok:true,json:async()=>({...plan,executionAuthorized:false,allowedPaths:["a"],implementationPlan:[],
         canPrepare:true,roles:["worker"],preparationSha256:"b".repeat(64),preparationSaved:calls.includes("save-preparation")})};
     }
@@ -242,6 +259,9 @@ test("lost preparation response allows a fresh preview without automatic retry o
   await preview();
   assert.ok(controls.some(el=>el.textContent==="保存済みの実行条件を確認"));
   assert.deepEqual(calls,["review","preview","save-preparation","review","preview"]);
+  await controls.find(el=>el.textContent==="保存済みの実行条件を確認").onclick();
+  assert.ok(controls.some(el=>el.textContent.includes("保存済みです。書き込みロック")));
+  assert.ok(!controls.some(el=>el.textContent==="この条件で実行を承認して登録"));
 });
 
 test("official plan reads saved steps without preparing, approving or starting again",async()=>{

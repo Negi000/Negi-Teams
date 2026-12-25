@@ -1,9 +1,17 @@
 import { lstat, open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
+export class TaskAuthoringWriterHeld extends Error {
+  readonly code = "EEXIST";
+  constructor(cause: unknown) { super("EEXIST: Task authoring writer lock already exists", { cause }); }
+}
+
 /** Same authoring exclusion used by V1 finalization. Unknown ownership is held. */
 export async function withTaskAuthoringWriter<T>(authoringRoot: string, operation: () => Promise<T>): Promise<T> {
-  const path = join(authoringRoot, "writer.lock"), file = await open(path, "wx", 0o600);
+  const path = join(authoringRoot, "writer.lock"), file = await open(path, "wx", 0o600).catch(error => {
+    if (error.code === "EEXIST") throw new TaskAuthoringWriterHeld(error);
+    throw error;
+  });
   let pinned: Awaited<ReturnType<typeof file.stat>>;
   try { pinned = await file.stat(); }
   catch {

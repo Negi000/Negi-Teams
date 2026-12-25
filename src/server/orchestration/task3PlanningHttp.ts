@@ -1,3 +1,4 @@
+import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
 import { developmentPage } from "./developmentPage.ts";
@@ -121,7 +122,9 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       else try{json(res,200,await action(await body(req,2048)));}
       catch(error){
         const stderr=(error as {stderr?:unknown})?.stderr;
-        if(typeof stderr==="string" && stderr.trim()==="Existing Task compiler bundle differs; preserve it")
+        if(error instanceof TaskAuthoringWriterHeld)
+          json(res,409,{code:"authoring-locked",error:"書き込みロックのため処理を保留しました。"});
+        else if(typeof stderr==="string" && stderr.trim()==="Existing Task compiler bundle differs; preserve it")
           json(res,409,{code:"compiler-mismatch",error:"準備時と検証プログラムの場所または内容が異なります。"});
         else json(res,409,{error:"署名・設定・仕様・基準コミットの一致を確認できません。"});
       }
