@@ -211,6 +211,39 @@ test("official review distinguishes a missing GitHub destination from an unverif
   }
 });
 
+test("lost preparation response allows a fresh preview without automatic retry or approval",async()=>{
+  const script=developmentPage.split("<script>")[1].split("</script>")[0];
+  const plan={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};
+  const controls:any[]=[],calls:string[]=[];
+  const panel=runInNewContext(script.slice(script.indexOf("function officialPanel"),script.indexOf("async function load()"))+";officialPanel",{
+    main:{},api:"/api/planning/development",
+    add:(_:unknown,tag:string,textContent:string)=>{
+      const el={tag,textContent,replaceChildren(){controls.splice(controls.indexOf(el)+1);}};
+      controls.push(el);return el;
+    },
+    fetch:async(url:string)=>{
+      const op=url.split("/official-")[1];
+      calls.push(op);
+      if(op==="save-preparation")throw Error("response lost");
+      return {ok:true,json:async()=>({...plan,executionAuthorized:false,allowedPaths:["a"],implementationPlan:[],
+        canPrepare:true,roles:["worker"],preparationSha256:"b".repeat(64),preparationSaved:calls.includes("save-preparation")})};
+    }
+  });
+  panel(plan);
+  const review=controls.find(el=>el.tag==="button");
+  const preview=async()=>{
+    await review.onclick();
+    await controls.find(el=>el.textContent==="実行準備をプレビュー").onclick();
+  };
+  await preview();
+  await controls.find(el=>el.textContent==="準備記録を保存して実行条件を確認").onclick();
+  assert.ok(controls.some(el=>el.textContent.includes("保存済みの可能性")));
+  assert.equal(review.disabled,false);
+  await preview();
+  assert.ok(controls.some(el=>el.textContent==="保存済みの実行条件を確認"));
+  assert.deepEqual(calls,["review","preview","save-preparation","review","preview"]);
+});
+
 test("official plan reads saved steps without preparing, approving or starting again",async()=>{
   const script=developmentPage.split("<script>")[1].split("</script>")[0];
   const plan={projectId:"walk",requestId:crypto.randomUUID(),receiptSha256:"a".repeat(64)};

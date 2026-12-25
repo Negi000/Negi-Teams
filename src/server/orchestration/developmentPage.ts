@@ -529,7 +529,7 @@ function officialPanel(plan){
                 add(result,'p','固定検証　'+a.verification.join('、'));
                 add(result,'small','実行条件のハッシュ　'+a.approvalSha256);
                 registrationPanel(result,state,button,a);
-              }catch{state.textContent='保存結果または実行条件を確認できません。計画を再照合してください。';}
+              }catch{state.textContent='実行条件を取得できませんでした。準備記録は保存済みの可能性があります。「実行準備の前に計画を照合」からもう一度プレビューし、保存状態を確認してください。';}
               finally{button.disabled=false;}
             };
           }catch{state.textContent='準備できません。依頼、設定、仕様と作業状態を再確認してください。';}
