@@ -93,7 +93,7 @@ import { masterStorageReadyForShutdown } from "./orchestration/masterStorageGuar
 import { createCodexTask3PlannerAdapter } from "./orchestration/task3PlannerSession.ts";
 import { createTask3ResidentPlannerLaunch, verifyTask3ResidentPlannerRuntime, type VerifiedTask3ResidentPlannerRuntime } from "./master/task3ResidentPlannerRuntime.ts";
 import { task3PlannerTools } from "./orchestration/task3PlannerTools.ts";
-import { existingVersionedSchedulerParticipants, openVersionedTaskStartup, versionedTaskStartupEnabled } from "./orchestration/versionedTaskStartup.ts";
+import { initialModelSettingsSource, existingVersionedSchedulerParticipants, openVersionedTaskStartup, versionedTaskStartupEnabled } from "./orchestration/versionedTaskStartup.ts";
 import { createConversationHttp } from "./orchestration/conversationHttp.ts";
 import { LocalIntegrationExecutionService } from "./orchestration/integrationExecution.ts";
 import { createIntegrationHttp } from "./orchestration/integrationHttp.ts";
@@ -249,6 +249,7 @@ const storageHost=()=>({maintenance:storageMaintenance&&!storageModeInvalid,exec
   startupHoldReason:storageStartupHoldReason,
   storageMode:storageModeInvalid?"invalid" as const:storageMode,indexedSetupAvailable:!!setupStartup&&!configurationStartupHeld&&!legacyProjectConfiguration});
 let storageConsole:LocalStorageConsole|null=null;
+let initialModelSource:Awaited<ReturnType<typeof initialModelSettingsSource>>|null|undefined;
 const readServiceConfig=async(path:string,limit=256_000)=>{
   if(!isAbsolute(path)||!authConfig.token)throw Error("Service requires an absolute config path and EBI_AUTH_TOKEN");
   const bytes=await readFile(path);if(bytes.length>limit)throw Error("Service config exceeds local size limit");
@@ -280,9 +281,14 @@ try{
     if(versionedRequested&&(!setupStartup||!projectConfiguration||!bootConfiguration||configurationStartupHeld||storageMode!=="indexed"))
       throw Error("V2 startup requires a verified indexed saved setup");
     if (versionedRequested && storageMaintenance) {
-      const participants = await existingVersionedSchedulerParticipants({ official:officialReview?.history,configuration: projectConfiguration!, bootHash: bootConfiguration!.hash,
-        registration, reviewProofDirectory: setupStartup!.reviews.storageRoot });
-      storageConsole = new LocalStorageConsole({ ...registration, masterId: "negi-master" }, storageHost, participants);
+      if (bootConfiguration!.schema==="negi-project-configuration/1") {
+        initialModelSource=null; // A failed history check must not fall back to an unbound reader.
+        initialModelSource=await initialModelSettingsSource(projectConfiguration!,bootConfiguration!.hash,registration,officialReview?.history);
+      } else {
+        const participants = await existingVersionedSchedulerParticipants({ official:officialReview?.history,configuration: projectConfiguration!, bootHash: bootConfiguration!.hash,
+          registration, reviewProofDirectory: setupStartup!.reviews.storageRoot });
+        storageConsole = new LocalStorageConsole({ ...registration, masterId: "negi-master" }, storageHost, participants);
+      }
     }
     if(storageModeInvalid)throw Error("Storage startup mode invalid");
     if(!storageMaintenance){
@@ -463,11 +469,11 @@ const projectSetupApi=createProjectSetupHttp(projectSetup,authConfig,()=>({legac
     if(codexSubscription){const selected=await codexSubscription.setupModelCatalog();return selected?[selected]:[]}
     return setupModelCatalog?[structuredClone(setupModelCatalog)]:[];
   },async()=>{
-    if(!setupStartup||configurationStartupHeld)return {state:"held"};
+    if(!setupStartup||configurationStartupHeld||initialModelSource===null)return {state:"held"};
     try{
       const resident=taskService&&!storageMaintenance
         ?await taskService.masterConversationAuthority("negi-master").resident(setupStartup.config.checkout)
-        :await storageConsole!.residentForModelSettings(setupStartup.config.checkout);
+        :await storageConsole!.residentForModelSettings(setupStartup.config.checkout,initialModelSource);
       if(!resident.current)return {state:"none"};
       const original=resident.current.request;
       return {state:"registered",model:original.model,effort:original.effort,providerId:original.provider??resident.current.identity!.modelProvider};

@@ -37,6 +37,24 @@ export function versionedTaskStartupEnabled(value: string | undefined): boolean 
   if (value === undefined || value === "") return false;
   check(value === "saved-setup/1", "activation invalid"); return true;
 }
+function checkedRegistration(setupRoot:string, stored:TaskStorageRegistration) {
+  const registration = structuredClone(stored), root = join(setupRoot, "task-state");
+  check(normalized(registration.root) === normalized(join(root, "master-conversations")) &&
+    normalized(registration.turnRoot) === normalized(join(root, "master-turns")) &&
+    normalized(registration.schedulerPath) === normalized(join(setupRoot, "scheduler.jsonl")), "existing runtime roots differ");
+  return registration;
+}
+
+// A first model assignment can follow signed T3 work. Only the maintenance
+// conversation check needs that history. Never enable V2 recovery or dispatch.
+export async function initialModelSettingsSource(configuration:LocalProjectConfiguration,
+  bootHash:string, stored:TaskStorageRegistration, official?:import("./task3PreparationInputs.ts").OfficialHistory) {
+  const current=await configuration.current();
+  check(current?.schema==="negi-project-configuration/1" && current.hash===bootHash && current.projects.length,
+    "original first model settings required");
+  const registration=checkedRegistration(configuration.setup.root,stored);
+  return (await existingTask3SchedulerHistory(configuration,registration,official)).task3Source;
+}
 /** Existing signed history readers only. Safe to compose during maintenance:
  * no provider/catalog admission, writable proof store, runner, review service,
  * queued recovery or scheduler pump is opened. Proof reads are lazy. */
@@ -47,10 +65,7 @@ export async function existingVersionedSchedulerParticipants(options: {
 }): Promise<SchedulerRecoveryParticipants & { task3Authority: Task3ExecutionAuthority | null }> {
   const current = await options.configuration.current(), setup = options.configuration.setup;
   requireSettings(current,options.bootHash);
-  const registration = structuredClone(options.registration), root = join(setup.root, "task-state");
-  check(normalized(registration.root) === normalized(join(root, "master-conversations")) &&
-    normalized(registration.turnRoot) === normalized(join(root, "master-turns")) &&
-    normalized(registration.schedulerPath) === normalized(join(setup.root, "scheduler.jsonl")), "existing runtime roots differ");
+  const registration = checkedRegistration(setup.root, options.registration);
   const projectId = current.projects[0]!.id;
   const binding = current.modelRegistry.bindings.find(b => b.role === "coordinator" && b.scope.kind === "project" && b.scope.projectId === projectId) ??
     current.modelRegistry.bindings.find(b => b.role === "coordinator" && b.scope.kind === "global");
@@ -89,10 +104,7 @@ export async function openVersionedTaskStartup(options: {
 }) {
   const current = await (options.trace ? options.trace.measure("versioned-current",()=>options.configuration.current()) : options.configuration.current()), setup = options.configuration.setup;
   requireSettings(current,options.bootHash);
-  const registration = structuredClone(options.registration), root = join(setup.root, "task-state");
-  check(normalized(registration.root) === normalized(join(root, "master-conversations")) &&
-    normalized(registration.turnRoot) === normalized(join(root, "master-turns")) &&
-    normalized(registration.schedulerPath) === normalized(join(setup.root, "scheduler.jsonl")), "saved setup runtime roots differ");
+  const registration = checkedRegistration(setup.root, options.registration), root = join(setup.root,"task-state");
   const runtime = new RuntimeJournalInventory({ root: join(root, "master-conversations"), turnRoot: registration.turnRoot,
     schedulerPath: registration.schedulerPath });
   // Do not create proof state or bootstrap a missing native inventory on a hold.

@@ -96,7 +96,7 @@ export class LocalStorageConsole {
   }
   /** Read the existing indexed authority while the execution service is closed.
    * Missing/unadopted storage never means that no resident exists. */
-  async residentForModelSettings(cwd: string) {
+  async residentForModelSettings(cwd: string, task3Source?: FileScheduler) {
     const admitted = () => {
       const state = this.host();
       return state.maintenance && state.executionHeld && state.storageMode === "indexed" &&
@@ -106,7 +106,9 @@ export class LocalStorageConsole {
     await this.requireExistingAuthority();
     const bootstrap = await this.bootstrap.status();
     if (!["ready", "existing"].includes(bootstrap.state)) throw Error("Storage preparation requires reconciliation");
-    const resident = await new MasterConversationAuthority({ ...this.registration, scheduler: this.recoveryScheduler,
+    const scheduler = task3Source ? new FileScheduler(this.registration.schedulerPath,
+      { task3Source, journal: this.runtime.schedulerJournal() }) : this.recoveryScheduler;
+    const resident = await new MasterConversationAuthority({ ...this.registration, scheduler,
       stageStorage: "indexed", runtimeStorage: "indexed" }).resident(cwd);
     if (!admitted()) throw Error("Model settings maintenance changed");
     return resident;

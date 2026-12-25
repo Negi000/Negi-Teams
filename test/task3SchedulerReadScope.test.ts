@@ -630,3 +630,28 @@ test("closing authentication rejects a read when scheduler bytes change inside t
   assert.equal(counts.appendIntents, 0);
   assert.equal(await readFile(path, "utf8"), tampered, "the read detects but does not overwrite close-hook mutation");
 }));
+
+test("first model assignment verifies T3 history without changing the recovery scheduler",async()=>fixture(async root=>{
+  const {initialModelSettingsSource}=await import("../src/server/orchestration/versionedTaskStartup.ts");
+  const {mkdir}=await import("node:fs/promises");
+  const {path,bytes}=await seedTask3Log(root);
+  const registration={root:join(root,"task-state","master-conversations"),turnRoot:join(root,"task-state","master-turns"),schedulerPath:path};
+  const configuration={setup:{root},current:async()=>({schema:"negi-project-configuration/1",hash:"boot",projects:[{}]})} as never;
+  const source=await initialModelSettingsSource(configuration,"boot",registration);
+  const recovery=new FileScheduler(path,{journal:journal(calls())});
+  const modelReader=new FileScheduler(path,{task3Source:source,journal:journal(calls())});
+  const inspect=(s:FileScheduler)=>s.inspectStableState(async state=>{assert.equal(state?.entries.length,1)});
+  await assert.rejects(inspect(modelReader),/requires its original verifier and journal/);
+  let verified=0;
+  source.usingTask3(async()=>{verified++;return true});
+  await inspect(modelReader);
+  assert.ok(verified>0);
+  await assert.rejects(inspect(recovery),/requires its original verifier and journal/);
+  await assert.rejects(initialModelSettingsSource(configuration,"changed",registration),/original first/);
+  await assert.rejects(initialModelSettingsSource(configuration,"boot",{...registration,schedulerPath:join(root,"other")}),/roots differ/);
+  const dir=join(root,"authoring","task3-execution");
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,"shared-scheduler-intent.json"),"{}");
+  await assert.rejects(initialModelSettingsSource(configuration,"boot",registration),/reconciliation/);
+  assert.equal(await readFile(path,"utf8"),bytes);
+}));
