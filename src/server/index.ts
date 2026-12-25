@@ -260,7 +260,10 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
     officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
       process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
       process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?()=>!executionHeld()&&!shuttingDown:undefined,
-      projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup}:undefined);
+      projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup,
+        planner:codexSubscription && process.env.NEGI_CODEX_CONNECTION_ROOT?{
+          subscription:codexSubscription,connectionRoot:process.env.NEGI_CODEX_CONNECTION_ROOT,
+          available:()=>!!task3Startup&&!task3StorageHeld()&&!shuttingDown}:undefined}:undefined);
   }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 try{

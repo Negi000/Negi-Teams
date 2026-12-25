@@ -141,12 +141,15 @@ function handoff(box,r,authority,transferReceipts){
   const detail=add(area,'details','');
   add(detail,'summary','作業状態とファイルの照合値');
   add(detail,'small','作業状態　'+t.checkpoint+'\\n変更前　'+p.before+(p.after?'\\n変更後　'+p.after:''));
-  const label=add(area,'label','移行先でプレビューの内容を確認し、approval の64文字を貼り付けてください。');
+  const paired=!!p.comparison;
+  if(paired)add(area,'strong','確認コード　'+p.comparison.slice(0,16).match(/.{4}/g).join(' '));
+  const label=add(area,'label',paired?'移行先の変更内容を確認し、両端末の確認コードが一致しました':'移行先でプレビューの内容を確認し、approval の64文字を貼り付けてください。');
   const field=add(label,'input','');
+  if(paired){field.type='checkbox';field.style.width='auto';}
   field.autocomplete='off';field.spellcheck=false;field.maxLength=128;
   const button=add(area,'button','この工程だけ再開を許可');
   button.disabled=true;
-  field.oninput=()=>{button.disabled=!/^[0-9a-f]{64}$/.test(field.value.trim());};
+  field.oninput=()=>{button.disabled=paired?!field.checked:!/^[0-9a-f]{64}$/.test(field.value.trim());};
   button.onclick=async()=>{
     const approval=field.value.trim();
     if(!confirm(who(t.to)+' で「'+t.next+'」を1回許可しますか？\\n'+operation+'　'+p.path+
@@ -154,7 +157,7 @@ function handoff(box,r,authority,transferReceipts){
     button.disabled=true;field.disabled=true;
     try{
       const res=await fetch(api+'/resume',{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
-        body:JSON.stringify({taskId:r.taskId,version:t.version,ticket:p.ticket,approval})});
+        body:JSON.stringify({taskId:r.taskId,version:t.version,ticket:p.ticket,...(paired?{comparison:p.comparison}:{approval})})});
       if(!res.ok)throw Error();
     }catch{alert('承認を確認できません。再送する前に最新の状態と照合値を確認してください。');}
     await load();
@@ -212,7 +215,8 @@ function destinationPanel(d){
         message.textContent='受信しました。「引き継ぎ状況を確認」で次の工程を表示します。';
         body.replaceChildren();
       }else if(operation==='request'){
-        message.textContent='申請済みです。照合値をコピーし、管理側の「正式な開発依頼」で承認してください。';
+        message.textContent='申請済みです。管理側の「正式な開発依頼」で確認コードを照合してください。';
+        if(result.comparison)add(body,'strong','確認コード　'+result.comparison.slice(0,16).match(/.{4}/g).join(' '));
         const label=add(body,'label','承認用の照合値　期限 '+new Date(result.deadline).toLocaleString());
         const field=add(label,'input','');
         field.readOnly=true;field.value=result.approval;field.onclick=()=>field.select();
@@ -300,7 +304,7 @@ function destinationPanel(d){
       message.textContent='「引き継ぎ状況を確認」で次の工程を表示できます。表示されない場合は移行先の登録を確認してください。';
     }else{
       const edit=s.step.replaceWith!==undefined;
-      message.textContent='この端末で内容を確認し、管理側に承認を申請してください。';
+      message.textContent=s.restored?'保存した変更案を復元しました。内容と承認状況を確認してください。':'この端末で内容を確認し、管理側に承認を申請してください。';
       add(body,'strong',s.step.path+((edit||s.editable)?'　全文置換':'　読み取りのみ'));
       add(body,'p','現在の内容');
       add(body,'pre',s.step.expected);
@@ -541,7 +545,7 @@ async function load(){
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,canCreate}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
     for(const plan of plans||[])officialPanel(plan);
@@ -599,13 +603,15 @@ async function load(){
       if(!authority||!catalog?.available||!choices?.length){add(box,'p','この案件の計画担当を利用できません。');continue;}
       const select=add(box,'select','');select.setAttribute('aria-label','計画担当');
       for(const c of choices)add(select,'option',[c.role,c.model,c.effort,'設定版'+c.version].join(' ／ ')).value=c.id;
-      const button=add(box,'button','計画作成を依頼');
+      const official=officialProject===r.project&&!catalog.projects.find(p=>p.id===r.project)?.latestRequestId;
+      if(official)add(box,'p','公式Codex App Serverを使用します。ChatGPTの利用枠で依頼内容と登録済みの作業条件を送信します。実行には別途承認が必要です。');
+      const button=add(box,'button',official?'公式Codexに計画作成を依頼':'計画作成を依頼');
       button.onclick=async()=>{
         if(!confirm(r.project+' 第'+r.revision+'版を '+select.selectedOptions[0].textContent+' に渡しますか？ 提出者による取消はここまでです。'))return;
         button.disabled=true;
         try{
           const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
-            body:JSON.stringify({taskId:r.taskId,project:r.project,revision:r.revision,selectionId:select.value})});
+            body:JSON.stringify({taskId:r.taskId,project:r.project,revision:r.revision,selectionId:select.value,...(official?{official:true}:{})})});
           if(!response.ok)throw Error();
         }catch{alert('計画の受付を確認できません。状態を更新し、計画IDを照合してください。');}
         await load();

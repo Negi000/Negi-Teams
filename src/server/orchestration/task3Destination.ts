@@ -11,7 +11,8 @@ import {orderedWorkflowSteps} from "./task3Workflow.ts";
 import {readHandoffText} from "./task3WorktreeGit.ts";
 import {z} from "zod";
 import {returnHandoff,receiveTransfer,resumeRequest,type Destination} from "./task3Transfer.ts";
-import {executeResume,previewResume,recoverResume,requestResumeReview} from "./task3Resume.ts";
+import {localDraft} from "./task3LocalDraft.ts";
+import {storage,executeResume,previewResume,recoverResume,requestResumeReview} from "./task3Resume.ts";
 import {proposalApproval,proposalFor,reviewPath} from "./transferProposal.ts";
 
 const step=z.strictObject({id:z.string().min(1),path:reviewPath,expected:z.string(),replaceWith:z.string().optional()});
@@ -104,6 +105,18 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
       const step=registered?.step??{id:progress.next,path:target!,expected:await readHandoffText(c.checkout,target!),
         ...(editable && draft && draft.version===version?{replaceWith:draft.replacement}:{})};
       const cfg={...c,receipt,step};
+      const binding=createHash("sha256").update(JSON.stringify([c.scope,c.peerSha256,remote.checkpoint,
+        remote.workflowSha256,version,step.id,step.path,step.expected])).digest("hex");
+      let restored=false;
+      if(editable && !registered && a.operation==="status"){
+        await storage(cfg);
+        const saved=await localDraft(receipt+".draft",binding);
+        if(saved!==undefined){
+          step.replaceWith=action.shape.replacement.parse(saved);
+          restored=!draft;
+          draft={version,replacement:saved};
+        }
+      }
       if(editable && step.replaceWith===undefined && (a.operation==="request"||a.operation==="execute"))
         throw Error("Edit not prepared");
       if(a.operation==="execute"){
@@ -115,7 +128,7 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
       if(a.operation==="request"){
         if(!a.approval||a.version!==remote.version)throw Error("Preview changed");
         const result=await requestResumeReview(cfg,a.approval);
-        return {...progress,approval:result.approval,deadline:result.expires};
+        return {...progress,approval:result.approval,comparison:createHash("sha256").update(result.approval).digest("hex"),deadline:result.expires};
       }
       const preview=await previewResume(cfg);
       const p=proposalFor(preview);
@@ -156,10 +169,11 @@ export function createDestination(input:unknown,held:()=>boolean=()=>false,
         const edited={...step,replaceWith:replacement};
         const updated=proposalFor(await previewResume({...cfg,step:edited}));
         if(updated.version!==version)throw Error("Transfer changed");
+        if(!registered)await localDraft(receipt+".draft",binding,replacement);
         draft={version,replacement};
         return {...progress,approval:proposalApproval(taskId,remote,updated),step:edited,editable};
       }
-      return {...progress,approval,step,editable,hasContext:!!automatic};
+      return {...progress,approval,step,editable,restored,hasContext:!!automatic};
     }finally{busy=false;}
   }
   return {info,run};

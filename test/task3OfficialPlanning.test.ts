@@ -144,6 +144,21 @@ Private vault body
   const facts={title:"Walk",objective:"Implement mood",inScope:["mood"],outOfScope:["dependencies"],
     invariants:["keep verification"],acceptance:["boundaries"],escalation:["conflict"],
     references:[{id:"NT-SPEC-WALK",version:1,sha256:createHash("sha256").update(source).digest("hex")}]};
+  const {prepareDevelopmentPlan,planningPolicy}=await import("../src/server/orchestration/task3OfficialDispatch.ts");
+  const config={...f.configuration,async executionSettingsSnapshot(){
+    return {history:[f.current],executionSettings:[{settings:f.settings,source:f.intent.choice.source}]};
+  }};
+  const policy=planningPolicy.parse({project:projectId,references:["NT-SPEC-WALK"],
+    invariants:facts.invariants,escalation:facts.escalation});
+  const pin=createHash("sha256").update(JSON.stringify(f.intent.choice)).digest("hex");
+  const row={state:"pending",project:projectId,goal:facts.objective,later:"dependencies",success:"boundaries"};
+  Object.assign(f.scope,{title:"Walk"});
+  const prepared=await prepareDevelopmentPlan(config as any,policy,pin,row);
+  assert.deepEqual(prepared.choice,f.intent.choice);
+  assert.deepEqual(prepared.facts,{...facts,inScope:f.scope.allowedPaths});
+  assert.doesNotMatch(JSON.stringify(prepared.facts),/Private vault body/);
+  await assert.rejects(prepareDevelopmentPlan(config as any,policy,"0".repeat(64),row));
+  await assert.rejects(prepareDevelopmentPlan(config as any,policy,pin,{...row,state:"closed"}));
   const args=[f.configuration,f.requests,projectId,requestId] as const;
   const input=await prepareOfficialPlanInput(...args,facts,"temporary");
   const {text,digest,fixed,execution}=officialPlanPayload(input);

@@ -47,7 +47,7 @@ export function stageReview(db:DatabaseSync,preview:Awaited<ReturnType<typeof pr
 }
 
 function register(db:DatabaseSync,taskId:string,version:number,approval:string,result:string,
-    metadata:Pick<Proposal,"path"|"before"|"after">,deadline:number){
+    metadata:Pick<Proposal,"path"|"before"|"after"> & {comparison?:string},deadline:number){
   const ticket=randomUUID(),expires=Math.min(Date.now()+300000,deadline);
   db.prepare("INSERT OR REPLACE INTO transfer_reviews VALUES(?,?,?,?,?,?,?)")
     .run(taskId,version,ticket,expires,approval,result,JSON.stringify(metadata));
@@ -74,7 +74,7 @@ export function requestReview(db:DatabaseSync,taskId:string,evidence:string,p:Pr
     check(existing.approval===approval);
     return {approval,expires:Number(existing.expires)};
   }
-  const {expires}=register(db,taskId,p.version,approval,p.result,{path,before,after},p.expires);
+  const {expires}=register(db,taskId,p.version,approval,p.result,{path,before,after,comparison:sha(approval)},p.expires);
   return {approval,expires};
 }
 
@@ -90,20 +90,24 @@ export function reviewStatus(db:DatabaseSync,taskId:string,authority:string){
   const pending=db.prepare("SELECT ticket,expires,metadata FROM transfer_reviews WHERE taskId=? AND version=? AND expires>?")
     .get(taskId,version,Date.now());
   if(!pending)return status;
-  const {path,before,after}=JSON.parse(String(pending.metadata));
-  return {...status,review:{path,before,after,ticket:pending.ticket,expires:pending.expires}};
+  const {path,before,after,comparison}=JSON.parse(String(pending.metadata));
+  return {...status,review:{path,before,after,...(comparison?{comparison}:{}),ticket:pending.ticket,expires:pending.expires}};
 }
 
 export function authorizeReview(db:DatabaseSync,core:WorkContinuity,authority:string,
-    input:{taskId:string;version:number;ticket:string;approval:string}){
-  const {taskId,version,ticket,approval}=input;
+    input:{taskId:string;version:number;ticket:string} & ({approval:string}|{comparison:string})){
+  const {taskId,version,ticket}=input;
   const r=transferState(db,taskId);
   check(db.isTransaction && r && r.scope.pin.authority===authority && r.version===version && r.phase==="received");
-  const pending=db.prepare("SELECT * FROM transfer_reviews WHERE taskId=? AND version=? AND ticket=? AND approval=?")
-    .get(taskId,version,ticket,approval);
+  const pending=db.prepare("SELECT * FROM transfer_reviews WHERE taskId=? AND version=? AND ticket=?")
+    .get(taskId,version,ticket);
   check(pending && Number(pending.expires)>Date.now());
   const remote=resumeTransfer(db,taskId,r.evidence,{action:"preview"});
   check("next" in remote);
+  const approval=String(pending.approval);
+  if("comparison" in input){
+    check(input.comparison===sha(approval)&&JSON.parse(String(pending.metadata)).comparison===input.comparison);
+  }else check(input.approval===approval);
   const result=String(pending.result);
   const body=JSON.stringify({action:"resume-once",channel:"management",at:Date.now(),taskId,version,ticket,
     approval,result,authority,draft:r.scope.pin.draftId,target:r.scope.target,remote,metadata:JSON.parse(String(pending.metadata))});

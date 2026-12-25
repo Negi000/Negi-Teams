@@ -1,3 +1,7 @@
+import {planningPolicy,prepareDevelopmentPlan,dispatchOfficialPlan} from "./task3OfficialDispatch.ts";
+import {developmentText} from "./developmentExecution.ts";
+import type {CodexSubscriptionConnection} from "./codexSubscription.ts";
+import type {Participants} from "../participants/store.ts";
 import {githubDestination} from "./task3TransferPublish.ts";
 import {Task3ExecutionAuthority} from "./task3ExecutionAuthority.ts";
 import {Task3PreparationInputs} from "./task3PreparationInputs.ts";
@@ -21,8 +25,9 @@ const approval=prepared.extend({approvalSha256:digest});
 // The registered stores, never a browser-supplied location, define the source.
 // Only the current request per project may be advanced to a fresh review.
 export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:()=>boolean,
-  runtime?:{configuration:LocalProjectConfiguration;available:()=>boolean}){
-  const config=z.strictObject({setup:path,requests:path,plans:path}).parse(raw);
+  runtime?:{configuration:LocalProjectConfiguration;available:()=>boolean;
+    planner?:{subscription:CodexSubscriptionConnection;connectionRoot:string;available:()=>boolean}}){
+  const config=z.strictObject({setup:path,requests:path,plans:path,planning:planningPolicy.optional()}).parse(raw);
   const project=await LocalProjectConfiguration.openExisting(await LocalProjectSetup.openExisting(config.setup));
   await HumanReviewProofStore.openExisting(config.requests,100_000);
   const requests=await Task3PlanningRequests.open(config.requests);
@@ -67,6 +72,36 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   }
   return {
     history,
+    ...(config.planning && {planning:{
+      project:config.planning.project,
+      ready:()=>process.platform==="win32"&&!!connected?.planner?.available()&&
+        connected.planner.subscription.status().selectedAccount?.ready===true,
+      async prepare(row:Record<string,unknown>,selectionId:string,authority:string){
+        const native=connected?.planner,policy=config.planning;
+        if(!native||!policy||process.platform!=="win32"||!native.available()||
+          await requests.authorityId()!==authority||(await requests.heads()).has(policy.project))
+          throw Error("Official planner requires an available first request");
+        const prepared=await prepareDevelopmentPlan(project,policy,selectionId,row);
+        const state=native.subscription.status();
+        const executable=state.setupExecutable;
+        if(!executable||!state.selectedAccount?.ready||
+          !state.models.some(m=>m.model===prepared.model&&m.efforts.includes(prepared.effort)))
+          throw Error("Selected planner unavailable");
+        return async(request:ReturnType<Participants["claimDevelopment"]>)=>{
+          const {requestId,projectId,text}=request;
+          if(!native.available()||projectId!==policy.project||request.selectionId!==selectionId||
+            text!==developmentText(String(row.taskId),Number(row.revision),row))throw Error("Request changed");
+          const sender=await issuer.admit({schema:"negi-task3-planning-intent/2",requestId,
+            previousRequestId:null,choice:prepared.choice,text},prepared.facts);
+          const issued=await dispatchOfficialPlan(native.subscription,executable,native.connectionRoot,
+            requestId,sender,native.available);
+          if(issued.executionAuthorized||issued.requestId!==requestId||
+            (await issuer.read(projectId,requestId)).receiptSha256!==issued.receiptSha256)
+            throw Error("Plan unconfirmed");
+          return {requestId,projectId,phase:"completed"};
+        };
+      }
+    }}),
     executionOrigin:connected?issuer.executionOrigin.bind(issuer):undefined,
     ...(canPrepare && {
       async preview(input:unknown){

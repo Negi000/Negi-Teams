@@ -436,6 +436,16 @@ esac
   assert.equal(previous.attempted,true);
   assert.equal(previous.consent,null);
   await assert.rejects(restarted.run({...afterRestart,operation:"suggest",...suggestion}),/Suggestion held/);
+  const restored=await restarted.run({registration:restarted.info.registration,operation:"status"}) as any;
+  assert.equal(restored.restored,true);
+  assert.deepEqual(restored.step,displayed.step);
+  assert.equal(restored.approval,displayed.approval);
+  const draftPath=edit.receipt+".draft";
+  const stored=await readFile(draftPath,"utf8");
+  const corrupt=newDestination();
+  await writeFile(draftPath,JSON.stringify({...JSON.parse(stored),replacement:"unexpected"}));
+  await assert.rejects(corrupt.run({registration:corrupt.info.registration,operation:"status"}),/Draft mismatch/);
+  await writeFile(draftPath,stored);
   assert.equal(dispatches,1);
   assert.equal((await status()).review,undefined);
   assert.equal(await readFile(join(dest.checkout,"src/b"),"utf8"),"remove\n");
@@ -464,6 +474,8 @@ esac
   const state=await status();
   assert.deepEqual(state.review,pending);
   assert.equal(state.review.path,"src/b");
+  assert.match(request.comparison,/^[a-f0-9]{64}$/);
+  assert.equal(state.review.comparison,request.comparison);
   assert.equal(state.next,"edit");
   assert.ok(!JSON.stringify(state).includes(staged.approval));
   assert.equal(db.transferReview(scope.pin.taskId,"wrong"),undefined);
@@ -474,7 +486,11 @@ esac
   for(const change of [{approval:preview.approval},{version:1},{result:checkpoint},{approval:"a".repeat(64)}])
     assert.equal(await post({...submit,...change}),409);
   await assert.rejects(executeResume(edit,preview.approval));
-  assert.deepEqual((await Promise.all([post(submit),post(submit)])).sort(),[200,409]);
+  const paired={taskId:submit.taskId,version:submit.version,ticket:submit.ticket,comparison:request.comparison};
+  assert.equal(await post(paired,{"x-forwarded-for":"127.0.0.1"}),409);
+  assert.equal(await post({...paired,comparison:"0".repeat(64)}),409);
+  assert.equal(await post({...paired,approval:staged.approval}),409);
+  assert.deepEqual((await Promise.all([post(paired),post(paired)])).sort(),[200,409]);
   assert.equal((await status()).authorizedUntil,staged.expires);
   assert.throws(()=>db.stageTransferReview(preview));
   await assert.rejects(requestResumeReview(edit));
@@ -746,10 +762,23 @@ test("local development intake requires the operator, same origin, catalog and u
   const db=new Participants(":memory:");
   let hold:string|null=null;
   const choice="a".repeat(64);
+  let sent=0,planned="";
+  const official={async list(){return planned?[{projectId:"walk",requestId:planned}]:[];},
+    planning:{project:"walk",ready:()=>true,async prepare(row:any,selection:string,authority:string){
+      assert.equal(selection,choice);
+      assert.equal(authority,"auth");
+      assert.equal(row.state,"pending");
+      return async({requestId,projectId}:any)=>{
+        sent++;
+        planned=requestId;
+        assert.equal(db.executionSource(requestId)?.state,"planning");
+        return {requestId,projectId,phase:"completed"};
+      };
+    }}};
   const handler=createTask3PlanningHttp({authorityId:async()=>"auth",
-    catalog:async()=>({available:!hold,unavailableReason:hold,projects:[{id:"walk",choices:[{id:choice,handoffRequired:false}]}]} as any),
+    catalog:async()=>({available:!hold,unavailableReason:hold,projects:[{id:"walk",latestRequestId:null,choices:[{id:choice,handoffRequired:false}]}]} as any),
     submit:async()=>{throw Error("creation cannot start a model");},status:async()=>null},
-    {token:"operator"},undefined,undefined,undefined,undefined,()=>db);
+    {token:"operator"},undefined,undefined,undefined,undefined,()=>db,undefined,undefined,{official:official as any});
   const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
   t.after(()=>{server.close();db.close();});
   await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
@@ -777,7 +806,7 @@ test("local development intake requires the operator, same origin, catalog and u
   const headers={cookie:"ebi_auth=operator",origin,"content-type":"application/json","x-negi-planning-authority":"auth"};
   const view=async()=>await (await fetch(endpoint,{headers})).json();
   const offline={requestId:crypto.randomUUID(),goal:"save offline"};
-  for(hold of ["storage-held","host-held","runtime-held","busy"]){
+  for(hold of ["storage-held","host-held","busy"]){
     assert.equal((await view()).canCreate,false);
     assert.equal((await submit({},offline)).status,409);
   }
@@ -791,6 +820,19 @@ test("local development intake requires the operator, same origin, catalog and u
     taskId:saved.taskId,revision:1,project:"walk",selectionId:choice})})).status,409);
   hold=null;
   assert.equal((await view()).rows.find((r:{taskId:string})=>r.taskId===saved.taskId).state,"pending");
+  assert.equal((await view()).officialProject,"walk");
+  const plan=async(extra={},fields={})=>(await fetch(endpoint,{method:"POST",headers:{...headers,...extra},
+    body:JSON.stringify({taskId:saved.taskId,revision:1,project:"walk",selectionId:choice,official:true,...fields})})).status;
+  assert.equal(await plan({"x-forwarded-for":"127.0.0.1"}),409);
+  assert.equal(await plan({},{executable:"other"}),409);
+  assert.equal(sent,0);
+  hold="runtime-held";
+  assert.equal((await view()).catalog.available,true);
+  assert.equal(await plan({},{official:undefined}),409);
+  assert.equal(await plan(),200);
+  assert.equal(await plan(),409);
+  assert.equal(sent,1);
+  assert.deepEqual((await view()).drafts[planned],[planned]);
 });
 
 test("plan review only shows a single matching GitHub origin and never contacts it",async t=>{
