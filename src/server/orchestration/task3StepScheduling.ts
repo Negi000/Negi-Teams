@@ -297,6 +297,8 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
       if (action.type === "reconcile" && (review.event.key !== "task3-recover-" + review.work.id ||
         review.previous?.status !== "needs_reconciliation" || review.previous.claimKey !== "task3-claim-" + review.work.id)) return false;
       const evidence = await this.replayTerminal(config, review.work.stepId, action.type === "reconcile");
+      if (action.type !== "reconcile" && (evidence.outcome.schema === "negi-task3-expired-stop/1" ||
+        evidence.outcome.schema === "negi-task3-retained-document/1")) return false;
       return action.evidenceRef === evidence.outputRef && action.actualCostUsd === null &&
         action.outcome === (evidence.outcome.status === "completed" ? "verified" : "failed");
     }

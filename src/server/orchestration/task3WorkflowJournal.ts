@@ -1,5 +1,6 @@
 // Dedicated /3 step claims use server-execution signatures in their own root/key.
 // Registration/human approval, model output, and successful verification remain distinct.
+import { verifyHistoricalStop, type HistoricalStop } from "./task3HistoricalStop.ts";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -53,7 +54,8 @@ export interface Task3WorkflowView {
   recovery?: { status: "shared-claim-open" | "multiple-claims" | "result-unavailable" | "result-ready"; stepId?: string };
   recoverySha256?: string;
 }
-type Task3TerminalEvidence = { outcome: Task3StepJournalOutcome; outputRef: string };
+type RecordedOutcome = Task3StepJournalOutcome | HistoricalStop;
+type Task3TerminalEvidence = { outcome: RecordedOutcome; outputRef: string };
 const statusTerminals = new WeakMap<Task3WorkflowView, {
   root: string; configSha256: string; evidence: ReadonlyMap<string, Task3TerminalEvidence>;
 }>();
@@ -86,7 +88,7 @@ function nativeProcessBinding(detail: string) {
   return value;
 }
 interface NativeObservation { phase: Task3NativeProgressPhase; detail: string; at: string }
-interface Snapshot { view: Task3WorkflowView; completed: Map<string, Task3StepOutcome>; outcomes: Map<string, Task3StepJournalOutcome>;
+interface Snapshot { view: Task3WorkflowView; completed: Map<string, Task3StepOutcome>; outcomes: Map<string, RecordedOutcome>;
   recovered: Set<string>;
   nativeObservations: Map<string, NativeObservation[]>; next: string | null }
 interface LegacyCheckoutVerification { verificationSha256: string; ownerSha256: string }
@@ -247,7 +249,7 @@ class Task3WorkflowReplay {
       { requestSha256: hash(request), outputRef, exitEvidenceSha256: exit.sha256 });
   }
   async snapshot(observeExit = false, activity?: Map<string, ActivityEvent[]>): Promise<Snapshot> {
-    const names = await this.names(), completed = new Map<string, Task3StepOutcome>(), outcomes = new Map<string, Task3StepJournalOutcome>(),
+    const names = await this.names(), completed = new Map<string, Task3StepOutcome>(), outcomes = new Map<string, RecordedOutcome>(),
       nativeObservations = new Map<string, NativeObservation[]>(), steps: Task3WorkflowView["steps"] = [], providerTurns = new Set<string>();
     const nativeJobs = new Set<string>(), recovered = new Set<string>();
     let phase: Task3WorkflowView["phase"] = "ready", next: string | null = null, stopped = false;
@@ -295,13 +297,28 @@ class Task3WorkflowReplay {
       }
       const reasonCode = terminal.receipt.data.reasonCode;
       const reference = terminal.receipt.action === "completion" ? terminal.receipt.data.outputRef :
-        terminal.receipt.action === "failure" && typeof reasonCode === "string" && /^task3-native-startup:[0-9a-f]{64}$/.test(reasonCode) ?
-          this.outcomePath(step.id) + "#sha256=" + reasonCode.slice("task3-native-startup:".length) : null;
+        terminal.receipt.action === "failure" && typeof reasonCode === "string" && /^task3-(?:native-startup|expired-stop|retained-document):[0-9a-f]{64}$/.test(reasonCode) ?
+          this.outcomePath(step.id) + "#sha256=" + reasonCode.slice(-64) : null;
       check(typeof reference === "string" && reference.startsWith(this.outcomePath(step.id) + "#sha256="), "outcome path differs");
       const bytes = await this.storage.readArtifact(this.root, reference, 128_000);
-      const outcome = parseTask3StepJournalOutcome(JSON.parse(bytes.toString("utf8")), request);
+      const raw = JSON.parse(bytes.toString("utf8"));
+      let outcome: RecordedOutcome;
+      if (raw?.schema === "negi-task3-expired-stop/1" || raw?.schema === "negi-task3-retained-document/1") {
+        const retained = raw.schema === "negi-task3-retained-document/1";
+        check(this.config.assignment.workflow.steps.length === 1 && !hasRecovery &&
+          (retained || !names.includes("task-execution-" + this.checkoutId("result") + ".json") &&
+            !names.includes(this.checkoutId("accept") + ".json")), "historical stop conflicts with workflow history");
+        this.assertReceipt(terminal.receipt, step.id, "failure", { knownNoTurn: false,
+          reasonCode: (retained ? "task3-retained-document:" : "task3-expired-stop:") + sha(bytes) });
+        outcome = verifyHistoricalStop(raw, { claimId, requestSha256: hash(request), claimSha256: hash(claim.receipt),
+          claimedAt: claim.receipt.at, closedAt: terminal.receipt.at, editor: request.role.access === "workspace-write",
+          progress, exit: bound ? await this.storage.readJobExit(bound.evidenceRoot, bound.identity) : null });
+        recovered.add(step.id);
+      } else {
+        outcome = parseTask3StepJournalOutcome(raw, request);
+        this.assertNativeOutcome(progress, outcome);
+      }
       check(bytes.equals(Buffer.from(json(outcome))), "noncanonical outcome");
-      this.assertNativeOutcome(progress, outcome);
       if ("threadId" in outcome) {
         if (bound && outcome.status === "interrupted") check(await this.storage.readJobExit(bound.evidenceRoot, bound.identity),
           "original interrupted Task3 Job exit unconfirmed");
@@ -309,7 +326,7 @@ class Task3WorkflowReplay {
         check(!providerTurns.has(turn), "provider turn reused across steps"); providerTurns.add(turn);
         this.assertReceipt(terminal.receipt, step.id, "completion", { threadId: outcome.threadId, turnId: outcome.turnId,
           outputRef: reference, status: outcome.status, usageSha256: hash(null) });
-      } else {
+      } else if ("termination" in outcome) {
         this.assertReceipt(terminal.receipt, step.id, "failure", { knownNoTurn: true, reasonCode: "task3-native-startup:" + sha(bytes) });
         await this.assertSignedPreTurnTermination(outcome);
       }
@@ -329,7 +346,7 @@ class Task3WorkflowReplay {
 }
 
 export interface ArchivedTask3WorkflowTerminal {
-  stepId: string; outputRef: string; status: Task3StepJournalOutcome["status"]; recovered: boolean;
+  stepId: string; outputRef: string; status: Task3StepJournalOutcome["status"]; recovered: boolean; historicalStop?: true;
 }
 
 export async function replayArchivedTask3Workflow(root: string, config: TypedTaskExecutionConfig,
@@ -341,6 +358,8 @@ export async function replayArchivedTask3Workflow(root: string, config: TypedTas
     terminalSha256: view.phase === "awaiting-verification" ? hash([...completed.values()]) : null,
     terminals: [...outcomes].map(([stepId, outcome]): ArchivedTask3WorkflowTerminal => ({
       stepId, outputRef: replay.outcomePath(stepId) + "#sha256=" + hash(outcome), status: outcome.status, recovered: recovered.has(stepId),
+      ...(outcome.schema === "negi-task3-expired-stop/1" || outcome.schema === "negi-task3-retained-document/1"
+        ? { historicalStop: true as const } : {}),
     })),
   };
 }
@@ -463,7 +482,7 @@ export class Task3WorkflowJournal {
   }
   /** Read-only signed terminal evidence for a shared scheduler participant.
    * snapshot authenticates both the original request and completion receipt. */
-  private terminalResult(stepId: string, outcome: Task3StepJournalOutcome): Task3TerminalEvidence {
+  private terminalResult(stepId: string, outcome: RecordedOutcome): Task3TerminalEvidence {
     return workflowFreeze({ outcome, outputRef: this.replay.outcomePath(stepId) + "#sha256=" + hash(outcome) });
   }
 
@@ -523,7 +542,10 @@ export class Task3WorkflowJournal {
     return { outcome: settled.outcome, outputRef: settled.outputRef };
   }); }
   reconciledEvidence(stepId: string) { return this.storage(async () => {
-    const candidate = await this.recoveryCandidate(await this.snapshot(), stepId);
+    const snapshot = await this.snapshot(), terminal = snapshot.outcomes.get(stepId);
+    if (terminal?.schema === "negi-task3-expired-stop/1" || terminal?.schema === "negi-task3-retained-document/1")
+      return this.terminalResult(stepId, terminal);
+    const candidate = await this.recoveryCandidate(snapshot, stepId);
     return candidate?.signed && candidate.terminal ? { outcome: candidate.outcome, outputRef: candidate.outputRef } : null;
   }); }
 

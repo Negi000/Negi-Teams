@@ -45,7 +45,7 @@ export async function readArchivedTask3Scheduler(snapshot: ReadOnlyArchive, setu
       const terminal = completed.get(row.stepId);
       if (!terminal) holds.add("workflow_terminal_unavailable");
       else check(action.evidenceRef === terminal.outputRef && action.outcome === (terminal.status === "completed" ? "verified" : "failed") &&
-        (action.type !== "reconcile" || terminal.recovered), "archived Task3 shared settlement differs from workflow evidence");
+        (!terminal.historicalStop || action.type === "reconcile") && (action.type !== "reconcile" || terminal.recovered), "archived Task3 shared settlement differs from workflow evidence");
       if (action.outcome === "verified") releases.add(row.id);
     }
   }
