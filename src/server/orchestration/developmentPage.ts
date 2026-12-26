@@ -564,7 +564,7 @@ async function load(){
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate,dirtyCheckout}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     const setup=add(main,'details','');
     add(setup,'summary',peer?(peer.mode==='send'?'送信設定':'受信設定')+'　'+peer.project+' ／ '+peer.target.host:'端末間の引き継ぎ設定を確認');
@@ -574,7 +574,11 @@ async function load(){
     }else if(destination)add(setup,'p','登録済みの受信設定を使用中です。');
     else add(setup,'p','端末ペアを利用できません。引き継ぐ場合は両端末の NEGI_T35_PAIR、プロジェクト名、証明書、保存状態を確認してください。');
     add(setup,'p','同時に編集する場合は作業コピーと編集範囲を分けてください。端末ペアの転送は一度に1件です。');
-    if(dirtyCheckout)add(main,'p','作業フォルダに未コミットの変更があるため、履歴の閲覧のみ可能です。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。');
+    if(dirtyCheckout){
+      add(main,'p','起動時に未コミットの変更が見つかり、全案件の新規依頼と実行を停止しています。履歴は閲覧できます。');
+      if(dirtyProjectIds?.length)add(main,'p','変更があったプロジェクトID　'+dirtyProjectIds.join('、'));
+      add(main,'p','対象の作業フォルダで git status を確認してください。必要な変更を保全し、未コミットの変更がなくなってからTeamsを再起動してください。');
+    }
     if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'&&!r.transfer?.verified?.acceptedAt)){
       add(main,'p','実行管理に接続できないため、一部の依頼で引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');
     }

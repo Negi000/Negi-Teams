@@ -370,7 +370,7 @@ test("dirty startup reads accepted transfer without reconciling plans or allowin
   };
   const handler=createTask3PlanningHttp({
     authorityId:async()=>"owner",catalog:async()=>assert.fail(),status:async()=>assert.fail(),submit:async()=>assert.fail()
-  },{token:"trial"},undefined,undefined,undefined,undefined,()=>store as never,undefined,undefined,{dirtyCheckout:true});
+  },{token:"trial"},undefined,undefined,undefined,undefined,()=>store as never,undefined,undefined,{dirtyCheckout:true,dirtyProjectIds:["docs-project"]});
   const server=createServer((req,res)=>handler(req,res,new URL(req.url!,"http://localhost")));
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   t.after(()=>{server.close()});
@@ -379,6 +379,9 @@ test("dirty startup reads accepted transfer without reconciling plans or allowin
   const url=origin+"/api/planning/development",headers={Cookie:"ebi_auth=trial",Origin:origin};
   const view=await (await fetch(url,{headers})).json();
   assert.equal(view.dirtyCheckout,true);
+  assert.deepEqual(view.dirtyProjectIds,["docs-project"]);
+  const remote=await (await fetch(url,{headers:{...headers,"X-Forwarded-For":"192.0.2.42"}})).json();
+  assert.equal(remote.dirtyProjectIds,undefined);
   assert.equal(view.rows[0].transfer.verified.acceptedAt,123);
   assert.equal(view.canCreate,false);
   for(const route of ["/accept","/pair","/create","/official-register"])

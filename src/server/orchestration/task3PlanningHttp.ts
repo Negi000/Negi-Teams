@@ -44,6 +44,7 @@ function sameOrigin(req: IncomingMessage) {
 }
 type DevelopmentServices = {
   dirtyCheckout?:boolean;
+  dirtyProjectIds?:readonly string[];
   pair?:import("./task3Pair.ts").Task3Pair;
   official?:import("./task3OfficialReview.ts").OfficialReview;
 };
@@ -61,7 +62,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  {pair,official,dirtyCheckout}:DevelopmentServices={}) {
+  {pair,official,dirtyCheckout,dirtyProjectIds}:DevelopmentServices={}) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -281,7 +282,8 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,dirtyCheckout,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
+          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,dirtyCheckout,
+            dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});

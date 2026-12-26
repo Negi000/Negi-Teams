@@ -151,18 +151,20 @@ test("dirty checkout permits explicit history only and preserves changes until a
   try{
     const preview=await f.service.preview(f.settings);
     await f.service.save(preview.settings,preview.hash,randomUUID());
-    const entries=[{id:preview.settings.id,preview,active:true}];
+    const entries=[{id:"execution-version",preview,active:true}];
     const path=join(f.repo,"local-note.txt");
     await writeFile(path,"retain this");
     await assert.rejects(f.service.runtimeProfiles(entries,{allowMissingExecutable:true}),/clean committed baseline/);
     const history=await f.service.runtimeProfiles(entries,{allowDirtyHistory:true});
     assert.equal(history.dirtyCheckout,true);
+    assert.deepEqual(history.dirtyProjectIds,[f.settings.id]);
     assert.equal(history.executionRuntimeAvailable,false);
     assert.equal(history.legacyAuthoringAvailable,false);
     assert.equal(await readFile(path,"utf8"),"retain this");
     await unlink(path);
     const clean=await f.service.runtimeProfiles(entries,{allowDirtyHistory:true});
     assert.equal(clean.dirtyCheckout,false);
+    assert.deepEqual(clean.dirtyProjectIds,[]);
     assert.equal(clean.executionRuntimeAvailable,true);
     assert.deepEqual(f.calls(),{astra:0,sol:0});
   }finally{await f.close()}

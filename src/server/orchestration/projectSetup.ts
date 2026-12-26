@@ -201,7 +201,8 @@ export class LocalProjectSetup {
   async runtimeProfiles(entries:Array<{id:string;preview:ProjectSetupPreview;active:boolean}>,options:{allowMissingExecutable?:boolean;allowDirtyHistory?:boolean}={}) {
     await this.assertIdle();
     if(!entries.length||!entries.some(p=>p.active))throw Error("Active project required");
-    let executionRuntimeAvailable=true,legacyAuthoringAvailable=true,dirtyCheckout=false;
+    let executionRuntimeAvailable=true,legacyAuthoringAvailable=true;
+    const dirtyProjectIds=new Set<string>();
     for(const entry of entries){const p=entry.preview.settings;
     assertExternalAccountRuntimeDisjoint(p.repository,p.vault);
     for(const source of [p.repository,p.vault]){const actual=await existing(source,"directory");if(actual!==source||inside(source,this.root)||inside(this.root,source))throw Error("Setup root identity changed")}
@@ -214,7 +215,7 @@ export class LocalProjectSetup {
       if(entry.active)executionRuntimeAvailable=false;
     }
     if(entry.active&&!await this.cleanRepository(p.repository,options.allowDirtyHistory)){
-      dirtyCheckout=true;
+      dirtyProjectIds.add(p.id);
       executionRuntimeAvailable=false;
       legacyAuthoringAvailable=false;
     }
@@ -227,7 +228,7 @@ export class LocalProjectSetup {
       return {id:entry.id,title:p.title,project:p.project,config,repository:p.repository,worktreeRoot:join(this.root,"worktrees"),
         allowedPaths:p.allowedPaths,maxAttempts:p.maxAttempts,timeLimitMinutes:p.timeLimitMinutes,active:entry.active};});
     const config=profiles.find(p=>p.active)!.config;
-    return {executionRuntimeAvailable,legacyAuthoringAvailable,dirtyCheckout,tasks:{stateRoot:join(this.root,"task-state"),schedulerPath:config.schedulerPath,runs:[]},
+    return {executionRuntimeAvailable,legacyAuthoringAvailable,dirtyCheckout:dirtyProjectIds.size>0,dirtyProjectIds:[...dirtyProjectIds],tasks:{stateRoot:join(this.root,"task-state"),schedulerPath:config.schedulerPath,runs:[]},
       reviews:{storageRoot:join(this.root,"reviews"),writableRoots:[...new Set(entries.flatMap(e=>[e.preview.settings.repository,e.preview.settings.vault])),join(this.root,"worktrees")],cases:[]},
       knowledge:{storageRoot:join(this.root,"knowledge"),registrations:entries.map(entry=>({
         vault:entry.preview.settings.vault,project:entry.preview.settings.project,checkout:entry.preview.settings.repository}))},
