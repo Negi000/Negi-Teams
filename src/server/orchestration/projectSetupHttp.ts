@@ -166,8 +166,16 @@ export function createProjectSetupHttp(service:LocalProjectSetup|null,auth:AuthC
           json(res,200,{configuration:await configuration.recover(input.requestId,input.expectedHash),activation:"restart_required",executionStarted:false});return true;
         }
         if(!configuration||typeof input.expectedCurrentHash!=="string")throw Error("Configuration management unavailable");
-        const validate=async(preview:Awaited<ReturnType<LocalProjectConfiguration["preview"]>>)=>
-          assertCoordinatorConstraint(preview.configuration,await coordinatorConstraint());
+        const validate=async(preview:Awaited<ReturnType<LocalProjectConfiguration["preview"]>>)=>{
+          const constraint=await coordinatorConstraint();
+          if(preview.change.kind==="hold_dirty"&&constraint?.state==="held"){
+            const retained=preview.configuration.projects.map(project=>project.id);
+            throw new ProjectHoldError(
+              `継続候補（${retained.length}件） ${retained.join("、")}。保留候補（${preview.affected.length}件） ${preview.affected.join("、")}。`+
+              "統括の実行状態を確認できないため、この変更は保存できません。設定画面を更新し、起動状態を確認してください。");
+          }
+          assertCoordinatorConstraint(preview.configuration,constraint);
+        };
         if(url.pathname.endsWith("-preview")){
           if(Object.keys(input).length!==2||!("change" in input))throw Error("Configuration preview fields invalid");
           const preview=await configuration.preview(input.change,input.expectedCurrentHash,await catalogs());await validate(preview);

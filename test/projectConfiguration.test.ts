@@ -465,3 +465,35 @@ test("holding dirty projects keeps clean execution IDs and rejects a changed sel
     assert.deepEqual(f.calls(),{astra:0,sol:0});
   }finally{await third.close();await second.close();await f.close()}
 });
+
+test("dirty selection remains informational when coordinator history is held, including a hold after preview",async()=>{
+  const f=await fixture(),second=await setup();await second.tasks.close();
+  const auth={token:"project-selection-http"};
+  let held=true;
+  const handler=createProjectSetupHttp(f.manager.setup,auth,()=>({legacyConfigured:false,active:false}),
+    f.manager,()=>[],async()=>held?{state:"held"}:{state:"none"});
+  const server=createServer((req,res)=>{void handler(req,res,new URL(req.url!,"http://127.0.0.1"))});
+  try{
+    const {configuration}=await publish(f,{kind:"upsert",settings:{...f.settings,id:"project-b",repository:second.repo,vault:second.vault}});
+    await writeFile(join(second.repo,"private.txt"),"untouched");
+    await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+    const base="http://127.0.0.1:"+(server.address() as {port:number}).port;
+    const post=(action:string,options={})=>fetch(base+"/api/setup/configuration-"+action,{method:"POST",
+      headers:{cookie:"ebi_auth="+auth.token,Origin:base,"Content-Type":"application/json"},
+      body:JSON.stringify({change:{kind:"hold_dirty",scope:"active"},expectedCurrentHash:configuration.hash,...options})});
+    const blocked=await post("preview");
+    assert.equal(blocked.status,409);
+    const info=await blocked.json();
+    assert.deepEqual(Object.keys(info),["error"]);
+    assert.match(info.error,/継続候補（1件） docs-project。保留候補（1件） project-b。統括/);
+    assert.ok(!info.error.includes(second.repo)&&!info.error.includes("private.txt"));
+    held=false;
+    const preview=await post("preview");assert.equal(preview.status,200);
+    const expectedHash=(await preview.json()).configuration.hash;
+    held=true;
+    const rejected=await post("save",{expectedHash,requestId:randomUUID()});
+    assert.equal(rejected.status,409);assert.match((await rejected.json()).error,/保存できません/);
+    assert.deepEqual(await f.manager.current(),configuration);
+    assert.equal(await readFile(join(second.repo,"private.txt"),"utf8"),"untouched");
+  }finally{server.close();await second.close();await f.close()}
+});
