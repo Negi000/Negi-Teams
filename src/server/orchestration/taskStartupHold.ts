@@ -1,3 +1,4 @@
+import type { StartupPhase } from "../startupTrace.ts";
 import { StagedTaskAuthorityChangedError } from "./versionedTaskApprovalEvidence.ts";
 
 const settingsMessages = {
@@ -23,4 +24,31 @@ export function settingsHoldMessage(reason: TaskStartupHoldReason | null) {
 export function taskStartupHoldReason(error: unknown): TaskStartupHoldReason | null {
   if (error instanceof TaskSettingsHold && Object.hasOwn(settingsMessages,error.reason)) return error.reason;
   return error instanceof StagedTaskAuthorityChangedError ? "task-contract-authority-changed" : null;
+}
+
+const steps: Partial<Record<StartupPhase, string>> = {
+  "storage-registration": "保存先の登録確認",
+  "legacy-storage-admission": "従来の保存先の確認",
+  "indexed-storage-admission": "索引と実行履歴の照合",
+  "versioned-open": "実行設定と履歴の読み込み",
+  "versioned-current": "設定版の照合",
+  "versioned-runtime-audit": "実行記録の検査",
+  "versioned-storage-admission": "実行権限と履歴の照合",
+  "versioned-reviews-open": "レビュー記録の読み込み",
+  "versioned-proofs-open": "承認記録の読み込み",
+  "reviews-open": "レビューの準備",
+  "tasks-open": "タスクの読み込み",
+  "reviews-connect": "タスクとレビューの接続",
+  "authoring-open": "依頼作成の準備",
+  "integration-review-open": "統合レビューの準備",
+  "knowledge-open": "仕様の読み込み",
+  "integration-execution-open": "統合実行の準備",
+  "task3-authoring-open": "正式な開発依頼の準備",
+};
+
+export function startupHoldMessage(reason: TaskStartupHoldReason | null, phase: StartupPhase | undefined, dirty: boolean) {
+  const step = phase && Object.hasOwn(steps, phase) ? steps[phase] : undefined;
+  const advice = settingsHoldMessage(reason) ?? "保存状態の画面で元の記録を確認してください。";
+  return (step ? step + "で起動を保留しています。" : "保存状態・実行設定を確認できないため開始を保留しています。")
+    + advice + (dirty ? " 起動時に未コミットの変更も検出しました。正式な開発依頼の画面で対象を確認してください。" : "");
 }

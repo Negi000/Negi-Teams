@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StagedTaskAuthorityChangedError } from "../src/server/orchestration/versionedTaskApprovalEvidence.ts";
 import { existingVersionedSchedulerParticipants, openVersionedTaskStartup } from "../src/server/orchestration/versionedTaskStartup.ts";
-import { settingsHoldMessage, taskStartupHoldReason, TaskSettingsHold } from "../src/server/orchestration/taskStartupHold.ts";
+import { startupHoldMessage, settingsHoldMessage, taskStartupHoldReason, TaskSettingsHold } from "../src/server/orchestration/taskStartupHold.ts";
 
 test("startup publishes a closed contract diagnosis without interpreting arbitrary errors", () => {
   const mismatch = new StagedTaskAuthorityChangedError();
@@ -39,4 +39,14 @@ test("normal and maintenance startup distinguish configuration holds before open
   assert.equal(settingsHoldMessage(null),null);
   for(const role of ["coordinator-missing","implementer-missing"] as const)
     assert.match(settingsHoldMessage(taskStartupHoldReason(new TaskSettingsHold(role)))!,role==="coordinator-missing"?/統括/:/実装/);
+});
+
+test("storage and working tree holds remain distinguishable and omit arbitrary input", () => {
+  const combined = startupHoldMessage(null, "task3-authoring-open", true);
+  assert.match(combined, /正式な開発依頼の準備/);
+  assert.match(combined, /未コミット/);
+  const settings = startupHoldMessage("implementer-missing", "versioned-open", false);
+  assert.match(settings, /実装の担当モデル/);
+  assert.doesNotMatch(settings, /未コミット/);
+  assert.doesNotMatch(startupHoldMessage(null, "private path" as never, false), /private/);
 });

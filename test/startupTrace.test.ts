@@ -41,3 +41,15 @@ test("nested diagnostics distinguish readiness, spans and failures without seria
   assert.ok(lines.every(line => !/private|secret|token|path/.test(line)));
   assert.ok(rows.every(row => row.schema === "negi-startup-trace/1"));
 });
+
+test("only the failing startup operation identifies its innermost phase, even without tracing", async () => {
+  for (const enabled of [false, true]) {
+    const trace = new StartupTrace(enabled, () => {});
+    const problem = Object.freeze(new Error("private data"));
+    await assert.rejects(trace.measure("versioned-open", () =>
+      trace.measure("versioned-runtime-audit", async () => { throw problem; })), e => e === problem);
+    assert.equal(trace.failurePhase(problem), "versioned-runtime-audit");
+    assert.equal(trace.failurePhase(new Error("private data")), undefined);
+    assert.equal(trace.failurePhase("versioned-open"), undefined);
+  }
+});

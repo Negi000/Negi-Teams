@@ -18,6 +18,11 @@ export type StartupPhase = typeof phases[number];
 export class StartupTrace {
   private readonly origin: number | null;
   private nextSpan = 0;
+  // Keep only the innermost known phase, without retaining exceptions or reading their properties.
+  private readonly failures = new WeakMap<object, StartupPhase>();
+  failurePhase(error: unknown) {
+    return error && typeof error === "object" ? this.failures.get(error) : undefined;
+  }
   constructor(private readonly enabled: boolean, private readonly line: (value: string) => void = value => console.error(value),
     private readonly clock: () => number = () => performance.now()) {
     this.origin = this.enabled ? this.now() : null;
@@ -41,11 +46,14 @@ export class StartupTrace {
   }
   point(phase: StartupPhase) { this.emit(phase, "point", null); }
   async measure<T>(phase: StartupPhase, operation: () => Promise<T>): Promise<T> {
-    if (!this.enabled) return operation();
-    const span = ++this.nextSpan, started = this.now();
+    const span = ++this.nextSpan, started = this.enabled ? this.now() : null;
     this.emit(phase, "start", span);
     let outcome: "returned" | "threw" = "threw";
     try { const result = await operation(); outcome = "returned"; return result; }
-    finally { this.emit(phase, "finish", span, started, outcome); }
+    catch (error) {
+      if (error && typeof error === "object" && phases.includes(phase) && !this.failures.has(error))
+        this.failures.set(error, phase);
+      throw error;
+    } finally { this.emit(phase, "finish", span, started, outcome); }
   }
 }
