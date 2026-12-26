@@ -576,6 +576,7 @@ async function load(){
     add(setup,'p','同時に編集する場合は作業コピーと編集範囲を分けてください。端末ペアの転送は一度に1件です。');
     if(dirtyCheckout){
       add(main,'p','起動時に未コミットの変更が見つかり、全案件の新規依頼と実行を停止しています。履歴は閲覧できます。');
+      if(dirtyProjectIds?.length)add(main,'a','別の案件を続ける場合は、設定で変更のある案件をまとめて保留できます。').href='/setup#management';
       if(dirtyProjectIds?.length)add(main,'p','変更があったプロジェクトID　'+dirtyProjectIds.join('、'));
       add(main,'p','対象の作業フォルダで git status を確認してください。必要な変更を保全し、未コミットの変更がなくなってからTeamsを再起動してください。');
     }

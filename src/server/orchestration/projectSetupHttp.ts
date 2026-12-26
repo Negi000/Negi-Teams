@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
 import type { LocalProjectSetup } from "./projectSetup.ts";
 import { projectSetupPageHtml } from "./projectSetupPage.ts";
-import type { LocalProjectConfiguration } from "./projectConfiguration.ts";
+import { ProjectHoldError, type LocalProjectConfiguration } from "./projectConfiguration.ts";
 import { readSetupRecovery } from "./setupRecovery.ts";
 import { emptyModelRegistry, type ProviderCatalog } from "./modelRegistry.ts";
 import { assertCoordinatorConstraint, projectModelRuntime, type CoordinatorConstraint } from "./projectModelSettings.ts";
@@ -180,7 +180,7 @@ export function createProjectSetupHttp(service:LocalProjectSetup|null,auth:AuthC
       if(Object.keys(input).length!==3||typeof input.expectedHash!=="string"||typeof input.requestId!=="string")throw Error("Setup approval fields invalid");
       const save=()=>service.save(input.settings,input.expectedHash as string,input.requestId as string);
       json(res,200,{preview:configuration?await configuration.saveSetup(input.settings,input.expectedHash,input.requestId):await save(),activation:"restart_required",executionStarted:false});
-    }catch{json(res,409,{error:executionSettingsOperation?
+    }catch(error){json(res,409,{error:error instanceof ProjectHoldError?error.message:executionSettingsOperation?
       "五設定を保存・確認できません。現在版、表示した設定と承認の版、確認済みモデル一覧を更新して確認してください。保存を繰り返さず、保存済み・照合待ちの状態を確認してください。":modelOperation?
       "担当モデルを確認・保存できません。状態を更新し、現在のモデル一覧・推論強度・担当割当・保存版を確認してください。保存操作は繰り返さず、保存済みの状態を確認してください。":url.pathname.includes("/vault-")?
       "Vaultを作成・確認できません。新しい保存先と存在する親フォルダー、未コミット変更のないGit、仕様本文を確認してください。保存操作は繰り返さず、状態を更新して途中の作成を確認してください。":

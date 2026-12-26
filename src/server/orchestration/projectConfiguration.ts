@@ -22,7 +22,8 @@ import { configurationRevision as revision, configurationRegistry as registryOf,
   executionSettingsChanges, validateExecutionSettingsPreview, type SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
 
 const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
-export type ConfigurationChange={kind:"upsert";settings:ProjectSettings}|{kind:"archive";id:string}|{kind:"restore";version:number}|
+export class ProjectHoldError extends Error {}
+export type ConfigurationChange={kind:"hold_dirty";scope:"active"}|{kind:"upsert";settings:ProjectSettings}|{kind:"archive";id:string}|{kind:"restore";version:number}|
   {kind:"register_profile";profile:unknown}|{kind:"set_role_binding";binding:unknown}|{kind:"select_model";selection:ProjectModelSelection}|
   {kind:"prepare_execution_settings";settings:ExecutionSettings};
 interface ProjectVersion { id:string; executionId:string; preview:ProjectSetupPreview }
@@ -155,6 +156,17 @@ export class LocalProjectConfiguration {
       // One resident Astra plans for every project. The preview names all affected projects.
       settings=current.projects.filter(p=>p.id!==s.id).map(p=>({...p.preview.settings,astra:s.astra,executable:s.executable}));settings.push(s);
       change={kind:"upsert",settings:s};
+    }else if(input.kind==="hold_dirty"&&input.scope==="active"){
+      // Repeat the scan inside save's writer lock. The approved configuration
+      // hash binds the exact remaining projects, including their execution IDs.
+      settings=[];
+      for(const project of current.projects){
+        const s=project.preview.settings;
+        if(!await this.setup.hasLocalChanges(s.repository))settings.push(s);
+      }
+      if(!settings.length)throw new ProjectHoldError("全案件に未コミットの変更があります。少なくとも1件の作業を保全し、変更を整理してから確認してください。");
+      if(settings.length===current.projects.length)throw new ProjectHoldError("現在、未コミットの変更はありません。設定を変えずにTeamsを再起動して状態を確認してください。");
+      change={kind:"hold_dirty",scope:"active"};
     }else if(input.kind==="archive"&&typeof input.id==="string"){
       if(!current.projects.some(p=>p.id===input.id))throw Error("Project missing");
       settings=current.projects.filter(p=>p.id!==input.id).map(p=>p.preview.settings);change={kind:"archive",id:input.id};

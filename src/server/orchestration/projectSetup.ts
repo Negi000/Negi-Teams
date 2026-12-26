@@ -149,8 +149,6 @@ export class LocalProjectSetup {
     for(const c of config.verification)c.program=await existing(c.program,"file");
     if(new Set(config.verification.map(c=>c.requirement)).size!==config.verification.length||
       ![config.astra,config.sol].every(r=>["low","medium","high","xhigh","max","ultra"].includes(r.effort)))throw Error("Setup roles/checks invalid");
-    const top=(await exec("git",["rev-parse","--show-toplevel"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim();
-    if((await realpath(top)).toLowerCase()!==repository.toLowerCase())throw Error("Repository must be Git root");
     await this.cleanRepository(repository);
     const baseSha=(await exec("git",["rev-parse","HEAD"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim().toLowerCase();
     if(!/^[0-9a-f]{40}$/.test(baseSha))throw Error("Committed SHA1 Git baseline required");
@@ -164,8 +162,14 @@ export class LocalProjectSetup {
     const core={schema:"negi-project-setup/1" as const,settings,baseSha,sources:refs.sources},preview={...core,hash:hash(core)};
     if(Buffer.byteLength(JSON.stringify(preview))>20000)throw Error("Setup preview too large");return preview;
   }
+  async hasLocalChanges(repository:string) {
+    if(await existing(repository,"directory")!==repository)throw Error("Setup root identity changed");
+    return !(await this.cleanRepository(repository,true));
+  }
   private async cleanRepository(repository:string,allowDirtyHistory=false) {
-    if((await exec("git",["status","--porcelain"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim()){
+    const top=(await exec("git",["rev-parse","--show-toplevel"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim();
+    if((await realpath(top)).toLowerCase()!==repository.toLowerCase())throw Error("Repository must be Git root");
+    if((await exec("git",["--no-optional-locks","status","--porcelain","--untracked-files=normal"],{cwd:repository,env:withoutControlPlaneEnv(),windowsHide:true,timeout:10000})).stdout.trim()){
       if(allowDirtyHistory)return false;
       throw Error("Project setup requires a clean committed baseline; existing changes are retained");
     }

@@ -428,3 +428,40 @@ test("settings publication cannot race confirmed Master startup or new-intent ad
     await assert.rejects(f.manager.admit(current.hash,async()=>{dispatched=true}));assert.equal(dispatched,false);
   }finally{await f.close()}
 });
+
+test("holding dirty projects keeps clean execution IDs and rejects a changed selection before publication",async()=>{
+  const f=await fixture(),second=await setup(),third=await setup();
+  await second.tasks.close();await third.tasks.close();
+  try{
+    for(const [id,project] of [["project-b",second],["project-c",third]] as const)
+      await publish(f,{kind:"upsert",settings:{...f.settings,id,title:id,repository:project.repo,vault:project.vault}});
+    const original=(await f.manager.current())!,change={kind:"hold_dirty",scope:"active"};
+    const preview=()=>f.manager.preview(change,original.hash);
+    await assert.rejects(preview,/変更はありません/);
+    const untracked=join(second.repo,"draft.txt"),tracked=join(third.repo,"docs","base.txt"),late=join(f.repo,"late.txt");
+    git(second.repo,["config","status.showUntrackedFiles","no"]);
+    await writeFile(untracked,"keep");
+    const stale=await preview();
+    await writeFile(tracked,"edited");
+    await assert.rejects(f.manager.save(change,original.hash,stale.configuration.hash,randomUUID()),/changed before approval/);
+    await writeFile(late,"late");
+    await assert.rejects(preview,/全案件/);
+    await unlink(late);
+    assert.deepEqual(await f.manager.current(),original);
+    const result=await publish(f,change);
+    assert.deepEqual(result.affected,["project-b","project-c"]);
+    assert.deepEqual(result.configuration.projects,original.projects.filter(p=>p.id===f.settings.id));
+    const runtime=await f.manager.startup(result.configuration);
+    assert.equal(runtime.executionRuntimeAvailable,true);
+    assert.deepEqual(runtime.authoring.profiles.filter(p=>p.active).map(p=>p.repository),[f.repo]);
+    assert.equal(await readFile(untracked,"utf8"),"keep");
+    assert.equal(await readFile(tracked,"utf8"),"edited");
+    await assert.rejects(publish(f,{kind:"restore",version:original.version}),/clean committed baseline/);
+    await writeFile(late,"later change");
+    assert.equal((await f.manager.startup(result.configuration,{allowDirtyHistory:true})).executionRuntimeAvailable,false);
+    await unlink(late);await unlink(untracked);await writeFile(tracked,"base\n");
+    const restored=await publish(f,{kind:"restore",version:original.version});
+    assert.equal(restored.configuration.projects.length,3);
+    assert.deepEqual(f.calls(),{astra:0,sol:0});
+  }finally{await third.close();await second.close();await f.close()}
+});
