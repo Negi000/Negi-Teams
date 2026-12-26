@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { readArchivedRuntimeScheduler } from "./archivedRuntimeScheduler.ts";
 import type { ReadOnlyArchive } from "./storageArchiveSession.ts";
 import { canonicalTaskBindingHash as hash, canonicalTaskBindingJson as json } from "./taskModelBinding.ts";
-import { isTask3ScheduledWork, task3ScheduledWork, task3SharedSchedulerIntent, task3SharedWorkAnchor } from "./task3SchedulerWork.ts";
+import { matchesTask3RecordedWork, isTask3ScheduledWork, task3ScheduledWork, task3SharedSchedulerIntent, task3SharedWorkAnchor } from "./task3SchedulerWork.ts";
 import { task3WorkflowOrder, workflowCheck as check } from "./task3Workflow.ts";
 import type { ArchivedTask3WorkflowTerminal } from "./task3WorkflowJournal.ts";
 import type { TypedTaskExecutionConfig } from "./typedTaskExecutionConfig.ts";
@@ -22,7 +22,8 @@ export async function readArchivedTask3Scheduler(snapshot: ReadOnlyArchive, setu
     expected.has(row.id) || isTask3ScheduledWork(row) && (row.requestId === config.approvedPlan.requestId || row.configSha256 === config.configSha256)) ?? [];
   for (const entry of matches) {
     const original = expected.get(entry.work.id);
-    check(original && isTask3ScheduledWork(entry.work) && json(original) === json(entry.work), "archived Task3 shared work differs");
+    check(original && isTask3ScheduledWork(entry.work) && matchesTask3RecordedWork(original, entry.work), "archived Task3 shared work differs");
+    expected.set(original.id, entry.work);
     check(entry.claimKey === null || entry.claimKey === "task3-claim-" + entry.work.id, "archived Task3 shared claim differs");
   }
   const entries = new Map(matches.map(entry => [entry.work.id, entry]));
@@ -49,7 +50,7 @@ export async function readArchivedTask3Scheduler(snapshot: ReadOnlyArchive, setu
     }
   }
 
-  const anchors = new Map(work.map(row => ["scheduler3-work-" + row.id.slice("task3-".length) + ".json", row]));
+  const anchors = new Map([...expected.values()].map(row => ["scheduler3-work-" + row.id.slice("task3-".length) + ".json", row]));
   const names = (await snapshot.names(run)).filter(name => name.startsWith("scheduler3-work-"));
   check(names.every(name => anchors.has(name)), "foreign archived Task3 shared work anchor");
   const intentPath = join(root, "shared-scheduler-intent.json"), originPath = join(root, "shared-scheduler-origin.json");

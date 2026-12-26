@@ -108,8 +108,8 @@ export function validateTask3ScheduledWork(value: unknown): asserts value is Tas
   check(row.schema === "negi-scheduled-task/3" && typeof row.id === "string" && WORK_ID.test(row.id) &&
     row.parentId === null && Array.isArray(row.dependencies) && Object.getPrototypeOf(row.dependencies) === Array.prototype &&
     row.dependencies.length === 0 && Reflect.ownKeys(row.dependencies).length === 1 && absolutePath(row.checkout) &&
-    Array.isArray(row.resources) && Object.getPrototypeOf(row.resources) === Array.prototype && row.resources.length === 1 &&
-    Reflect.ownKeys(row.resources).length === 2 && safeId(row.logicalRole) && row.reserveUsd === 0 &&
+    Array.isArray(row.resources) && Object.getPrototypeOf(row.resources) === Array.prototype && (row.resources.length === 1 || row.resources.length === 2) &&
+    Reflect.ownKeys(row.resources).length === row.resources.length + 1 && safeId(row.logicalRole) && row.reserveUsd === 0 &&
     row.slotClass === "worker", "scheduled work fields invalid");
   const resource = record(row.resources[0], "resource claim");
   exactKeys(resource, ["name", "mode"], "resource claim");
@@ -119,7 +119,23 @@ export function validateTask3ScheduledWork(value: unknown): asserts value is Tas
     typeof row.requestId === "string" && UUID.test(row.requestId) && safeId(row.stepId) &&
     safeId(policy.id) && digest(policy.sha256) && (policy.checkoutMode === "read" || policy.checkoutMode === "write") &&
     typeof resource.name === "string" && RESOURCE_NAME.test(resource.name) && resource.name === `account:${row.accountRef}` &&
-    resource.mode === "write", "scheduled work binding or resource invalid");
+    resource.mode === (row.resources.length === 1 ? "write" : "read"), "scheduled work binding or resource invalid");
+  // Earlier Windows ledgers shared an account read lock and exclusively held
+  // one of two worker slots. Keep the original bytes for work hashes and anchors.
+  if (row.resources.length === 2) {
+    const slot = record(row.resources[1], "worker slot");
+    exactKeys(slot, ["name", "mode"], "worker slot");
+    check(slot.mode === "write" && (slot.name === `task3-worker:${row.accountRef}:0` ||
+      slot.name === `task3-worker:${row.accountRef}:1`), "scheduled worker slot invalid");
+  }
+}
+
+/** Only the historical lock layout may differ from the approved step.
+ * The caller must still authenticate the exact recorded work anchor. */
+export function matchesTask3RecordedWork(expected: Task3ScheduledWork, recorded: Task3ScheduledWork) {
+  validateTask3ScheduledWork(recorded);
+  return isDeepStrictEqual(recorded, recorded.resources.length === 2
+    ? { ...expected, resources: recorded.resources } : expected);
 }
 
 export function task3ScheduledWork(configValue: TypedTaskExecutionConfig, stepId: string): Task3ScheduledWork {

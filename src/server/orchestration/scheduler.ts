@@ -1481,6 +1481,12 @@ export class FileScheduler {
   private async write(event: SchedulerEvent, current: SchedulerRead): Promise<void> {
     this.assertPath();
     await this.assertStorageCompatible();
+    // Historical worker slots are replay-only. Gate every writer before a
+    // durable intent, including atomic claims on previously queued work.
+    const action = event.action;
+    const dispatch = action.type === "submit" ? action.work :
+      action.type === "claim" ? current.state?.entries.find(entry => entry.work.id === action.workId)?.work : undefined;
+    if (isTask3ScheduledWork(dispatch)) reject(dispatch.resources.length === 1, "historical Task3 worker slots are replay-only");
     const bytes = JSON.stringify(event) + "\n";
     if (this.journal) {
       await this.journal.appendIntent(structuredClone({ path: this.registeredPath, previousBytes: current.bytes, bytes, event }));

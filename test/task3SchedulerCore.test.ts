@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { test } from "node:test";
@@ -21,7 +21,7 @@ import { createExecutionPolicy, createExecutionRoleBinding, createRoleDefinition
   type SettingVersionRef } from "../src/server/orchestration/executionAssignment.ts";
 import { createExecutionSettings } from "../src/server/orchestration/executionSettings.ts";
 import { createSourcedExecutionAssignment } from "../src/server/orchestration/sourcedExecutionAssignment.ts";
-import { task3ScheduledWork, task3SchedulerEvent, task3WorkSha256,
+import { matchesTask3RecordedWork, task3ScheduledWork, task3SchedulerEvent, task3WorkSha256,
   type Task3ScheduledWork } from "../src/server/orchestration/task3SchedulerWork.ts";
 
 const at = "2026-10-23T00:00:00.000Z";
@@ -268,4 +268,48 @@ test("two child processes share one Task3 claim; unknown retains capacity until 
     { type: "reconcile", workId: winner.id, outcome: "failed", evidenceRef: "fixture:reconciled", actualCostUsd: null }));
   const afterReconcile = childClaim(path, loser.id, "fresh-after-reconcile");
   await afterReconcile.exited; assert.equal(afterReconcile.output(), "running");
+}));
+
+test("historical Task3 slots replay without permitting new submissions or dispatch", async () => fixture(async root => {
+  const config = typedConfig(root, "history"), path = config.schedulerPath;
+  const current = task3ScheduledWork(config, "write-step");
+  assert.deepEqual(current.resources, [{ name: "account:" + current.accountRef, mode: "write" }]);
+  const scheduler = trustedScheduler(path, async ({ work }) => matchesTask3RecordedWork(current, work));
+  await scheduler.append({ key: "configure", at, action: { type: "configure", maxConcurrent: 2, budgetUsd: 0,
+    roleLimits: { planners: 0, workers: 2 } } });
+  const initial = await readFile(path, "utf8");
+  for (const slot of [0, 1]) {
+    const old = structuredClone(current);
+    old.resources = [{ name: "account:" + current.accountRef, mode: "read" },
+      { name: "task3-worker:" + current.accountRef + ":" + slot, mode: "write" }];
+    assert.ok(matchesTask3RecordedWork(current, old));
+    assert.ok(!matchesTask3RecordedWork(current, { ...old, checkout: join(root, "other") }));
+    const submit = task3SchedulerEvent(old, "submit", at, { type: "submit", work: old });
+    const claim = task3SchedulerEvent(old, "claim", at, { type: "claim", workId: old.id });
+    const settle = task3SchedulerEvent(old, "finish", at, { type: "settle", workId: old.id,
+      evidenceRef: "verified-history", outcome: "verified", actualCostUsd: null });
+    await writeFile(path, initial);
+    await assert.rejects(scheduler.append(submit), /replay-only/);
+    assert.equal(await readFile(path, "utf8"), initial);
+    const queued = initial + JSON.stringify(submit) + "\n";
+    await writeFile(path, queued);
+    await assert.rejects(scheduler.claim(old.id, "claim"), /replay-only/);
+    assert.equal(await readFile(path, "utf8"), queued);
+    const history = queued + JSON.stringify(claim) + "\n" + JSON.stringify(settle) + "\n";
+    await writeFile(path, history);
+    const entry = (await scheduler.read()).state!.entries[0];
+    assert.equal(entry.status, "verified");
+    assert.deepEqual(entry.work, old);
+    assert.equal(await readFile(path, "utf8"), history);
+    const swapped = history.replace(":" + slot + '"', ":" + (1-slot) + '"');
+    assert.notEqual(swapped, history);
+    await writeFile(path, swapped);
+    await assert.rejects(scheduler.read(), /binding differs/);
+    const [account, worker] = old.resources;
+    for (const resources of [
+      [account], [worker, account], [account, worker, worker], [account, { ...worker, mode: "read" }],
+      [current.resources[0], worker], [account, { ...worker, name: "task3-worker:account-" + sha("b") + ":0" }],
+      [account, { ...worker, name: "task3-worker:" + old.accountRef + ":2" }], [account, { ...worker, extra: true }],
+    ]) assert.throws(() => task3WorkSha256({ ...old, resources } as Task3ScheduledWork));
+  }
 }));

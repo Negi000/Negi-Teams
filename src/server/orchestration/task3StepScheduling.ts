@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join, resolve } from "node:path";
 import type { Task3ExecutionAuthority, Task3RegistrationDisplay } from "./task3ExecutionAuthority.ts";
 import { FileScheduler, verifyIndependentTask3Reads, type Task3SchedulerStepVerifier, type Task3SchedulerReadScope } from "./scheduler.ts";
-import { task3ScheduledWork, task3SchedulerEvent, isTask3ScheduledWork, task3SharedSchedulerIntent, task3SharedWorkAnchor,
+import { matchesTask3RecordedWork, task3ScheduledWork, task3SchedulerEvent, isTask3ScheduledWork, task3SharedSchedulerIntent, task3SharedWorkAnchor,
   type Task3ScheduledWork } from "./task3SchedulerWork.ts";
 import { canonicalTaskBindingHash as hash, canonicalTaskBindingJson as json } from "./taskModelBinding.ts";
 import { withMasterStorageGuard } from "./masterStorageGuard.ts";
@@ -155,7 +155,7 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
     if (scope) check(scope.active, "Task3 scheduler original read expired");
     const config = workflowFreeze(structuredClone(registration.config));
     check(registration.registered && registration.humanConfirmed && registration.dispatchHeld && !registration.executionStarted &&
-      json(task3ScheduledWork(config, work.stepId)) === json(work), "shared work differs from original approved Task"); return config;
+      matchesTask3RecordedWork(task3ScheduledWork(config, work.stepId), work), "shared work differs from original approved Task"); return config;
   }
   private currentRead() {
     const scope = originalReads.getStore();
