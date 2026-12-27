@@ -9,10 +9,10 @@ import { assertWindowsCredentialPinExpectation, type WindowsCredentialPinExpecta
 import { assertWindowsTaskPathsExpectation, type WindowsTaskPathsExpectation } from "./windowsTaskPaths.ts";
 
 // Current-machine OS trust anchor. An OS update fails closed until revalidated.
-// Windows 10.0.26100.9949, Microsoft Windows Authenticode signature verified.
+// Windows 10.0.26100.9949, Microsoft Windows catalog signature and TrustedInstaller owner verified 2026-12-22.
 export const WINDOWS_ATTESTED_SUPERVISOR = Object.freeze({
   executable: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-  sha256: "d8f182560210d43baaf767d482ad1dc1207372522e91413b9d5e515a875e552d",
+  sha256: "95ce2acbc6cd9d7f4a22759d39a8d40fc2a53ceeecf068ef856849f0d2076961",
 });
 export interface WindowsRootLaunchExpectation {
   imageSha256: string;
