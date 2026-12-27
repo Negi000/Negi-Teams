@@ -216,7 +216,9 @@ if(process.env.NEGI_CODEX_CONNECTION_ROOT)try{
   if(sharedAccountRuntime&&!sharedAccountRuntimeReady)throw Error("Shared account runtime directory unavailable");
   codexSubscription=await configuredCodexConnection(process.env.NEGI_CODEX_CONNECTION_ROOT);
 }catch{/* An unavailable optional CLI holds this feature; it must not abort the whole host. */}
-const codexSubscriptionApi=createCodexSubscriptionHttp(codexSubscription,authConfig,"ebi_auth",()=>projectSetup!==null,true);
+const codexSubscriptionApi=createCodexSubscriptionHttp(codexSubscription,authConfig,"ebi_auth",()=>projectSetup!==null,true,
+  !process.env.NEGI_CODEX_CONNECTION_ROOT ? undefined : sharedAccountRuntime && !sharedAccountRuntimeReady ? "runtime" :
+  process.env.NEGI_CLI_UPDATE_ROOT ? "managed" : "cli");
 try{
   projectSetup=process.env.NEGI_SETUP_ROOT&&!legacyProjectConfiguration?
     await startupTrace.measure("setup-open",()=>LocalProjectSetup.open(process.env.NEGI_SETUP_ROOT!,[launchWorkingDirectory,DEFAULT_CWD,...accountProtectedRoots])):null;

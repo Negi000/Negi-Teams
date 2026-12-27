@@ -6,7 +6,7 @@ import { codexReplacementProgress } from "../../shared/codexReplacementProgress.
 
 export function createCodexSubscriptionHttp(service: (Pick<CodexSubscriptionConnection, "status" | "check" | "login" | "cancelLogin" | "smoke"> &
   Partial<Pick<CodexSubscriptionConnection, "selectAccount">>) | null, auth: AuthConfig, cookieName = "ebi_auth", projectSetupAvailable: () => boolean = () => false,
-  restoreOnStartup = false) {
+  restoreOnStartup = false, unavailableReason?: "managed" | "cli" | "runtime") {
   if (!/^[a-zA-Z0-9_]{1,80}$/.test(cookieName)) throw Error("Invalid connection cookie name");
   return async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {
     const pages = ["/codex-connection", "/development-progress"];
@@ -27,7 +27,13 @@ export function createCodexSubscriptionHttp(service: (Pick<CodexSubscriptionConn
       res.end(url.pathname === "/codex-connection" ? codexSubscriptionPageHtml(projectSetupAvailable(), restoreOnStartup) : codexDevelopmentProgressPageHtml()); return true;
     }
     if (url.pathname === "/api/development-progress") { json(200, codexReplacementProgress()); return true; }
-    if (!service) { json(503, { error: "接続用サーバーを起動するか、NEGI_CODEX_CONNECTION_ROOTをDドライブの専用保存先に設定してください。" }); return true; }
+    if (!service) {
+      const error = unavailableReason === "managed" ? "管理版Codexを読み込めません。管理フォルダの codex.version と指定された安定版を確認し、Teamsを再起動してください。" :
+        unavailableReason === "cli" ? "Codexを起動する準備ができません。安定版の実行ファイルと起動設定を確認し、Teamsを再起動してください。" :
+        unavailableReason === "runtime" ? "共有アカウントの実行環境を確認し、Teamsを再起動してください。" :
+        "接続用サーバーを起動するか、NEGI_CODEX_CONNECTION_ROOTをDドライブの専用保存先に設定してください。";
+      json(503, { error }); return true;
+    }
     if (action === "status") { json(200, service.status()); return true; }
     let origin: URL;
     try { origin = new URL(String(req.headers.origin)); } catch { json(403, { error: "同じ画面から操作してください。" }); return true; }

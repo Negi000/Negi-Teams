@@ -25,6 +25,7 @@ if (profile) {
   coreOutputPath(profilePath);
   coreOutputPath(profile.setupRoot);
   if (profile.codexConnectionRoot) coreOutputPath(profile.codexConnectionRoot);
+  if (profile.cliUpdateRoot) coreOutputPath(profile.cliUpdateRoot);
   if (profile.fileBridgeRoot) coreOutputPath(profile.fileBridgeRoot);
   if (profile.fileBridgeSourceRoot) coreOutputPath(profile.fileBridgeSourceRoot);
   applyCoreLaunchProfile(profile, process.env, phase);

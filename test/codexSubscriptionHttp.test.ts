@@ -54,3 +54,19 @@ test("login returns to the requested new page; connection configuration is exclu
   const clean = withoutControlPlaneEnv({ NEGI_CODEX_CONNECTION_ROOT: "private", negi_codex_executable: "private", KEEP: "ok" });
   assert.deepEqual(clean, { KEEP: "ok" });
 });
+
+test("an unavailable managed CLI explains the version check only to authenticated operators", async t => {
+  const route = createCodexSubscriptionHttp(null,{token:"test-only"},"ebi_auth",()=>true,true,"managed");
+  const server = createServer((req,res) => { void route(req,res,new URL(req.url!,"http://localhost")); });
+  await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
+  t.after(() => {server.close()});
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoint = "http://127.0.0.1:" + address.port + "/api/codex-connection/status";
+  const denied = await fetch(endpoint);
+  assert.equal(denied.status,401);
+  assert.doesNotMatch(await denied.text(),/codex\.version/);
+  const response = await fetch(endpoint,{headers:{Cookie:"ebi_auth=test-only"}});
+  assert.equal(response.status,503);
+  assert.match((await response.json()).error,/codex\.version/);
+});

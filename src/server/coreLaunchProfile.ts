@@ -6,6 +6,7 @@ export interface CoreLaunchProfile {
   stateRoot: string;
   setupRoot: string;
   codexConnectionRoot?: string;
+  cliUpdateRoot?: string;
   fileBridgeRoot?: string;
   fileBridgeSourceRoot?: string;
   storageMode?: "legacy" | "indexed";
@@ -63,7 +64,7 @@ export function readCoreLaunchProfile(rawPath: string): Readonly<CoreLaunchProfi
   catch { throw Error("Core launch profile JSON is invalid."); }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Core launch profile is invalid.");
   const data = value as Record<string, unknown>;
-  const allowed = new Set(["schema", "stateRoot", "setupRoot", "codexConnectionRoot", "fileBridgeRoot", "fileBridgeSourceRoot", "storageMode", "versionedTasks"]);
+  const allowed = new Set(["schema", "stateRoot", "setupRoot", "codexConnectionRoot", "cliUpdateRoot", "fileBridgeRoot", "fileBridgeSourceRoot", "storageMode", "versionedTasks"]);
   if (Object.keys(data).some(key => !allowed.has(key)) || data.schema !== "negi-core-launch/1" ||
       data.storageMode !== undefined && !["legacy", "indexed"].includes(data.storageMode as string) ||
       data.versionedTasks !== undefined && data.versionedTasks !== "saved-setup/1") throw Error("Core launch profile fields are invalid.");
@@ -89,6 +90,13 @@ export function readCoreLaunchProfile(rawPath: string): Readonly<CoreLaunchProfi
     result[field] = directory;
     dataRoots.push(directory);
   }
+  if (data.cliUpdateRoot !== undefined) {
+    const directory = existingDirectory(data.cliUpdateRoot);
+    if (!result.codexConnectionRoot || dirname(directory) === directory || dataRoots.some(root => overlaps(root, directory))) {
+      throw Error("Managed CLI storage requires a Codex connection and a separate directory.");
+    }
+    result.cliUpdateRoot = directory;
+  }
   if (data.storageMode !== undefined) result.storageMode = data.storageMode as CoreLaunchProfile["storageMode"];
   if (data.versionedTasks !== undefined) result.versionedTasks = data.versionedTasks as CoreLaunchProfile["versionedTasks"];
   return Object.freeze(result);
@@ -103,6 +111,12 @@ export function applyCoreLaunchProfile(profile: Readonly<CoreLaunchProfile>, env
   const selected = phase ? { ...profile, storageMode: "indexed", versionedTasks: "saved-setup/1" } as const : profile;
   const choices: Array<[string, string, boolean]> = [["NEGI_SETUP_ROOT", selected.setupRoot, true]];
   if (selected.codexConnectionRoot !== undefined) choices.push(["NEGI_CODEX_CONNECTION_ROOT", selected.codexConnectionRoot, true]);
+  if (selected.cliUpdateRoot !== undefined) {
+    if (env.NEGI_CODEX_EXECUTABLE || env.NEGI_CODEX_CANDIDATE) {
+      throw Error("Managed CLI storage conflicts with explicit Codex executables.");
+    }
+    choices.push(["NEGI_CLI_UPDATE_ROOT", selected.cliUpdateRoot, true]);
+  }
   if (selected.fileBridgeRoot !== undefined) choices.push(["NEGI_FILE_BRIDGE_ROOT", selected.fileBridgeRoot, true]);
   if (selected.fileBridgeSourceRoot !== undefined) choices.push(["NEGI_FILE_BRIDGE_SOURCE_ROOT", selected.fileBridgeSourceRoot, true]);
   if (selected.storageMode !== undefined) choices.push(["NEGI_STORAGE_MODE", selected.storageMode, false]);

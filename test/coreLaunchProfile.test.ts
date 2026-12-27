@@ -139,3 +139,30 @@ test("explicit launch phases reuse data without editing the saved profile or aut
   assert.throws(() => applyCoreLaunchProfile(profile, env, "invalid" as "task3"), /phase is invalid/);
   assert.deepEqual(env, { EBI_AUTH_TOKEN: "unchanged-test-token" });
 });
+
+test("a Core profile selects the managed CLI store independently of PATH and rejects conflicting sources", async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "negi-cli-profile-"));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const [stateRoot, setupRoot, codexConnectionRoot, cliUpdateRoot, fileBridgeRoot] =
+    ["state","setup","connection","managed","bridge"].map(name => join(root,name));
+  for (const dir of [stateRoot,setupRoot,codexConnectionRoot,cliUpdateRoot,fileBridgeRoot]) await mkdir(dir);
+  const path = join(root,"launch.json");
+  const source = {schema:"negi-core-launch/1",stateRoot,setupRoot,codexConnectionRoot,cliUpdateRoot,fileBridgeRoot};
+  await writeFile(path,JSON.stringify(source));
+  const profile = readCoreLaunchProfile(path);
+  const env: NodeJS.ProcessEnv = {PATH:"unchanged"};
+  applyCoreLaunchProfile(profile,env,"task3");
+  assert.equal(env.NEGI_CLI_UPDATE_ROOT,cliUpdateRoot);
+  assert.equal(env.PATH,"unchanged");
+  applyCoreLaunchProfile(profile,env);
+  for (const key of ["NEGI_CLI_UPDATE_ROOT","NEGI_CODEX_EXECUTABLE","NEGI_CODEX_CANDIDATE"]) {
+    const conflict = {[key]:stateRoot};
+    assert.throws(() => applyCoreLaunchProfile(profile,conflict),/conflicts/);
+    assert.deepEqual(conflict,{[key]:stateRoot});
+  }
+  for (const patch of [{codexConnectionRoot:undefined}, ...[stateRoot,setupRoot,codexConnectionRoot,fileBridgeRoot,root,"relative"]
+    .map(cliUpdateRoot => ({cliUpdateRoot}))]) {
+    await writeFile(path,JSON.stringify({...source,...patch}));
+    assert.throws(() => readCoreLaunchProfile(path));
+  }
+});
