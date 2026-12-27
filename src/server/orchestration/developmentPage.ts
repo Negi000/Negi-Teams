@@ -1,3 +1,4 @@
+import { planningStageLabels } from "./officialPlanningStage.ts";
 import { task3StartupFailureLabels } from "./task3LiveStage.ts";
 // Participant text is rendered as text nodes only, never interpolated into script or markup.
 export const developmentPage = `<!doctype html><html lang="ja"><meta charset="utf-8">
@@ -604,6 +605,7 @@ async function load(){
       const button=add(find,'button','引き継ぎ可能な依頼を確認');
       button.onclick=()=>manage(button,'pair',{});
     }
+    const stages=${JSON.stringify(planningStageLabels)};
     for(const r of rows){
       const box=add(main,'article','');
       const taskLink=typeof location!=="undefined" && location.hash==="#task-"+encodeURIComponent(r.taskId);
@@ -617,8 +619,12 @@ async function load(){
       const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:'計画受付を照合中',closed:'計画受付終了'};
       add(box,'small','依頼ID　'+r.taskId+'\\n'+state[r.state]+'　受付期限 '+new Date(r.expiresAt).toLocaleString());
       if(r.planningId){
-        const phase={completed:'計画作成済み',failed:'計画作成失敗',interrupted:'計画作成中断','not-sent':'計画未送信'};
+        const phase={'needs-reconciliation':'要照合',completed:'計画作成済み',failed:'計画作成失敗',interrupted:'計画作成中断','not-sent':'計画未送信'};
         add(box,'p','計画ID　'+r.planningId+'　'+(phase[r.phase]||r.phase||'未確認・再送禁止'));
+        if(r.state==='planning' && (r.phase==='needs-reconciliation'||r.planningStage)){
+          const detail=Object.hasOwn(stages,r.planningStage)?stages[r.planningStage]:'詳しい処理記録がありません。';
+          add(box,'p','最後の記録　'+detail+' 再送せず、画面を更新して計画IDと署名付き計画を確認してください。');
+        }
       }
       offerPanel(box,r,peer,authority);
       if(r.transfer)handoff(box,r,authority,transferReceipts,dirtyCheckout);

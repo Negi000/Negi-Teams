@@ -1,3 +1,4 @@
+import { planningStageLabels, type PlanningStage } from "../orchestration/officialPlanningStage.ts";
 import {acceptTransferResult,finishPublication} from "../orchestration/transferLedger.ts";
 import {reviewSchema,requestReview,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
 import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
@@ -54,6 +55,9 @@ CREATE TABLE IF NOT EXISTS developmentRequests(
   success TEXT NOT NULL, state TEXT NOT NULL, expiresAt INTEGER NOT NULL,
   planningId TEXT UNIQUE, authority TEXT, selectionId TEXT, phase TEXT,
   UNIQUE(epoch,submissionId)
+);
+CREATE TABLE IF NOT EXISTS officialPlanningDiagnostics(
+  planningId TEXT PRIMARY KEY, stage TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS developmentExecutions(
   taskId TEXT PRIMARY KEY, draftId TEXT UNIQUE NOT NULL, config TEXT NOT NULL, approval TEXT NOT NULL,
@@ -177,6 +181,20 @@ export class Participants {
     if (result.requestId !== row.planningId || result.projectId !== row.project)
       throw new Fault(409,"planning_identity_changed");
     this.recordDevelopment(authority,result);
+  }
+
+  // Keep the checkpoint separate from signed planning state and participant responses.
+  recordPlanningStage(authority:string, planningId:string, stage:PlanningStage) {
+    if (!Object.hasOwn(planningStageLabels,stage)) return;
+    this.db.prepare(`INSERT OR REPLACE INTO officialPlanningDiagnostics(planningId,stage)
+      SELECT planningId,? FROM developmentRequests WHERE authority=? AND planningId=? AND state='planning'`)
+      .run(stage,authority,planningId);
+  }
+
+  planningStage(authority:string, planningId:string) {
+    const stage=this.db.prepare(`SELECT stage FROM officialPlanningDiagnostics JOIN developmentRequests USING(planningId)
+      WHERE authority=? AND planningId=? AND state='planning'`).get(authority,planningId)?.stage;
+    return typeof stage==="string" && Object.hasOwn(planningStageLabels,stage) ? stage : undefined;
   }
 
   claimDevelopment(taskId:string, project:string, revision:number, authority:string, selectionId:string) {

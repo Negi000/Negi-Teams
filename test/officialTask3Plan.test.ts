@@ -11,7 +11,8 @@ const input = {
     references:[{id:"walk",version:1,sha256:"4".repeat(64)}],maxAttempts:1,timeLimitMinutes:10},
 };
 function setup(fault = "", request: OfficialPlanInput = input) {
-  const p = new OfficialTask3Plan(), calls:string[] = [];
+  const stages:string[]=[];
+  const p = new OfficialTask3Plan(stage=>stages.push(stage)), calls:string[] = [];
   const rpc = { async request(method:string, args:any):Promise<any> {
     calls.push(method);
     if(method==="account/read") return {account:{type:fault==="key"?"apiKey":"chatgpt"},requiresOpenaiAuth:true};
@@ -40,12 +41,12 @@ function setup(fault = "", request: OfficialPlanInput = input) {
       assert.doesNotMatch(text,/accountRef|instructions|catalogHash|bindings/);
     }
     if (fault==="lost") throw Error("missing ack");
-    const text=JSON.stringify(request.workflow?{"edit-document":"inspect"}:fault==="extra"?{inspect:"read", edit:"write", allowedPaths:["*"]}:{edit:"write",inspect:"read"});
+    const text=JSON.stringify(request.workflow?{"edit-document":"inspect"}:fault==="wrong-step"?{another:"read",edit:"write"}:fault==="extra"?{inspect:"read", edit:"write", allowedPaths:["*"]}:{edit:"write",inspect:"read"});
     p.observe("item/completed",{threadId:"t",turnId:fault==="other"?"foreign":"turn",item:{type:fault==="tool"?"commandExecution":"agentMessage",text}});
     if (fault!=="timeout") p.observe("turn/completed",{threadId:"t",turn:{id:"turn",status:"completed"}});
     return {turn:{id:"turn"}};
   }};
-  return {calls,draft:()=>p.draft(rpc,{...input,text:"sample",digest:"x"},async()=>{calls.push("marker");},30),
+  return {calls,stages,draft:()=>p.draft(rpc,{...input,text:"sample",digest:"x"},async()=>{calls.push("marker");},30),
     run:()=>p.run(rpc,request,async digest=>{
     assert.match(digest,/^[a-f0-9]{64}$/); calls.push("marker");
     if (fault==="marker") throw Error("marker exists");
@@ -101,4 +102,23 @@ test("handoff draft accepts only one tool-free subscription turn",async()=>{
     await assert.rejects(rejected.draft());
     if(fault!=="tool")assert.ok(!rejected.calls.includes("marker"));
   }
+});
+
+test("diagnostics distinguish a missing acknowledgement, incomplete response and rejected content", async()=>{
+  for(const [fault,expected] of [
+    ["marker",[]],
+    ["lost",["dispatch"]],
+    ["timeout",["dispatch","acknowledged","timeout"]],
+    ["other",["dispatch","acknowledged","unconfirmed"]],
+    ["extra",["dispatch","acknowledged","response","invalid"]],
+    ["wrong-step",["dispatch","acknowledged","response","invalid"]],
+  ] as const){
+    const f=setup(fault);
+    await assert.rejects(f.run());
+    assert.deepEqual(f.stages,expected);
+    assert.equal(f.calls.filter(x=>x==="turn/start").length,fault==="marker"?0:1);
+  }
+  const ok=setup();
+  await ok.run();
+  assert.deepEqual(ok.stages,["dispatch","acknowledged","response"]);
 });

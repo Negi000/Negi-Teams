@@ -91,17 +91,19 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         if(!executable||!state.selectedAccount?.ready||
           !state.models.some(m=>m.model===prepared.model&&m.efforts.includes(prepared.effort)))
           throw Error("Selected planner unavailable");
-        return async(request:ReturnType<Participants["claimDevelopment"]>)=>{
+        return async(request:ReturnType<Participants["claimDevelopment"]>,
+          report?:import("./officialPlanningStage.ts").ReportPlanningStage)=>{
           const {requestId,projectId,text}=request;
           if(!native.available()||projectId!==policy.project||request.selectionId!==selectionId||
             text!==developmentText(String(row.taskId),Number(row.revision),row))throw Error("Request changed");
           const sender=await issuer.admit({schema:"negi-task3-planning-intent/2",requestId,
             previousRequestId:null,choice:prepared.choice,text},prepared.facts);
           const issued=await dispatchOfficialPlan(native.subscription,executable,native.connectionRoot,
-            requestId,sender,native.available);
+            requestId,sender,native.available,report);
           if(issued.executionAuthorized||issued.requestId!==requestId||
             (await issuer.read(projectId,requestId)).receiptSha256!==issued.receiptSha256)
             throw Error("Plan unconfirmed");
+          report?.("published");
           return {requestId,projectId,phase:"completed"};
         };
       }

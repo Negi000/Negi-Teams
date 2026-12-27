@@ -45,7 +45,9 @@ export async function prepareDevelopmentPlan(configuration:LocalProjectConfigura
 }
 
 export async function dispatchOfficialPlan(subscription:CodexSubscriptionConnection,executable:string,connectionRoot:string,
-  requestId:string,sender:Awaited<ReturnType<Task3OfficialIssuer["admit"]>>,available:()=>boolean){
+  requestId:string,sender:Awaited<ReturnType<Task3OfficialIssuer["admit"]>>,available:()=>boolean,
+  report?:import("./officialPlanningStage.ts").ReportPlanningStage){
+  report?.("connection");
   const probe=await probeOfficialCli("codex",executable);
   const saved=await readSavedManagedSubscriptionSelection(connectionRoot);
   check(probe.ok&&saved&&available());
@@ -70,7 +72,7 @@ export async function dispatchOfficialPlan(subscription:CodexSubscriptionConnect
       env:cliEnvironment(executable,join(connectionRoot,"home"),base),cwd,trustedRoot,signal});
     const child=job.child;
     child.stderr.resume();
-    const plan=new OfficialTask3Plan();
+    const plan=new OfficialTask3Plan(report);
     const rpc=new AppServerTransport(child.stdout,child.stdin,{
       onNotification:plan.observe,onClose:plan.reject,
       onServerRequest(id){plan.reject();rpc.rejectServerRequest(id,-32601,"Unexpected planner request");}
@@ -89,8 +91,10 @@ export async function dispatchOfficialPlan(subscription:CodexSubscriptionConnect
           await assertSavedManagedSubscriptionSelection(saved,connectionRoot);
           await save("dispatch-public-key.txt",publicKey);
           await save("dispatch.json",marker);
+          report?.("reservation");
           await assertSavedManagedSubscriptionSelection(saved,connectionRoot);
         }});
+      report?.("validated");
     }finally{
       clearTimeout(timeout);
       rpc.close();child.stdin.end();
@@ -104,5 +108,9 @@ export async function dispatchOfficialPlan(subscription:CodexSubscriptionConnect
     return {finish,proof:{exit:{identity:job.identity,sha256:snapshot.sha256},jobProof:snapshot.bytes.toString("base64")}};
   });
   check(available());
-  return finish(proof,bytes=>save("observation.json",bytes));
+  report?.("observation");
+  return finish(proof,async bytes=>{
+    await save("observation.json",bytes);
+    report?.("publication");
+  });
 }

@@ -970,3 +970,56 @@ test("combine two pinned parallel results once and verify both files together in
   await assert.rejects(stat(join(source.checkout,"notes.txt")),{code:"ENOENT"});
   assert.equal(await readFile(join(dest.checkout,"src/a"),"utf8"),"base\n");
 });
+
+test("official planning checkpoint survives restart, stays local, never releases a second dispatch",async t=>{
+  const {Participants}=await import("../src/server/participants/store.ts");
+  const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+  const {createServer}=await import("node:http");
+  const dir=await mkdtemp(join(tmpdir(),"negi-plan-checkpoint-"));
+  const path=join(dir,"state.sqlite");
+  let db=new Participants(path);
+  t.after(async()=>{db.close(); await rm(dir,{recursive:true,force:true});});
+  const {taskId}=db.submitLocalDevelopment({op:"submitDevelopment",version:1,project:"walk",requestId:crypto.randomUUID(),
+    goal:"edit",later:"no push",success:"test",operation:"plan",revision:1,confirm:true,executionBudgetMicros:0});
+  let calls=0;
+  const id="a".repeat(64);
+  const official={list:async()=>[],planning:{project:"walk",ready:()=>true,
+    async prepare(){return async (_:unknown,report:(stage:string)=>void)=>{
+      calls++;
+      report("reservation");
+      report("dispatch");
+      report("acknowledged");
+      report("sensitive provider text");
+      throw Error("sensitive provider text");
+    }}
+  }};
+  const handler=createTask3PlanningHttp({authorityId:async()=>"auth",
+    catalog:async()=>({available:true,projects:[{id:"walk",choices:[{id,handoffRequired:false}]}]} as any),
+    submit:async()=>{throw Error("unexpected submission")},status:async requestId=>({
+      requestId,projectId:"walk",phase:"needs-reconciliation",text:"",draftIds:[],executionStarted:false,noAutomaticRetry:true
+    })},{token:"operator"},undefined,undefined,undefined,undefined,()=>db,undefined,undefined,{official:official as any});
+  const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(ok=>server.listen(0,"127.0.0.1",ok));
+  t.after(()=>{server.close()});
+  const bind=server.address(); assert.ok(bind&&typeof bind==="object");
+  const origin="http://127.0.0.1:"+bind.port;
+  const endpoint=origin+"/api/planning/development";
+  const headers={cookie:"ebi_auth=operator",origin,"content-type":"application/json","x-negi-planning-authority":"auth"};
+  const send=()=>fetch(endpoint,{method:"POST",headers,body:JSON.stringify({taskId,revision:1,project:"walk",selectionId:id,official:true})});
+  const failed=await send();
+  assert.equal(failed.status,409);
+  assert.doesNotMatch(await failed.text(),/sensitive/);
+  db.close(); db=new Participants(path);
+  const view=await (await fetch(endpoint,{headers})).json();
+  const row=view.rows[0];
+  assert.equal(row.phase,"needs-reconciliation");
+  assert.equal(row.planningStage,"acknowledged");
+  assert.equal(db.planningStage("wrong",row.planningId),undefined);
+  assert.doesNotMatch(JSON.stringify(view),/sensitive/);
+  const remote=await (await fetch(endpoint,{headers:{...headers,"x-forwarded-for":"127.0.0.1"}})).json();
+  assert.equal(remote.rows[0].planningStage,undefined);
+  assert.equal((await send()).status,409);
+  assert.equal(calls,1);
+  db.recordDevelopment("auth",{projectId:"walk",requestId:row.planningId,phase:"completed"});
+  assert.equal(db.planningStage("auth",row.planningId),undefined);
+});

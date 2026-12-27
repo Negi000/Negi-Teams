@@ -270,6 +270,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           const historyKey=!service && dirtyCheckout && plans?.length
             ? await official?.historyAuthority?.().catch(()=>undefined) : undefined;
           const rows=store.listDevelopment({readOnly:dirtyCheckout}).map(row=>{
+            if(operator && authority && row.state==="planning" && typeof row.planningId==="string"){
+              const stage=store.planningStage(authority,row.planningId);
+              if(stage)return {...row,planningStage:stage};
+            }
             if(row.phase!=="completed")return row;
             if(!authority){
               if(!historyKey||!plans?.some(p=>p.requestId===row.planningId&&p.projectId===row.project))return row;
@@ -303,7 +307,12 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           }
           // Persist the unique handoff before crossing the asynchronous planner boundary.
           const request = store.claimDevelopment(pin.taskId,pin.project,pin.revision,authority,pin.selectionId);
-          const result = await (send?send(request):service.submit(request));
+          const report = (stage:import("./officialPlanningStage.ts").PlanningStage) => {
+            // Diagnostics must never interrupt a turn or change its result.
+            try { store.recordPlanningStage(authority,request.requestId,stage); } catch {}
+          };
+          if(send)report("admission");
+          const result = await (send?send(request,report):service.submit(request));
           if (result.requestId !== request.requestId || result.projectId !== request.projectId)
             throw Error("receipt changed");
           store.recordDevelopment(authority,result);
