@@ -115,7 +115,7 @@ def capture(destination, source_root=SOURCE_ROOT):
     return ref
 
 
-def load(reference, current=False, source_root=SOURCE_ROOT):
+def load(reference, current=False, source_root=SOURCE_ROOT, *, relocated=False):
     match = re.fullmatch(r"(.+)#sha256=([0-9a-f]{64})", reference)
     if not match or not Path(match[1]).is_absolute() or Path(match[1]).name != "manifest.json":
         raise BundleError("Task compiler manifest ref invalid")
@@ -147,7 +147,8 @@ def load(reference, current=False, source_root=SOURCE_ROOT):
         data = read(root / expected)
         if digest(data) != row["sha256"]:
             raise BundleError("Retained Task compiler source hash differs")
-        if current and (normal(original) != normal(source_root / expected) or read(source_root / expected) != data):
+        if current and (read(source_root / expected) != data or
+                        (not relocated and normal(original) != normal(source_root / expected))):
             raise BundleError("New Task approval requires the current compiler")
         sources[expected[:-3]] = (data, row["compileFilename"], str(root / expected))
     return path, manifest_bytes, sources
@@ -181,7 +182,11 @@ def stage(reference, vault_path, content_path, project, request_id, current=Fals
           require_current_inventory=False):
     require_current_inventory = require_current_inventory or (
         current and (capture_dependency_inventory or dependency_inventory_ref is not None))
-    path, manifest_bytes, sources = load(reference, current, source_root)
+    # An upgrade can move the installed scripts after preparation. Only replay
+    # with a pinned dependency inventory can retain the old compile filenames.
+    # Both reads still compare every byte against the currently installed set.
+    relocated = current and not published and not capture_dependency_inventory and dependency_inventory_ref is not None
+    path, manifest_bytes, sources = load(reference, current, source_root, relocated=relocated)
     if any(name in sys.modules for name in MODULES):
         raise BundleError("Retained compiler requires an isolated interpreter")
     loader = RetainedLoader(sources)
@@ -223,7 +228,7 @@ def stage(reference, vault_path, content_path, project, request_id, current=Fals
             # Source export is a separate fresh read; close it with compilation.
             if entry.stage(root, content_path, project, request_id, **knowledge) != result:
                 raise BundleError("Vault changed during retained published read")
-        closing_path, closing_manifest, closing_sources = load(reference, current, source_root)
+        closing_path, closing_manifest, closing_sources = load(reference, current, source_root, relocated=relocated)
         if closing_path != path or closing_manifest != manifest_bytes or closing_sources != sources:
             raise BundleError("Retained Task compiler changed during staging")
         if published:

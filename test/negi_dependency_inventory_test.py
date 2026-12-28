@@ -24,6 +24,18 @@ class DependencyInventoryTest(unittest.TestCase):
         path.write_bytes(raw)
         return path, str(path) + "#sha256=" + hashlib.sha256(raw).hexdigest()
 
+    def test_saved_preparation_survives_only_byte_identical_compiler_move(self):
+        staged = self.base.stage(current=True, capture_dependency_inventory=True)
+        _, reference = self.save_inventory(staged)
+        self.base.sources = self.base.sources.rename(self.base.root / "next-release")
+        with self.assertRaisesRegex(fixture.bundle.BundleError, "current compiler"):
+            self.base.stage(current=True, capture_dependency_inventory=True)
+        self.assertEqual(staged, self.base.stage(current=True, dependency_inventory_ref=reference))
+        path = self.base.sources / fixture.bundle.NAMES[-1]
+        path.write_bytes(path.read_bytes() + b"\n")
+        with self.assertRaisesRegex(fixture.bundle.BundleError, "current compiler"):
+            self.base.stage(current=True, dependency_inventory_ref=reference)
+
     def test_full_universe_and_required_closure_are_attested(self):
         derived = self.base.vault / "85_Derived" / "derived.md"
         archive = self.base.vault / "90_Archive" / "archive.md"
