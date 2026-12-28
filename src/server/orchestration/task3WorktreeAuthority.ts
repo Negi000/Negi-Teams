@@ -5,6 +5,7 @@ import { lstat, mkdir, open, readdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Task3ExecutionAuthority, Task3WorktreeSource } from "./task3ExecutionAuthority.ts";
 import { task3PreparationRequestId } from "./taskExecutionAssignmentEvidence.ts";
+import { withRegistrationHistory } from "./projectConfiguration.ts";
 import { withMasterStorageGuard } from "./masterStorageGuard.ts";
 import { canonicalTaskBindingHash as hash, canonicalTaskBindingJson as json } from "./taskModelBinding.ts";
 import { workflowFreeze } from "./task3Workflow.ts";
@@ -225,15 +226,18 @@ export class Task3WorktreeAuthority {
   }
   private inspectCapture(id: string, includeDelta: boolean, onPinned?: (prepared: Prepared) => void) {
     task3PreparationRequestId(id);
-    // Keep the original planner guard through its closing compiler checks.
-    // Return before the caller opens the shared scheduler's storage guard.
+    const inspect = () => this.authority.withRegisteredWorktreeRead(id, source =>
+      this.pool(source.worktreeRoot, false, async () => {
+        if (!await exists(this.createdPath(id))) {
+          check(!await exists(source.config.checkout), "unowned checkout; preserve and inspect"); return null;
+        }
+        const entries = await task3GitBaseTree(source.repository, source.config.assignment.baseSha);
+        return this.capture(id, source, entries, includeDelta, onPinned);
+      }));
+    // Reopen signed settings before releasing the planner guard. Neither
+    // observation is shared with a later inspection or a mutating preparation.
     return this.track(() => this.authority.withHistoricalPlannerRead(() =>
-      this.authority.withRegisteredWorktreeRead(id, source => this.pool(source.worktreeRoot, false, async () => {
-      if (!await exists(this.createdPath(id))) {
-        check(!await exists(source.config.checkout), "unowned checkout; preserve and inspect"); return null;
-      }
-      return this.capture(id, source, await task3GitBaseTree(source.repository, source.config.assignment.baseSha), includeDelta, onPinned);
-    })), true));
+      withRegistrationHistory(observe => observe(inspect)), true));
   }
   /** Read-only: no mkdir, marker, Git checkout, recovery or provider operation. */
   async inspect(id: string): Promise<Prepared | null> { return (await this.inspectCapture(id, false))?.prepared ?? null; }

@@ -377,10 +377,29 @@ test("official plan preview, separate approval and registration survive replay w
     assert.deepEqual(observed,[1,3],"both planner checks use their own authenticated opening");
     assert.equal(reads,4,"each observation independently closes the signed settings read");
     reads=0;observed.length=0;
+    const setupReads=t.mock.method(f.configuration.setup,"current");
     const worktree=await runtime.authority.withRegisteredWorktreeRead(id,async w=>w.config.configSha256);
     assert.equal(worktree,registered.config.configSha256);
     assert.deepEqual(observed,[1,1,4,7,7],"planner and compiler share only the same side of each worktree check");
     assert.equal(reads,8);
+    const {Task3WorktreeAuthority}=await import("../src/server/orchestration/task3WorktreeAuthority.ts");
+    const inspector=new Task3WorktreeAuthority(runtime.authority);
+    assert.equal(setupReads.mock.callCount(),9,"unscoped worktree reads still authenticate each lookup");
+    setupReads.mock.resetCalls();
+    try {
+      reads=0; observed.length=0;
+      assert.equal(await inspector.inspect(id),null);
+      assert.equal(reads,8,"keep all individual history lookups");
+      assert.equal(setupReads.mock.callCount(),3,"stable project history plus opening and closing historical settings");
+      const originalSnapshot=f.configuration.executionSettingsSnapshot.bind(f.configuration);
+      const changed=t.mock.method(f.configuration,"executionSettingsSnapshot",async()=>{
+        const snapshot=await originalSnapshot();
+        return {...snapshot,history:[]};
+      });
+      await assert.rejects(inspector.inspect(id),/configuration changed/);
+      changed.mock.restore();
+      assert.equal(await inspector.inspect(id),null);
+    } finally { setupReads.mock.restore(); await inspector.close(); }
     const {Task3StepScheduler}=await import("../src/server/orchestration/task3StepScheduling.ts");
     const {FileScheduler}=await import("../src/server/orchestration/scheduler.ts");
     const {task3ScheduledWork}=await import("../src/server/orchestration/task3SchedulerWork.ts");

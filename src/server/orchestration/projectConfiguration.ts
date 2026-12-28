@@ -45,8 +45,8 @@ export class ConfigurationPendingError extends Error {
 }
 export type ConfigurationAdmission=<T>(operation:()=>Promise<T>)=>Promise<T>;
 interface VaultWriter { requestId:string;hash:string;complete?:boolean }
-// A scheduler replay can span many past registrations on the same setup.
-// Only historical lookups inside its registration callbacks share a snapshot.
+// A scheduler replay or a read-only worktree inspection may repeat historical
+// lookups. Only those lookups inside the observed callbacks share a snapshot.
 // Each pass closes with a fresh authenticated read, before any decision escapes.
 type HistoryEvidence = Awaited<ReturnType<typeof readProjectConfigurationEvidence>>;
 type HistoryBatch = {active:boolean; snapshots:Map<LocalProjectConfiguration,Promise<HistoryEvidence>>};
