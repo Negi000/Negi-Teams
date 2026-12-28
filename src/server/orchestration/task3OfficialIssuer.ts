@@ -165,6 +165,10 @@ export class Task3OfficialIssuer {
   // Use only the signed plan as input. A historical receipt stays readable
   // after a checkout change, but must not become a fresh preparation.
   async reviewForPreparation(projectId:string,requestId:string,receiptSha256:string){
+    return (await this.reviewedSource(projectId,requestId,receiptSha256)).review;
+  }
+
+  private async reviewedSource(projectId:string,requestId:string,receiptSha256:string){
     const {plan,source}=await this.verified(projectId,requestId);
     check(plan.receiptSha256===receiptSha256);
     const {implementationPlan,allowedPaths,maxAttempts,timeLimitMinutes,...facts}=plan.proposal.task;
@@ -174,15 +178,16 @@ export class Task3OfficialIssuer {
       input.request?.inspectionDigest===hash(JSON.stringify(["negi-official-plan-base/1",source.inspectionDigest,source.baseSha])) &&
       canonicalTaskBindingJson({...fixed,task:{...fixed.task,implementationPlan}})===canonicalTaskBindingJson(plan.proposal) &&
       steps.length===implementationPlan.length && steps.every((id,i)=>implementationPlan[i].startsWith("["+id+"] ")));
-    check((await this.read(projectId,requestId)).receiptSha256===receiptSha256);
-    return {projectId,requestId,receiptSha256,baseSha:String(source.baseSha),settingsHash:execution.settingsHash,
+    const closing=await this.verified(projectId,requestId);
+    check(closing.plan.receiptSha256===receiptSha256);
+    return {closing,review:{projectId,requestId,receiptSha256,baseSha:String(source.baseSha),settingsHash:execution.settingsHash,
       model:input.model,effort:input.effort,allowedPaths,maxAttempts,timeLimitMinutes,implementationPlan,
-      executionAuthorized:false as const};
+      executionAuthorized:false as const}};
   }
 
   async preparationSource(projectId:string,requestId:string,receiptSha256:string) {
-    await this.reviewForPreparation(projectId,requestId,receiptSha256);
-    const {source,plan,at,intent}=await this.verified(projectId,requestId);
+    // Use the closing signed observation from this review, never a stored UI result.
+    const {closing:{source,plan,at,intent}}=await this.reviewedSource(projectId,requestId,receiptSha256);
     check(intent && intent.choice.projectId===projectId && plan.receiptSha256===receiptSha256);
     return this.configuration.withSavedExecutionSettings(intent.choice,async(saved,current)=>{
       return this.materialize(intent,source,plan,at,saved,current);

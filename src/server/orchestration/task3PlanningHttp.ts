@@ -253,6 +253,21 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
+      const cursor=req.headers["x-negi-development-page"];
+      const focus=req.headers["x-negi-development-focus"];
+      const uuid=z.string().uuid();
+      if(req.method==="GET" && ((cursor!==undefined && cursor!=="latest" && !uuid.safeParse(cursor).success) ||
+          !uuid.optional().safeParse(focus).success)){json(res,400,{});return true;}
+      const pageOptions=cursor?{before:cursor==="latest"?undefined:String(cursor),focus:focus as string|undefined}:undefined;
+      // Display the saved intake only. Never open planner or execution authorities
+      // here, including for a stale request, and return no action handles.
+      if(req.method==="GET" && store && pageOptions && req.headers["x-negi-development-view"]==="list"){
+        try{
+          const {rows,next}=store.developmentPage(true,pageOptions);
+          json(res,200,{view:"list",next,rows:rows.map(({selectionId,...row})=>row)});
+        }catch{json(res,503,{error:"依頼一覧を読み取れません。"});}
+        return true;
+      }
       let incompletePlans:true|undefined;
       const plans=operator && official && req.method==="GET"?
         await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;
@@ -264,10 +279,13 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
         const authority = await service?.authorityId?.();
         if (req.method === "GET") {
           const history=req.headers["x-negi-development-history"];
+          const catalog=dirtyCheckout?null:await service?.catalog().then(developmentCatalog).catch(() => null) ?? null;
+          const head=catalog?.projects.find(p=>p.id===official?.planning?.project)?.latestRequestId;
+          const page=store.developmentPage(!!dirtyCheckout,pageOptions?{...pageOptions,head}:undefined);
           const deferred:string[]=[];
           const missing: string[] = [], drafts: Record<string,string[]> = {};
           if (authority && service && !dirtyCheckout) {
-            for (const row of store.listDevelopment()) {
+            for (const row of page.rows) {
               if (row.phase !== "completed" && row.state !== "planning") continue;
               const id = String(row.planningId), source = store.executionSource(id);
               if (source?.authority !== authority) continue;
@@ -295,12 +313,13 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
                 drafts[id] = status.draftIds.filter(d => !source.draftId || source.draftId === d);
             }
           }
-          const catalog=dirtyCheckout?null:await service?.catalog().then(developmentCatalog).catch(() => null) ?? null;
           // Keep the execution authority absent. A signed plan can identify a past
           // acceptance for the local operator, never authorize new work.
           const historyKey=!service && dirtyCheckout && plans?.length
             ? await official?.historyAuthority?.().catch(()=>undefined) : undefined;
-          const rows=store.listDevelopment({readOnly:dirtyCheckout}).map(row=>{
+          const rows=page.rows.map(saved=>{
+            // Only live plans may have advanced while their receipt was read.
+            const row=saved.state==="planning"&&!dirtyCheckout?store.developmentById(String(saved.taskId))??saved:saved;
             if(operator && authority && row.state==="planning" && typeof row.planningId==="string"){
               const stage=store.planningStage(authority,row.planningId);
               if(stage)return {...row,planningStage:stage};
@@ -317,7 +336,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,plans,incompletePlans,dirtyCheckout,
+          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,plans,incompletePlans,dirtyCheckout,
             dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
@@ -333,8 +352,8 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           let send;
           if(pin.official){
             if(!operator||official?.planning?.project!==pin.project)throw Error("Official planner unavailable");
-            const row=store.listDevelopment().find(r=>r.taskId===pin.taskId&&r.project===pin.project&&r.revision===pin.revision);
-            if(!row)throw Error("Request changed");
+            const row=store.developmentById(pin.taskId);
+            if(!row||row.project!==pin.project||row.revision!==pin.revision||row.state!=="pending")throw Error("Request changed");
             if(pin.previousRequestId){
               const old=store.executionSource(pin.previousRequestId);
               if(!old||old.project!==pin.project||old.authority!==authority||(old.phase!=="interrupted"&&old.phase!=="completed")||

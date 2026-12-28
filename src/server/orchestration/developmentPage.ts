@@ -570,52 +570,65 @@ function officialPanel(plan){
     finally{button.disabled=false;}
   };
 }
+let cursor='latest', listOnly=typeof location==='undefined'||!location.hash;
 async function load(){
   note.textContent='照合中…';main.replaceChildren();
   try {
-    const res=await fetch(api,{headers:{'X-Negi-Development-History':'summary'}});
+    const headers={'X-Negi-Development-Page':cursor,'X-Negi-Development-History':'summary'};
+    const focus=typeof location!=='undefined'&&/^#(?:task|plan)-([a-f0-9-]{36})$/i.exec(location.hash);
+    if(focus)headers['X-Negi-Development-Focus']=focus[1];
+    if(listOnly)headers['X-Negi-Development-View']='list';
+    const res=await fetch(api,{headers});
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {view,rows,next,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
-    const setup=add(main,'details','');
-    add(setup,'summary',peer?(peer.mode==='send'?'送信設定':'受信設定')+'　'+peer.project+' ／ '+peer.target.host:'端末間の引き継ぎ設定を確認');
-    if(peer){
-      add(setup,'p',peer.mode==='send'?'工程間で停止し、依頼の「引き継ぎを開く」を押してください。':'送信側で待ち受けを開始してから、引き継ぎ可能な依頼を確認してください。');
-      add(setup,'p','ペア設定を読み込みました。通信と証明書は接続時に確認します。');
-    }else if(destination)add(setup,'p','登録済みの受信設定を使用中です。');
-    else add(setup,'p','端末ペアを利用できません。引き継ぐ場合は両端末の NEGI_T35_PAIR、プロジェクト名、証明書、保存状態を確認してください。');
-    add(setup,'p','同時に編集する場合は作業コピーと編集範囲を分けてください。端末ペアの転送は一度に1件です。');
-    if(dirtyCheckout){
-      add(main,'p','起動時に未コミットの変更が見つかり、全案件の新規依頼と実行を停止しています。履歴は閲覧できます。');
-      if(dirtyProjectIds?.length)add(main,'a','別の案件を続ける場合は、設定で変更のある案件をまとめて保留できます。').href='/setup#management';
-      if(dirtyProjectIds?.length)add(main,'p','変更があったプロジェクトID　'+dirtyProjectIds.join('、'));
-      add(main,'p','対象の作業フォルダで git status を確認してください。必要な変更を保全し、未コミットの変更がなくなってからTeamsを再起動してください。');
-    }
-    if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'&&!r.transfer?.verified?.acceptedAt)){
-      add(main,'p','実行管理に接続できないため、一部の依頼で引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');
-    }
-    if(!authority&&rows.some(r=>r.transfer?.verified?.acceptedAt))
-      add(main,'p','保存済みの計画と受け入れ記録を照合しました。実行管理は停止中です。');
-    if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'))
-      add(main,'a','保存状態を確認').href='/storage';
-    if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
-    if(incompletePlans)add(main,'p','署名付き計画を確認できない案件があります。確認できた計画だけを表示しています。');
-    for(const plan of plans||[]){
-      if(dirtyCheckout)add(main,'p','署名付き計画　'+plan.requestId);
-      else officialPanel(plan);
-    }
+    if(next||cursor!=='latest')note.textContent+='（表示中）';
+    if(cursor!=='latest')add(main,'button','最新の履歴に戻る').onclick=()=>{cursor='latest';return load();};
     let copyRequest;
-    if(canCreate&&catalog?.projects?.length){
-      if(catalog.unavailableReason==='subscription-held')
-        add(main,'p','Codexの接続を確認できません。依頼は保存できます。接続後に画面を更新し、「計画作成を依頼」を押してください。自動では送信されません。');
-      copyRequest=requestForm(catalog,authority);
-    }
-    if(destination)destinationPanel(destination);
-    else if(peer?.mode==='receive'){
-      const find=add(main,'article','');
-      add(find,'strong',peer.project+' ／ '+peer.target.host);
-      const button=add(find,'button','引き継ぎ可能な依頼を確認');
-      button.onclick=()=>manage(button,'pair',{});
+    if(view==='list'){
+      add(main,'p','保存済みの受付状況です。実行状況と権限は管理画面を開いたときに確認します。');
+      add(main,'button','新規依頼・計画・実行管理を開く').onclick=()=>{listOnly=false;return load();};
+    }else{
+      add(main,'a','依頼一覧に戻る').href='/planning/development';
+      const setup=add(main,'details','');
+      add(setup,'summary',peer?(peer.mode==='send'?'送信設定':'受信設定')+'　'+peer.project+' ／ '+peer.target.host:'端末間の引き継ぎ設定を確認');
+      if(peer){
+        add(setup,'p',peer.mode==='send'?'工程間で停止し、依頼の「引き継ぎを開く」を押してください。':'送信側で待ち受けを開始してから、引き継ぎ可能な依頼を確認してください。');
+        add(setup,'p','ペア設定を読み込みました。通信と証明書は接続時に確認します。');
+      }else if(destination)add(setup,'p','登録済みの受信設定を使用中です。');
+      else add(setup,'p','端末ペアを利用できません。引き継ぐ場合は両端末の NEGI_T35_PAIR、プロジェクト名、証明書、保存状態を確認してください。');
+      add(setup,'p','同時に編集する場合は作業コピーと編集範囲を分けてください。端末ペアの転送は一度に1件です。');
+      if(dirtyCheckout){
+        add(main,'p','起動時に未コミットの変更が見つかり、全案件の新規依頼と実行を停止しています。履歴は閲覧できます。');
+        if(dirtyProjectIds?.length)add(main,'a','別の案件を続ける場合は、設定で変更のある案件をまとめて保留できます。').href='/setup#management';
+        if(dirtyProjectIds?.length)add(main,'p','変更があったプロジェクトID　'+dirtyProjectIds.join('、'));
+        add(main,'p','対象の作業フォルダで git status を確認してください。必要な変更を保全し、未コミットの変更がなくなってからTeamsを再起動してください。');
+      }
+      if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'&&!r.transfer?.verified?.acceptedAt)){
+        add(main,'p','実行管理に接続できないため、一部の依頼で引き継ぎと成果の受け入れ記録を照合できません。依頼を再送せず、保存状態を確認してください。');
+      }
+      if(!authority&&rows.some(r=>r.transfer?.verified?.acceptedAt))
+        add(main,'p','保存済みの計画と受け入れ記録を照合しました。実行管理は停止中です。');
+      if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'))
+        add(main,'a','保存状態を確認').href='/storage';
+      if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
+      if(incompletePlans)add(main,'p','署名付き計画を確認できない案件があります。確認できた計画だけを表示しています。');
+      for(const plan of plans||[]){
+        if(dirtyCheckout)add(main,'p','署名付き計画　'+plan.requestId);
+        else officialPanel(plan);
+      }
+      if(canCreate&&catalog?.projects?.length){
+        if(catalog.unavailableReason==='subscription-held')
+          add(main,'p','Codexの接続を確認できません。依頼は保存できます。接続後に画面を更新し、「計画作成を依頼」を押してください。自動では送信されません。');
+        copyRequest=requestForm(catalog,authority);
+      }
+      if(destination)destinationPanel(destination);
+      else if(peer?.mode==='receive'){
+        const find=add(main,'article','');
+        add(find,'strong',peer.project+' ／ '+peer.target.host);
+        const button=add(find,'button','引き継ぎ可能な依頼を確認');
+        button.onclick=()=>manage(button,'pair',{});
+      }
     }
     const stages=${JSON.stringify(planningStageLabels)};
     for(const r of rows){
@@ -628,7 +641,7 @@ async function load(){
       }
       add(box,'strong',r.project+' ／ '+r.agent+' ／ 第'+r.revision+'版');
       add(box,'p','目的　'+r.goal+'\\n対象外　'+r.later+'\\n受入条件　'+r.success);
-      const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:'計画受付を照合中',closed:'計画受付終了'};
+      const state={pending:'担当選択待ち',expired:'期限切れ',revoked:'参加権限失効',cancelled:'取消済み',planning:view==='list'?'計画受付中':'計画受付を照合中',closed:'計画受付終了'};
       add(box,'small','依頼ID　'+r.taskId+'\\n'+state[r.state]+'　受付期限 '+new Date(r.expiresAt).toLocaleString());
       if(r.planningId){
         const phase={'needs-reconciliation':'要照合',completed:'計画作成済み',failed:'計画作成失敗',interrupted:'計画作成中断','not-sent':'計画未送信'};
@@ -638,6 +651,7 @@ async function load(){
           add(box,'p','最後の記録　'+detail+' 再送せず、画面を更新して計画IDと署名付き計画を確認してください。');
         }
       }
+      if(view==='list')continue;
       offerPanel(box,r,peer,authority);
       if(r.transfer)handoff(box,r,authority,transferReceipts,dirtyCheckout);
       if(dirtyCheckout)continue;
@@ -692,7 +706,7 @@ async function load(){
           check.disabled=true;
           check.textContent='実行記録を照合中…';
           try{
-            const response=await fetch(api,{headers:{'X-Negi-Development-History':r.planningId}});
+            const response=await fetch(api,{headers:{...headers,'X-Negi-Development-History':r.planningId,'X-Negi-Development-Focus':r.planningId}});
             if(!response.ok)throw Error();
             const data=await response.json();
             const ids=data.drafts?.[r.planningId];
@@ -734,7 +748,11 @@ async function load(){
         await load();
       };
     }
-  }catch{note.textContent='取得できません。ログインと参加者サービスを確認してください。';}
+    if(next)add(main,'button','以前の履歴を表示').onclick=()=>{cursor=next;return load();};
+  }catch{
+    note.textContent='取得できません。ログインと参加者サービスを確認してください。';
+    if(!listOnly)add(main,'button','保存済みの一覧に戻る').onclick=()=>{listOnly=true;cursor='latest';return load();};
+  }
 }
 document.getElementById('refresh').onclick=load;load();
 </script></html>`;

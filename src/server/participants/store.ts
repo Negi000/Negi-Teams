@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS developmentRequests(
   planningId TEXT UNIQUE, authority TEXT, selectionId TEXT, phase TEXT,
   UNIQUE(epoch,submissionId)
 );
+CREATE INDEX IF NOT EXISTS developmentOpen ON developmentRequests(state);
 CREATE TABLE IF NOT EXISTS officialPlanningDiagnostics(
   planningId TEXT PRIMARY KEY, stage TEXT NOT NULL
 );
@@ -65,6 +66,8 @@ CREATE TABLE IF NOT EXISTS developmentExecutions(
 );
 CREATE TABLE IF NOT EXISTS receipts(epoch TEXT, requestId TEXT, fingerprint TEXT, result TEXT, PRIMARY KEY(epoch,requestId));
 `;
+const developmentFields = "taskId,project,agent,revision,goal,later,success,state,expiresAt,planningId,selectionId,phase";
+const historySize = 30;
 export class Participants {
   private db: DatabaseSync;
   private clock: () => number;
@@ -93,8 +96,8 @@ export class Participants {
   close() {
     this.db.close();
   }
-  private atomic<T>(operation: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
+  private atomic<T>(operation: () => T, readOnly=false): T {
+    this.db.exec(readOnly?"BEGIN":"BEGIN IMMEDIATE");
     try {
       const result = operation();
       this.db.exec("COMMIT");
@@ -159,16 +162,35 @@ export class Participants {
       return {taskId};
     });
   }
+  developmentById(taskId:string) {
+    return this.db.prepare(`SELECT ${developmentFields} FROM developmentRequests WHERE taskId=?`).get(taskId);
+  }
   listDevelopment({readOnly=false}={}) {
+    return this.developmentPage(readOnly).rows;
+  }
+  developmentPage(readOnly:boolean, page?:{before?:string; focus?:string; head?:string|null}) {
     return this.atomic(() => {
       const now = this.clock();
       if(!readOnly)this.db.prepare(`UPDATE developmentRequests SET state=CASE WHEN expiresAt<=? THEN 'expired' ELSE 'revoked' END
         WHERE state='pending' AND (expiresAt<=? OR epoch!='local-owner' AND NOT EXISTS (
           SELECT 1 FROM members m WHERE m.epoch=developmentRequests.epoch AND m.revoked=0 AND m.expiresAt>?))`)
         .run(now,now,now);
-      return this.db.prepare(`SELECT taskId,project,agent,revision,goal,later,success,state,expiresAt,
-        planningId,selectionId,phase FROM developmentRequests ORDER BY rowid DESC`).all();
-    });
+      const select=`SELECT ${developmentFields} FROM developmentRequests`;
+      if(!page)return {rows:this.db.prepare(select+" ORDER BY rowid DESC").all(),next:undefined};
+      // Anchor on the immutable task ID, never on a count or a client-provided rowid.
+      const history=this.db.prepare(`${select} WHERE state NOT IN ('pending','planning')
+        ${page.before?"AND rowid < (SELECT rowid FROM developmentRequests WHERE taskId=?)":""}
+        ORDER BY rowid DESC LIMIT ?`).all(...(page.before?[page.before]:[]),historySize+1);
+      const next=history.length>historySize?String(history[historySize-1]!.taskId):undefined;
+      const visible=new Map<string,typeof history[number]>();
+      const add=(row:typeof history[number]|undefined)=>{if(row)visible.set(String(row.taskId),row);};
+      for(const row of this.db.prepare(`${select} WHERE state IN ('pending','planning') ORDER BY rowid DESC`).all()) add(row);
+      for(const row of this.db.prepare(`${select} WHERE taskId IN (SELECT task FROM continuity_heads WHERE phase!='closed')`).all()) add(row);
+      for(const row of history.slice(0,historySize))add(row);
+      if(page.head)add(this.db.prepare(select+" WHERE planningId=?").get(page.head));
+      if(page.focus)add(this.db.prepare(select+" WHERE taskId=? OR planningId=?").get(page.focus,page.focus));
+      return {rows:[...visible.values()],next};
+    },readOnly);
   }
 
   async refreshDevelopment(authority: string, taskId: string,

@@ -900,6 +900,9 @@ function completedOtherWork(state: SchedulerSnapshot, requestId: string) {
 }
 
 export class FileScheduler {
+  // One process-local observation for a single request. Never persist this
+  // or use it for ordinary reads, recovery, settlement or configuration.
+  #statusBaseline?: Task3Baseline & { requestId: string };
   private readonly runningTask3 = new WeakMap<ScheduledEntry, RunningTask3Baseline>();
   private journalOwner?: FileScheduler;
   private readonly projectInspections = new AsyncLocalStorage<ProjectInspection>();
@@ -1050,10 +1053,23 @@ export class FileScheduler {
     }
   }
 
-  /** Only the selected status observation may consume this inspection, once.
-   * Ordinary reads and all decisions outside the project GET stay independent. */
+  private readForTask3(requestId: string) {
+    const previous = this.#statusBaseline;
+    // readChecked clears the observation before any asynchronous work.
+    return this.readChecked(undefined, true, false, this.journal,
+      previous?.requestId === requestId ? previous : undefined);
+  }
+
+  /** A project inspection belongs to its selected status observation only.
+   * Standalone reads retain one baseline after the journal guard closes. */
   async readTask3Status(id: string): Promise<SchedulerSnapshot | null> {
     const slot = this.projectInspections.getStore();
+    if (!slot && this.journal && this.task3Registration.independentTasks) {
+      this.assertOutsideRead();
+      const { state, bytes, stamp, parentIdentity } = await this.journal.withStorage(() => this.readForTask3(id));
+      if (state) this.#statusBaseline = { requestId: id, bytes, stamp, parentIdentity, completed: completedOtherWork(state, id) };
+      return state;
+    }
     if (!slot || slot.id !== id) return (await this.read()).state;
     this.assertOutsideRead();
     reject(slot.active && !slot.pending, "project status observation repeated or expired");
@@ -1269,7 +1285,7 @@ export class FileScheduler {
   private async capture(collectClosingChecks = false, auditReplay?: SchedulerJournal["auditReplay"], independentTasks = false, baseline?: Task3Baseline): Promise<SchedulerRead & { closingChecks?: Task3StepReview[] }> {
     const captured = await this.captureBytes();
     // Only immutable, previously settled work on the identical physical log
-    // can avoid reopening unrelated external files during a live renewal.
+    // can avoid reopening unrelated external files during a selected status read or admission.
     const settledIds = baseline && captured.bytes === baseline.bytes && same(captured.stamp, baseline.stamp) &&
       captured.parentIdentity === baseline.parentIdentity ? baseline.completed : undefined;
     let replayed;
@@ -1422,6 +1438,7 @@ export class FileScheduler {
   private async readChecked(inspect?: (state: SchedulerSnapshot | null) => Promise<void>, allowOverlap = false,
     deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline): Promise<SchedulerRead> {
     this.assertOutsideRead();
+    this.#statusBaseline = undefined;
     const scopeHook = this.task3Registration.readScope;
     if (!scopeHook) return this.readUnscoped(undefined, allowOverlap, deferInspectionAudit, journal);
     const scope = { active: true };
@@ -1670,7 +1687,7 @@ export class FileScheduler {
     let submitted = false;
     try {
       const result = await this.withLock(async () => {
-        let current = await capacityTrace.measure("task3-capacity-read", () => this.readChecked(undefined, true));
+        let current = await capacityTrace.measure("task3-capacity-read", () => this.readForTask3(pinned.requestId));
         reject(current.state !== null && current.state.budgetUsd === 0 && !!current.state.roleLimits,
           "trusted shared subscription scheduler not configured");
         const old = current.state.entries.find(entry => entry.work.id === pinned.id);

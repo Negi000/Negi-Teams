@@ -89,12 +89,13 @@ export class Chat {
       `SELECT m.seq, m.actor, m.at, m.text, t.root AS thread, p.seq IS NOT NULL AS unread,
               EXISTS(SELECT 1 FROM activityRuns a WHERE a.seq=m.seq) AS automatic,
               (SELECT count(*) FROM chatReplies WHERE root=m.seq) AS replies
-       FROM chatMessages m LEFT JOIN chatReplies t ON t.seq=m.seq
+       FROM ${r.thread == null ? "chatMessages m LEFT JOIN chatReplies t ON t.seq=m.seq"
+         : "chatReplies t CROSS JOIN chatMessages m ON m.seq=t.seq"}
        JOIN chatJoins j ON j.epoch=? LEFT JOIN chatPending p ON p.seq=m.seq AND p.epoch=j.epoch
        WHERE m.project=? AND m.channel=? AND m.seq>j.boundary AND COALESCE(t.root,m.seq)>j.boundary
-       AND m.seq<? AND (? IS NULL OR t.root=?) ORDER BY m.seq DESC LIMIT 51`,
+       ${r.thread == null ? "AND m.seq<? ORDER BY m.seq DESC" : "AND t.seq<? AND t.root=? ORDER BY t.seq DESC"} LIMIT 51`,
     ).all(viewer.epoch, viewer.project, r.channel, r.before ?? Number.MAX_SAFE_INTEGER,
-      r.thread ?? null, r.thread ?? null);
+      ...(r.thread == null ? [] : [r.thread]));
     return { channel: r.channel, messages: rows.slice(0, 50).reverse(), more: rows.length > 50 };
   }
 

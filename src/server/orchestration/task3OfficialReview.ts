@@ -41,11 +41,15 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   async function prepare({projectId,requestId,receiptSha256}:z.infer<typeof selection>){
       if(!canPrepare)throw Error("Preparation disabled");
       const reference="official-plan:"+requestId+"#sha256="+receiptSha256;
-      const current=async()=>{
-        if(!canPrepare?.() || (await requests.heads()).get(projectId)?.requestId!==requestId ||
-          (await issuer.read(projectId,requestId)).receiptSha256!==receiptSha256)throw Error("Planning request changed");
+      const currentHead=async()=>{
+        if(!canPrepare?.() || (await requests.heads()).get(projectId)?.requestId!==requestId)throw Error("Planning request changed");
       };
-      await current();
+      const current=async()=>{
+        await currentHead();
+        if((await issuer.read(projectId,requestId)).receiptSha256!==receiptSha256)throw Error("Planning request changed");
+      };
+      // preparationSource authenticates the selected receipt on entry and exit.
+      await currentHead();
       const {original,configurationHash}=await issuer.preparationSource(projectId,requestId,receiptSha256);
       const inputs=new Task3PreparationInputs({configuration:project,planner:{async savedSource(ref){
         if(ref!==reference)throw Error("Planning reference changed");
@@ -142,9 +146,11 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         const {preparationSha256,...pin}=prepared.parse(input);
         const {request,store,preview,current}=await prepare(pin);
         if(preview.hash!==preparationSha256)throw Error("Preparation changed");
-        await current();
-        if(request)await store.confirm(request,preparationSha256);
-        await current();
+        // prepare just closed with current(). Only publication crosses a new boundary.
+        if(request){
+          await store.confirm(request,preparationSha256);
+          await current();
+        }
         const authority=await Task3ExecutionAuthority.open(project,store);
         const {subject,hash}=await authority.preview(pin.requestId);
         await current();

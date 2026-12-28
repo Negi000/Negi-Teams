@@ -716,11 +716,11 @@ test("only the authenticated host can hand off once, even when the planner respo
   const { taskId } = send(token, "submitDevelopment", "one", formal);
   const selectionId = "a".repeat(64),
     pin = { taskId, revision: 1, project: "walk", selectionId };
-  let reads = 0, count = 0,
+  let reads = 0, count = 0, authorities = 0,
     received = "";
   const handler = createTask3PlanningHttp(
     {
-      authorityId: async () => "host",
+      authorityId: async () => {authorities++;return "host";},
       catalog: async () => ({
         available: true,
         unavailableReason: null,
@@ -807,6 +807,16 @@ test("only the authenticated host can hand off once, even when the planner respo
   assert.equal(count, 1);
   assert.equal(db.listDevelopment()[0].planningId, received);
   assert.equal(send(token, "cancelDevelopment", "cancel", { submissionId: "one" }).state, "planning");
+  const quickHeaders={...headers,"x-negi-development-view":"list","x-negi-development-page":"latest"};
+  const before=authorities;
+  assert.equal((await fetch(url,{headers:{...quickHeaders,cookie:""}})).status,401);
+  assert.equal((await fetch(url,{headers:{...quickHeaders,"x-negi-development-page":"bad"}})).status,400);
+  const saved=await (await fetch(url,{headers:quickHeaders})).json();
+  assert.equal(saved.view,"list");
+  assert.equal(saved.rows[0].state,"planning");
+  assert.doesNotMatch(JSON.stringify(saved),/selectionId|authority|catalog|drafts/);
+  assert.equal(authorities,before);
+  assert.equal(reads,0);
   const list = async (history:string) => (await fetch(url, { headers: {...headers, "x-negi-development-history":history} })).json();
   assert.deepEqual((await list("summary")).deferred, []);
   assert.equal(reads,1);
@@ -1096,4 +1106,53 @@ test("official local start creates one shared task only at consumption and fence
   (await formalGate.authorize(participant,review.token)).consume!();
   assert.equal(db.executionSource(claimed.requestId)?.agent,"navi");
   assert.equal(db.listDevelopment().length,2);
+});
+
+test("development history pages retain live requests, linked plans and the official predecessor", t=>{
+  const {db,advance}=fixture(t);
+  const create=()=>db.submitLocalDevelopment({version:1,op:"submitDevelopment",project:"walk",requestId:crypto.randomUUID(),...formal}).taskId;
+  const live=create(), waiting=create();
+  db.claimDevelopment(live,"walk",1,"host","model");
+  const completed=Array.from({length:75},()=>{
+    const taskId=create(), {requestId}=db.claimDevelopment(taskId,"walk",1,"host","model");
+    db.recordDevelopment("host",{requestId,projectId:"walk",phase:"completed"});
+    return {taskId,requestId};
+  });
+  const first=db.developmentPage(false,{});
+  assert.equal(first.rows.length,32);
+  assert.equal(first.next,completed[45].taskId);
+  const selected=db.developmentPage(false,{head:completed[0].requestId,focus:completed[1].taskId});
+  assert.equal(selected.rows.length,34);
+  assert.equal(selected.next,first.next);
+  const extra=create();
+  const second=db.developmentPage(false,{before:first.next});
+  assert.equal(second.rows.length,33);
+  const third=db.developmentPage(false,{before:second.next});
+  assert.equal(third.next,undefined);
+  assert.deepEqual([first,second,third].flatMap(p=>p.rows.filter(r=>r.state==="closed").map(r=>r.taskId)),
+    completed.map(r=>r.taskId).reverse());
+  assert.ok(third.rows.some(r=>r.taskId===live));
+  assert.ok(third.rows.some(r=>r.taskId===extra));
+  advance(86400001);
+  db.developmentPage(true,{});
+  assert.equal(db.developmentById(waiting)?.state,"pending");
+  db.developmentPage(false,{});
+  assert.equal(db.developmentById(waiting)?.state,"expired");
+  assert.throws(()=>db.claimDevelopment(waiting,"walk",1,"host","model"),fault(409));
+});
+
+test("old thread pages use the reply cursor even with unrelated newer messages", t=>{
+  const {send,join}=fixture(t), a=join("a"), channel="general";
+  const thread=send(a,"post","root",{channel,text:"old"}).seq;
+  for(let i=1;i<=51;i++){
+    send(a,"post","reply-"+i,{channel,thread,text:String(i)});
+    send(a,"post","other-"+i,{channel,text:"other"});
+  }
+  const latest=send(a,"history",undefined,{channel,thread});
+  const rows=latest.messages as {seq:number;text:string}[];
+  assert.equal(latest.more,true);
+  assert.deepEqual(rows.map(r=>r.text),Array.from({length:50},(_,i)=>String(i+2)));
+  const older=send(a,"history",undefined,{channel,thread,before:rows[0].seq});
+  assert.equal(older.more,false);
+  assert.deepEqual((older.messages as {text:string}[]).map(r=>r.text),["1"]);
 });

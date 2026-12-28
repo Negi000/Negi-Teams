@@ -362,7 +362,7 @@ test("archive follow-up requires the linked archive and destination revision bef
 
 test("dirty startup reads accepted transfer without reconciling plans or allowing changes", async t=>{
   const store={
-    listDevelopment:()=>[{taskId:"task",phase:"completed",planningId:"plan"}],
+    developmentPage:()=>({rows:[{taskId:"task",phase:"completed",planningId:"plan"}]}),
     transferReview:(id:string,authority:string)=>{
       assert.equal(id,"task"); assert.equal(authority,"owner");
       return {verified:{acceptedAt:123}};
@@ -392,9 +392,9 @@ test("offline official history exposes only matching accepted transfers without 
   const plan={projectId:"walk",requestId:randomUUID(),receiptSha256:"a".repeat(64),title:"Walk"};
   let owner="signed-store",accepted=true,matched=true,valid=true;
   const store={
-    listDevelopment:({readOnly}:{readOnly:boolean})=>{
+    developmentPage:(readOnly:boolean)=>{
       assert.equal(readOnly,true);
-      return [{taskId:"task",phase:"completed",project:"walk",planningId:plan.requestId}];
+      return {rows:[{taskId:"task",phase:"completed",project:"walk",planningId:plan.requestId}]};
     },
     executionSource:()=>({authority:owner,taskId:"task"}),
     transferReview:(id:string,key:string)=>{
@@ -437,7 +437,7 @@ test("official successor checks the applied local predecessor before reserving a
   const row={taskId,project,revision:1,agent:"端末管理者",state:"pending"};
   const store={
     executionSource:(id:string)=>id===previousRequestId?old:undefined,
-    listDevelopment:()=>[row],
+    developmentById:(id:string)=>id===taskId?row:undefined,
     claimDevelopment(){claims++;return {requestId,projectId:project}},
     recordDevelopment(){},recordPlanningStage(){}
   };

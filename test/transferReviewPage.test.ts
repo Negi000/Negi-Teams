@@ -64,6 +64,18 @@ test("development page confirms the selected step and sends only review pins",as
   await elements.find(e=>e.textContent==="この計画の実行記録を照合する")!.onclick!();
   assert.deepEqual(requests,["summary","plan"]);
   assert.ok(elements.some(e=>e.textContent.endsWith("確認　chosen")));
+  const views:string[]=[];
+  const quick=async(_url:string,options:{headers:Record<string,string>})=>{
+    const view=options.headers["X-Negi-Development-View"],cursor=options.headers["X-Negi-Development-Page"];
+    views.push([view,cursor].join("/"));
+    return {ok:true,json:async()=>({view,rows:[{...row,transfer:undefined}],drafts:{},missing:[],next:cursor==="latest"?"older":undefined})};
+  };
+  await runInNewContext(script,{document,fetch:quick});
+  assert.deepEqual(views,["list/latest"]);
+  assert.ok(!elements.some(e=>e.textContent.includes("照合できません")));
+  await elements.find(e=>e.textContent==="以前の履歴を表示")!.onclick!();
+  await elements.find(e=>e.textContent==="新規依頼・計画・実行管理を開く")!.onclick!();
+  assert.deepEqual(views,["list/latest","list/older","/older"]);
   const offline=async()=>({ok:true,json:async()=>({rows:[{...row,transfer:undefined}],drafts:{},missing:[]})});
   await runInNewContext(script,{document,fetch:offline});
   assert.ok(elements.some(e=>e.textContent.includes("受け入れ記録を照合できません")));
