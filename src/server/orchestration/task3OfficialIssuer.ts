@@ -1,9 +1,10 @@
 // Host-only planning authority. The structured answer is never a dynamic tool
 // call, browser approval, execution assignment or permission to change files.
 import { resolveExecutionSettings } from "./executionSettings.ts";
+import { decodeProcessTreeExitEvidence } from "../master/windowsProcessTree.ts";
 import { createHash } from "node:crypto";
 import { HumanReviewProofStore } from "./humanReviewProof.ts";
-import { createOfficialObservationSigner, type Observation } from "./officialPlanEvidence.ts";
+import { verifyOfficialDispatch, createOfficialObservationSigner, type Observation } from "./officialPlanEvidence.ts";
 import { officialPlanPayload, OfficialTask3Plan } from "./officialTask3Plan.ts";
 import { prepareOfficialPlanInput, prepareOfficialProposalCandidate, type OfficialPlanFacts } from "./task3OfficialPlanning.ts";
 import { type Task3PlanningIntent, type Task3PlanningRequests, planningRequestId } from "./task3PlanningRequests.ts";
@@ -30,6 +31,7 @@ function pinId(id:string) {
   const h=hash("negi-official-key/1\0"+id);
   return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20,32)].join("-");
 }
+const stopCase="task3-official-discontinued-v1";
 const pinCase="task3-official-key-v1", planCase="task3-official-plan-v1";
 export class Task3OfficialIssuer {
   constructor(private readonly configuration:Configuration, private readonly requests:Requests,
@@ -53,12 +55,40 @@ export class Task3OfficialIssuer {
     });
   }
 
-  // Only an authenticated host admitting the first request on a fresh project
-  // may obtain a live sender. Reopening a receipt never reconstructs it.
+  // A decision occupies the same write-once slot as a plan. A late publication
+  // cannot coexist with it. This does not imply the provider never received a turn.
+  async discontinued(projectId:string,requestId:string) {
+    const saved=await this.proofs.withTaskAuthority(()=>this.proofs.readTaskAuthorityReceipt(requestId));
+    if(saved?.receipt.caseId!==stopCase)return false;
+    const decision=await this.record(requestId,stopCase);
+    const pin=await this.record(requestId,pinCase);
+    check(decision.value.pin===pin.sha256 && decision.value.delivery==="unknown" &&
+      pin.value.requestId===requestId && pin.value.projectId===projectId &&
+      pin.value.authority===await this.requests.authorityId());
+    return true;
+  }
+
+  async discontinue(projectId:string,requestId:string,facts:OfficialPlanFacts,
+    evidence:{marker:Buffer;publicKey:string;exit:Buffer}) {
+    const pin=await this.record(requestId,pinCase);
+    const input=await prepareOfficialPlanInput(this.configuration,this.requests,projectId,requestId,facts,"");
+    const {marker,publicKey,exit}=evidence;
+    check(pin.value.requestId===requestId && pin.value.projectId===projectId &&
+      pin.value.authority===await this.requests.authorityId() &&
+      verifyOfficialDispatch(input,marker,pin.value.fingerprint,publicKey).digest===pin.value.digest);
+    const proof=decodeProcessTreeExitEvidence(exit,JSON.parse(marker.toString("utf8")).identity);
+    check(proof && proof.receipt.rootCode===0 && proof.receipt.activeProcesses===0);
+    await this.record(requestId,stopCase,JSON.stringify({pin:pin.sha256,delivery:"unknown",
+      dispatchSha256:hash(marker),exitSha256:proof.sha256}));
+    check(await this.discontinued(projectId,requestId));
+  }
+
+  // A successor always has a new ID. claim atomically verifies its predecessor.
   async admit(raw:Task3PlanningIntent, supplied:OfficialPlanFacts) {
     const intent=structuredClone(raw), facts=structuredClone(supplied);
     const {requestId,choice:{projectId}}=intent;
-    check(intent.schema==="negi-task3-planning-intent/2" && intent.previousRequestId===null);
+    check(intent.schema==="negi-task3-planning-intent/2" && (intent.previousRequestId===null ||
+      (intent.previousRequestId!==requestId && await this.discontinued(projectId,intent.previousRequestId))));
     const signer=createOfficialObservationSigner();
     check(await this.requests.claim(intent));
     const args=[this.configuration,this.requests,projectId,requestId,facts] as const;

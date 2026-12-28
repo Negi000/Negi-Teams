@@ -254,7 +254,9 @@ Private vault body
     const second=join(root,"interrupted");
     const interrupted=new Task3OfficialIssuer(f.configuration,freshRequests,await HumanReviewProofStore.open(second,100_000));
     const pending=await interrupted.admit(f.intent,facts);
-    const interruptedSession={...session,plan:new OfficialTask3Plan(),async persistDispatch(){
+    let evidence!:{marker:Buffer;publicKey:string;exit:Buffer};
+    const interruptedSession={...session,plan:new OfficialTask3Plan(),async persistDispatch(marker:Buffer,publicKey:string){
+      evidence={marker,publicKey,exit:Buffer.from(job.jobProof,"base64")};
       f.observed.receiptSha256="6".repeat(64);
     }};
     try {
@@ -265,6 +267,21 @@ Private vault body
     const afterRestart=new Task3OfficialIssuer(f.configuration,freshRequests,await HumanReviewProofStore.openExisting(second,100_000));
     await assert.rejects(afterRestart.read(projectId,requestId));
     await assert.rejects(afterRestart.admit(f.intent,facts));
+    const next={...f.intent,previousRequestId:requestId,requestId:randomUUID()};
+    assert.equal(await afterRestart.discontinued(projectId,requestId),false);
+    await assert.rejects(afterRestart.admit(next,facts));
+    await assert.rejects(afterRestart.discontinue(projectId,requestId,facts,{...evidence,exit:Buffer.from(signedPlanJob().jobProof,"base64")}));
+    await assert.rejects(afterRestart.discontinue(projectId,requestId,facts,{...evidence,marker:Buffer.from("{}")}));
+    await afterRestart.discontinue(projectId,requestId,facts,evidence);
+    assert.equal(await afterRestart.discontinued(projectId,requestId),true);
+    await assert.rejects(afterRestart.discontinue(projectId,requestId,facts,evidence));
+    await assert.rejects(afterRestart.read(projectId,requestId));
+    await assert.rejects(afterRestart.discontinued("foreign",requestId));
+    const successor=new Task3OfficialIssuer(f.configuration,{...requests,
+      async claim(value){assert.deepEqual(value,next);return true;},
+      async read(){return next;},async observeIntentForRead(){return {...f.observed,intent:next};}
+    },await HumanReviewProofStore.openExisting(second,100_000));
+    assert.ok(await successor.admit(next,facts));
     assert.equal(turns,1);
   });
   const signer=createOfficialObservationSigner();

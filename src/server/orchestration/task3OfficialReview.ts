@@ -1,4 +1,4 @@
-import {planningPolicy,prepareDevelopmentPlan,dispatchOfficialPlan} from "./task3OfficialDispatch.ts";
+import {stoppedDispatch,planningPolicy,prepareDevelopmentPlan,dispatchOfficialPlan} from "./task3OfficialDispatch.ts";
 import {developmentText} from "./developmentExecution.ts";
 import type {CodexSubscriptionConnection} from "./codexSubscription.ts";
 import type {Participants} from "../participants/store.ts";
@@ -80,11 +80,30 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
       project:config.planning.project,
       ready:()=>process.platform==="win32"&&!!connected?.planner?.available()&&
         connected.planner.subscription.status().selectedAccount?.ready===true,
-      async prepare(row:Record<string,unknown>,selectionId:string,authority:string){
+      discontinued:issuer.discontinued.bind(issuer),
+      async discontinue(row:Record<string,unknown>,authority:string){
+        const native=connected?.planner,policy=config.planning;
+        const requestId=String(row.planningId);
+        if(!native||!policy||!native.available()||row.authority!==authority||row.project!==policy.project||
+          row.epoch!=="local-owner"||row.state!=="planning"||row.phase!=="needs-reconciliation"||row.draftId||
+          await requests.authorityId()!==authority)throw Error("Unavailable request");
+        const head=(await requests.heads()).get(policy.project);
+        if(!head||head.requestId!==requestId||head.text!==developmentText(String(row.taskId),Number(row.revision),row)||
+          await requests.wasNotSent(head))throw Error("Request changed");
+        if(await issuer.discontinued(policy.project,requestId))return;
+        const {facts}=await prepareDevelopmentPlan(project,policy,String(row.selectionId),row,"discontinue");
+        const evidence=await stoppedDispatch(native.connectionRoot,requestId);
+        if(!native.available()||(await requests.heads()).get(policy.project)?.requestId!==requestId)
+          throw Error("Request changed");
+        await issuer.discontinue(policy.project,requestId,facts,evidence);
+      },
+      async prepare(row:Record<string,unknown>,selectionId:string,authority:string,previousRequestId:string|null=null){
         const native=connected?.planner,policy=config.planning;
         if(!native||!policy||process.platform!=="win32"||!native.available()||
-          await requests.authorityId()!==authority||(await requests.heads()).has(policy.project))
-          throw Error("Official planner requires an available first request");
+          await requests.authorityId()!==authority||
+          ((await requests.heads()).get(policy.project)?.requestId??null)!==previousRequestId||
+          (previousRequestId!==null&&!await issuer.discontinued(policy.project,previousRequestId)))
+          throw Error("Official planning predecessor unavailable");
         const prepared=await prepareDevelopmentPlan(project,policy,selectionId,row);
         const state=native.subscription.status();
         const executable=state.setupExecutable;
@@ -97,7 +116,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
           if(!native.available()||projectId!==policy.project||request.selectionId!==selectionId||
             text!==developmentText(String(row.taskId),Number(row.revision),row))throw Error("Request changed");
           const sender=await issuer.admit({schema:"negi-task3-planning-intent/2",requestId,
-            previousRequestId:null,choice:prepared.choice,text},prepared.facts);
+            previousRequestId,choice:prepared.choice,text},prepared.facts);
           const issued=await dispatchOfficialPlan(native.subscription,executable,native.connectionRoot,
             requestId,sender,native.available,report);
           if(issued.executionAuthorized||issued.requestId!==requestId||
@@ -163,6 +182,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
     async list(){
       const rows=[];
       for(const [projectId,{requestId}] of await requests.heads()){
+        if(await issuer.discontinued(projectId,requestId))continue;
         const {proposal,receiptSha256}=await issuer.read(projectId,requestId);
         rows.push({projectId,requestId,receiptSha256,title:proposal.task.title});
       }

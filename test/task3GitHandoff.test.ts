@@ -981,9 +981,10 @@ test("official planning checkpoint survives restart, stays local, never releases
   t.after(async()=>{db.close(); await rm(dir,{recursive:true,force:true});});
   const {taskId}=db.submitLocalDevelopment({op:"submitDevelopment",version:1,project:"walk",requestId:crypto.randomUUID(),
     goal:"edit",later:"no push",success:"test",operation:"plan",revision:1,confirm:true,executionBudgetMicros:0});
-  let calls=0;
+  let calls=0,closed=0;
   const id="a".repeat(64);
   const official={list:async()=>[],planning:{project:"walk",ready:()=>true,
+    async discontinue(){closed++;},
     async prepare(){return async (_:unknown,report:(stage:string)=>void)=>{
       calls++;
       report("reservation");
@@ -1020,6 +1021,22 @@ test("official planning checkpoint survives restart, stays local, never releases
   assert.equal(remote.rows[0].planningStage,undefined);
   assert.equal((await send()).status,409);
   assert.equal(calls,1);
-  db.recordDevelopment("auth",{projectId:"walk",requestId:row.planningId,phase:"completed"});
+  const close=(extra={},fields={})=>fetch(endpoint+"/discontinue",{method:"POST",headers:{...headers,...extra},
+    body:JSON.stringify({taskId,requestId:row.planningId,confirm:"stop-with-delivery-unknown",...fields})});
+  assert.equal((await close({origin:"https://other.invalid"})).status,403);
+  assert.equal((await close({"x-forwarded-for":"127.0.0.1"})).status,404);
+  assert.equal((await close({"x-negi-planning-authority":"stale"})).status,409);
+  assert.equal((await close({},{taskId:crypto.randomUUID()})).status,409);
+  assert.equal((await close({},{confirm:false})).status,409);
+  assert.equal(closed,0);
+  assert.equal((await close()).status,200);
+  assert.equal((await close()).status,409);
+  assert.equal(closed,1);
+  db.close(); db=new Participants(path);
+  const after=await (await fetch(endpoint,{headers})).json();
+  assert.equal(after.rows[0].phase,"interrupted");
+  assert.equal(after.rows[0].state,"closed");
+  assert.equal((await send()).status,409);
+  assert.equal(calls,1);
   assert.equal(db.planningStage("auth",row.planningId),undefined);
 });

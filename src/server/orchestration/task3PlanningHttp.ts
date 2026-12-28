@@ -137,11 +137,32 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     const peer=operator?pair?.info():undefined;
     // Only the resident planner needs its own verified runtime. Keep all
     // storage, account, host and busy holds, including on legacy submissions.
-    function developmentCatalog(catalog:Awaited<ReturnType<Service["catalog"]>>){
+    async function developmentCatalog(catalog:Awaited<ReturnType<Service["catalog"]>>){
       const planner=operator&&official?.planning;
       if(!planner||catalog.unavailableReason!=="runtime-held"||!planner.ready())return catalog;
-      const projects=catalog.projects.filter(p=>p.id===planner.project&&p.latestRequestId===null);
+      const projects=catalog.projects.filter(p=>p.id===planner.project);
+      const head=projects[0]?.latestRequestId;
+      if(head&&!await planner.discontinued(planner.project,head))return catalog;
       return projects.length?{available:true,unavailableReason:null,projects}:catalog;
+    }
+    if(url.pathname===root+"/development/discontinue"){
+      if(!operator||!official?.planning)json(res,404,{});
+      else if(req.method!=="POST")json(res,405,{});
+      else if(!sameOrigin(req))json(res,403,{});
+      else try{
+        const authority=await service?.authorityId?.(),store=participantStore?.();
+        if(!authority||!store||req.headers["x-negi-planning-authority"]!==authority)throw Error();
+        const pin=z.strictObject({taskId:z.string().uuid(),requestId:z.string().uuid(),
+          confirm:z.literal("stop-with-delivery-unknown")}).parse(await body(req,1024));
+        const row=store.executionSource(pin.requestId);
+        if(!row||row.authority!==authority||row.taskId!==pin.taskId||row.epoch!=="local-owner"||
+          row.phase!=="needs-reconciliation"||row.state!=="planning"||row.draftId||
+          row.project!==official.planning.project)throw Error();
+        await official.planning.discontinue(row,authority);
+        store.recordDevelopment(authority,{requestId:pin.requestId,projectId:String(row.project),phase:"interrupted"});
+        json(res,200,{requestId:pin.requestId,phase:"interrupted",delivery:"unknown"});
+      }catch{json(res,409,{error:"終了記録を照合できません。計画は再送していません。"});}
+      return true;
     }
     if(url.pathname===root+"/development/pair" || url.pathname===root+"/development/create"){
       if(!operator)json(res,404,{});
@@ -157,7 +178,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           const authority=await service?.authorityId?.();
           if(!store||!authority||!service||req.headers["x-negi-planning-authority"]!==authority)throw Error();
           if(url.pathname.endsWith("/create")){
-            const catalog=developmentCatalog(await service.catalog());
+            const catalog=await developmentCatalog(await service.catalog());
             const {project}=z.object({project:z.string()}).parse(input);
             if(!acceptsLocalRequest(catalog)||!catalog.projects.some(p=>p.id===project))throw Error();
             json(res,200,store.submitLocalDevelopment(input));
@@ -293,9 +314,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
         else if (!service || !authority || req.headers["x-negi-planning-authority"] !== authority) json(res,409,{});
         else {
           const pin = z.strictObject({taskId:z.string().uuid(),project:z.string().regex(task3PlanningProjectId),
-            revision:z.number().int().positive(),selectionId:z.string().regex(/^[0-9a-f]{64}$/),official:z.literal(true).optional()}).parse(await body(req));
+            revision:z.number().int().positive(),selectionId:z.string().regex(/^[0-9a-f]{64}$/),official:z.literal(true).optional(),previousRequestId:z.string().uuid().optional()}).parse(await body(req));
           const raw = await service.catalog();
-          const catalog = pin.official?developmentCatalog(raw):raw;
+          if(pin.previousRequestId&&!pin.official)throw Error();
+          const catalog = pin.official?await developmentCatalog(raw):raw;
           if (!catalog.available || !catalog.projects.some(p => p.id === pin.project && p.choices.some(c => c.id === pin.selectionId && !c.handoffRequired)))
             throw Error("planner unavailable");
           let send;
@@ -303,7 +325,12 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator||official?.planning?.project!==pin.project)throw Error("Official planner unavailable");
             const row=store.listDevelopment().find(r=>r.taskId===pin.taskId&&r.project===pin.project&&r.revision===pin.revision);
             if(!row)throw Error("Request changed");
-            send=await official.planning.prepare(row,pin.selectionId,authority);
+            if(pin.previousRequestId){
+              const old=store.executionSource(pin.previousRequestId);
+              if(!old||old.project!==pin.project||old.authority!==authority||old.phase!=="interrupted"||
+                old.state!=="closed"||old.epoch!=="local-owner"||row.agent!=="端末管理者")throw Error();
+            }
+            send=await official.planning.prepare(row,pin.selectionId,authority,pin.previousRequestId??null);
           }
           // Persist the unique handoff before crossing the asynchronous planner boundary.
           const request = store.claimDevelopment(pin.taskId,pin.project,pin.revision,authority,pin.selectionId);

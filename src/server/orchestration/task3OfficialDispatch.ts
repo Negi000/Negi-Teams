@@ -1,6 +1,6 @@
 // Native host only. No browser-supplied executable, account, paths or tools.
 import {createHash} from "node:crypto";
-import {mkdir,open,readFile} from "node:fs/promises";
+import {lstat,mkdir,open,readFile} from "node:fs/promises";
 import {join} from "node:path";
 import {AppServerTransport} from "../master/appServerTransport.ts";
 import {WindowsProcessTree,readProcessTreeExitSnapshot} from "../master/windowsProcessTree.ts";
@@ -24,11 +24,11 @@ export const planningPolicy=z.strictObject({
 function check(ok:unknown):asserts ok{if(!ok)throw Error("Official planning unavailable");}
 
 export async function prepareDevelopmentPlan(configuration:LocalProjectConfiguration,policy:z.infer<typeof planningPolicy>,
-  selectionId:string,row:Record<string,unknown>){
+  selectionId:string,row:Record<string,unknown>,purpose:"create"|"discontinue"="create"){
   const {history,executionSettings}=await configuration.executionSettingsSnapshot();
   const current=history.at(-1),projectId=policy.project;
   const project=current?.projects.find(p=>p.id===projectId);
-  check(current&&project&&row.project===projectId&&row.state==="pending");
+  check(current&&project&&row.project===projectId&&row.state===(purpose==="create"?"pending":"planning"));
   const selected=executionSettings.map(saved=>({saved,choice:{configurationHash:current.hash,projectId,source:saved.source}}))
     .find(({choice})=>createHash("sha256").update(JSON.stringify(choice)).digest("hex")===selectionId);
   check(selected);
@@ -42,6 +42,26 @@ export async function prepareDevelopmentPlan(configuration:LocalProjectConfigura
     references:refs.sources.map(({id,version,sha256})=>({id,version,sha256}))};
   readTaskPlannerProposal({profile_id:project.executionId,task:{...facts,allowedPaths,maxAttempts,timeLimitMinutes,implementationPlan:["pending"]}});
   return {facts,choice:selected.choice,model:profile.model,effort:String(profile.parameters.effort)};
+}
+
+export async function stoppedDispatch(connectionRoot:string,id:string) {
+  z.string().uuid().parse(id);
+  const base=join(connectionRoot,"tmp","plan-"+id);
+  const read=async(name:string)=>{
+    const path=join(base,name),info=await lstat(path);
+    check(info.isFile()&&info.nlink===1&&info.size<=16384);
+    return readFile(path);
+  };
+  const marker=await read("dispatch.json");
+  const publicKey=(await read("dispatch-public-key.txt")).toString("utf8");
+  const snapshot=await readProcessTreeExitSnapshot(join(base,"job"),JSON.parse(marker.toString("utf8")).identity);
+  check(snapshot);
+  const observed=await lstat(join(base,"observation.json")).catch(error=>{
+    if(error.code!=="ENOENT")throw error;
+    return null;
+  });
+  check(!observed);
+  return {marker,publicKey,exit:snapshot.bytes};
 }
 
 export async function dispatchOfficialPlan(subscription:CodexSubscriptionConnection,executable:string,connectionRoot:string,

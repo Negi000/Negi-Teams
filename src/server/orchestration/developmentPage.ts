@@ -395,6 +395,13 @@ function requestForm(catalog,authority){
       manage(submit,'create',{version:1,op:'submitDevelopment',operation:'plan',executionBudgetMicros:0,
         revision:1,confirm:true,requestId,project:select.value,...text},authority);
   };
+  return row=>{
+    if(Object.values(fields).some(field=>field.value)&&!confirm('入力中の下書きを置き換えますか？'))return;
+    select.value=row.project;
+    for(const [key,field] of Object.entries(fields))field.value=row[key];
+    panel.open=true;
+    fields.goal.focus();
+  };
 }
 function offerPanel(box,r,peer,authority){
   if(!r.generation || peer?.mode!=='send' || peer.project!==r.project || r.transfer?.verified?.acceptedAt)return;
@@ -593,10 +600,11 @@ async function load(){
       if(dirtyCheckout)add(main,'p','署名付き計画　'+plan.requestId);
       else officialPanel(plan);
     }
+    let copyRequest;
     if(canCreate&&catalog?.projects?.length){
       if(catalog.unavailableReason==='subscription-held')
         add(main,'p','Codexの接続を確認できません。依頼は保存できます。接続後に画面を更新し、「計画作成を依頼」を押してください。自動では送信されません。');
-      requestForm(catalog,authority);
+      copyRequest=requestForm(catalog,authority);
     }
     if(destination)destinationPanel(destination);
     else if(peer?.mode==='receive'){
@@ -629,6 +637,28 @@ async function load(){
       offerPanel(box,r,peer,authority);
       if(r.transfer)handoff(box,r,authority,transferReceipts,dirtyCheckout);
       if(dirtyCheckout)continue;
+      const head=catalog?.projects.find(p=>p.id===r.project)?.latestRequestId;
+      const localPlan=authority&&officialProject===r.project&&r.agent==='端末管理者';
+      if(localPlan&&r.state==='planning'&&r.phase==='needs-reconciliation'&&head===r.planningId){
+        add(box,'p','応答を回収できない場合は、署名付きの送信予約と正常終了を確認して、この計画を打ち切れます。');
+        const stop=add(box,'button','送信の有無が不明なまま計画を打ち切る');
+        stop.onclick=async()=>{
+          if(!confirm('計画 '+r.planningId+' を打ち切りますか？ 元に戻せません。モデルに届いた可能性があります。記録は残り、新たな送信は行いません。'))return;
+          stop.disabled=true;
+          try{
+            const response=await fetch(api+'/discontinue',{method:'POST',
+              headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
+              body:JSON.stringify({taskId:r.taskId,requestId:r.planningId,confirm:'stop-with-delivery-unknown'})});
+            if(!response.ok)throw Error();
+          }catch{alert('打ち切りを確認できません。応答記録と終了状態を確認してください。再送はしていません。');}
+          await load();
+        };
+      }
+      if(localPlan&&r.phase==='interrupted'&&head===r.planningId){
+        add(box,'p','送信の有無は不明です。続ける場合は内容を確認して新しい依頼を登録してください。');
+        if(copyRequest&&!rows.some(other=>other.project===r.project&&other.state==='pending'))
+          add(box,'button','新しい依頼の下書きにコピー').onclick=()=>copyRequest(r);
+      }
       if(r.state==='planning' && missing.includes(r.planningId)){
         const close=add(box,'button','受付記録がない計画IDを終了');
         close.onclick=async()=>{
@@ -654,7 +684,13 @@ async function load(){
       if(!authority||!catalog?.available||!choices?.length){add(box,'p','この案件の計画担当を利用できません。');continue;}
       const select=add(box,'select','');select.setAttribute('aria-label','計画担当');
       for(const c of choices)add(select,'option',[c.role,c.model,c.effort,'設定版'+c.version].join(' ／ ')).value=c.id;
-      const official=officialProject===r.project&&!catalog.projects.find(p=>p.id===r.project)?.latestRequestId;
+      const previousRequestId=localPlan&&head&&rows.some(old=>old.project===r.project&&old.planningId===head&&
+        old.agent==='端末管理者'&&old.state==='closed'&&old.phase==='interrupted')?head:undefined;
+      if(localPlan&&head&&rows.some(old=>old.planningId===head&&old.phase==='needs-reconciliation')){
+        add(box,'p','前の計画が要照合です。新しい依頼は送信していません。');continue;
+      }
+      const official=officialProject===r.project&&(!head||!!previousRequestId);
+      if(previousRequestId)add(box,'p','前の計画 '+previousRequestId+' は中断しました。新しい依頼として利用枠を消費します。');
       if(official)add(box,'p','公式Codex App Serverを使用します。ChatGPTの利用枠で依頼内容と登録済みの作業条件を送信します。実行には別途承認が必要です。');
       const button=add(box,'button',official?'公式Codexに計画作成を依頼':'計画作成を依頼');
       button.onclick=async()=>{
@@ -662,7 +698,7 @@ async function load(){
         button.disabled=true;
         try{
           const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json','X-Negi-Planning-Authority':authority},
-            body:JSON.stringify({taskId:r.taskId,project:r.project,revision:r.revision,selectionId:select.value,...(official?{official:true}:{})})});
+            body:JSON.stringify({taskId:r.taskId,project:r.project,revision:r.revision,selectionId:select.value,...(official?{official:true,previousRequestId}:{})})});
           if(!response.ok)throw Error();
         }catch{alert('計画の受付を確認できません。状態を更新し、計画IDを照合してください。');}
         await load();
