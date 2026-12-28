@@ -428,3 +428,42 @@ test("offline official history exposes only matching accepted transfers without 
   matched=true;valid=false;assert.equal(await read(),undefined);
   assert.equal((await fetch(url+"/accept",{headers,method:"POST"})).status,503);
 });
+
+test("official successor checks the applied local predecessor before reserving a new request",async t=>{
+  const taskId=randomUUID(),previousRequestId=randomUUID(),requestId=randomUUID(),selectionId="b".repeat(64);
+  const project="negi-navi",authority="a".repeat(64);
+  let applied=false,claims=0,sends=0;
+  const old={state:"closed",phase:"completed",epoch:"local-owner",project,authority};
+  const row={taskId,project,revision:1,agent:"端末管理者",state:"pending"};
+  const store={
+    executionSource:(id:string)=>id===previousRequestId?old:undefined,
+    listDevelopment:()=>[row],
+    claimDevelopment(){claims++;return {requestId,projectId:project}},
+    recordDevelopment(){},recordPlanningStage(){}
+  };
+  const service={authorityId:async()=>authority,catalog:async()=>({available:false,unavailableReason:"runtime-held",
+    projects:[{id:project,latestRequestId:previousRequestId,choices:[{id:selectionId,handoffRequired:false}]}]})};
+  const planning={project,ready:()=>true,canFollow:async(p:string,id:string)=>applied&&p===project&&id===previousRequestId,
+    async prepare(_:unknown,selection:string,owner:string,prior:string){
+      assert.deepEqual([selection,owner,prior],[selectionId,authority,previousRequestId]);
+      return async()=>{sends++;return {projectId:project,requestId,phase:"completed"}};
+    }};
+  const handler=createTask3PlanningHttp(service as never,{token:"trial"},undefined,undefined,undefined,undefined,
+    ()=>store as never,undefined,undefined,{official:{planning} as never});
+  const server=createServer((req,res)=>handler(req,res,new URL(req.url!,"http://localhost")));
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.close()});
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const origin="http://127.0.0.1:"+address.port;
+  const submit=()=>fetch(origin+"/api/planning/development",{method:"POST",headers:{
+    Cookie:"ebi_auth=trial",Origin:origin,"X-Negi-Planning-Authority":authority,"Content-Type":"application/json"},
+    body:JSON.stringify({taskId,project,revision:1,selectionId,official:true,previousRequestId})});
+  assert.equal((await submit()).status,409);
+  applied=true;
+  old.epoch="another-owner";
+  assert.equal((await submit()).status,409);
+  old.epoch="local-owner";
+  assert.deepEqual([claims,sends],[0,0]);
+  assert.equal((await submit()).status,200);
+  assert.deepEqual([claims,sends],[1,1]);
+});
