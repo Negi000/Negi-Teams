@@ -886,3 +886,122 @@ test("only paired startup inspections share settled Task3 evidence on an unchang
     assert.equal(seen.size,2,mode);
   }
 }));
+
+test("restart authenticates the prefix, revisits paused workflows and new events, and never authorizes dispatch",async()=>fixture(async root=>{
+  const {Participants}=await import("../src/server/participants/store.ts");
+  const {HumanReviewProofStore}=await import("../src/server/orchestration/humanReviewProof.ts");
+  const {StartupCheckpoint}=await import("../src/server/orchestration/startupCheckpoint.ts");
+  const {currentStartupCheckpoint}=await import("../src/server/orchestration/scheduler.ts");
+  const key=await HumanReviewProofStore.open(join(root,"proofs"));
+  const path=join(root,"scheduler.jsonl"), db=join(root,"participants.sqlite");
+  const first=task3Work(join(root,"checkout"));
+  const work=(n:string)=>({...first,id:first.id.slice(0,-1)+n,requestId:first.requestId.slice(0,-1)+n});
+  const paused=work("2"), live=work("3");
+  const settled=(w:Task3ScheduledWork)=>[
+    task3SchedulerEvent(w,"submit-"+w.id,at,{type:"submit",work:w}),
+    task3SchedulerEvent(w,"claim-"+w.id,at,{type:"claim",workId:w.id}),
+    task3SchedulerEvent(w,"finish-"+w.id,at,{type:"settle",workId:w.id,outcome:"verified",evidenceRef:"fixture",actualCostUsd:null})];
+  const encode=(events:unknown[])=>events.map(e=>JSON.stringify(e)).join("\n")+"\n";
+  const prefix=encode([configureEvent(),...settled(first),...settled(paused),
+    task3SchedulerEvent(live,"submit-live",at,{type:"submit",work:live})]);
+  await writeFile(path,prefix);
+  const seen=new Set<string>();
+  const run=async (context="boot", fail="", plain=false)=>{
+    const store=new Participants(db);
+    seen.clear();
+    try {
+      const counts=calls();
+      const source=new FileScheduler(path).usingTask3Step(async ({work})=>{
+        seen.add(work.id);
+        currentStartupCheckpoint()?.workflow(work.requestId,work.id===paused.id?[work.stepId,"edit"]:[work.stepId]);
+        return fail!==work.id;
+      },read=>read(),{independentTasks:true});
+      const guard=journal(counts);
+      if (fail==="inventory") guard.audit=async()=>{throw Error("inventory held");};
+      let snapshot:unknown;
+      const scheduler=new FileScheduler(path,{task3Source:source}).usingJournal(guard);
+      const inspect=async()=>{
+        await scheduler.inspectStableState(async state=>{snapshot=state;});
+        if(fail==="after")throw Error("outer admission failed");
+      };
+      if(plain)await inspect();
+      else await startupInspections()(inspect,new StartupCheckpoint(store,key,context,path));
+      assert.equal(counts.audits,2);
+      assert.equal(counts.appendIntents,0);
+      return {snapshot,marker:store.readStartupCheckpoint()};
+    } finally {store.close();}
+  };
+  await assert.rejects(run("boot","after"),/outer admission failed/);
+  const cold=await run();
+  assert.ok(cold.marker);
+  assert.equal(seen.size,3);
+  assert.deepEqual(await run(),cold);
+  assert.deepEqual([...seen].sort(),[paused.id,live.id]);
+  await assert.rejects(run("boot",live.id),/authority unavailable/);
+  await assert.rejects(run("boot",first.id,true),/authority unavailable/);
+  const extra=work("4");
+  const extended=prefix+encode([...settled(extra)]);
+  await writeFile(path,extended);
+  await assert.rejects(run("boot","inventory"),/inventory held/);
+  const next=await run();
+  assert.deepEqual([...seen].sort(),[paused.id,live.id,extra.id]);
+  assert.notEqual(next.marker,cold.marker);
+  assert.deepEqual(await run(),next);
+  assert.equal(seen.size,2);
+  assert.deepEqual((await run("boot","",true)).snapshot,next.snapshot);
+  assert.equal(seen.size,4);
+  const store=new Participants(db);
+  const altered=JSON.parse(next.marker!);
+  altered.body=altered.body.replace(paused.requestId,"other");
+  store.saveStartupCheckpoint(JSON.stringify(altered));
+  store.close();
+  await run();
+  assert.equal(seen.size,4);
+  await run("changed-settings");
+  assert.equal(seen.size,4);
+  await writeFile(path,prefix);
+  await assert.rejects(run("changed-settings",first.id),/authority unavailable/);
+  await writeFile(path,extended.replace("fixture","another"));
+  await assert.rejects(run("changed-settings",first.id),/authority unavailable/);
+  await writeFile(path,extended+encode([configureEvent()]));
+  await assert.rejects(run("changed-settings"),/duplicate event key/);
+}));
+
+test("startup external reads follow pending and appended work as completed history grows",async t=>fixture(async root=>{
+  const {StartupCheckpoint}=await import("../src/server/orchestration/startupCheckpoint.ts");
+  const {HumanReviewProofStore}=await import("../src/server/orchestration/humanReviewProof.ts");
+  const {currentStartupCheckpoint}=await import("../src/server/orchestration/scheduler.ts");
+  const key=await HumanReviewProofStore.open(join(root,"proofs"));
+  const path=join(root,"scheduler.jsonl"), live=task3Work(join(root,"current"));
+  const done=(n:number)=>{
+    const suffix=String(n).padStart(8,"0");
+    const work={...live,id:live.id.slice(0,-8)+suffix,requestId:live.requestId.slice(0,-8)+suffix};
+    return [task3SchedulerEvent(work,"submit-"+n,at,{type:"submit",work}),
+      task3SchedulerEvent(work,"claim-"+n,at,{type:"claim",workId:work.id}),
+      task3SchedulerEvent(work,"settle-"+n,at,{type:"settle",workId:work.id,outcome:"verified",evidenceRef:"ok",actualCostUsd:null})];
+  };
+  for(const count of [10,100,1000]){
+    let marker:string|undefined;
+    const store={readStartupCheckpoint:()=>marker,saveStartupCheckpoint:(value:string)=>{marker=value;}};
+    const run=async()=>{
+      const ids=new Set<string>();
+      const source=new FileScheduler(path).usingTask3Step(async({work})=>{
+        ids.add(work.requestId);
+        currentStartupCheckpoint()?.workflow(work.requestId,[work.stepId]);
+        return true;
+      },read=>read(),{independentTasks:true});
+      const scheduler=new FileScheduler(path,{task3Source:source}).usingJournal(journal(calls()));
+      await startupInspections()(()=>scheduler.inspectStableState(async()=>{}),new StartupCheckpoint(store,key,"boot",path));
+      return ids.size;
+    };
+    const encode=(events:unknown[])=>events.map(e=>JSON.stringify(e)).join("\n")+"\n";
+    const data=encode([configureEvent(),...Array.from({length:count},(_,i)=>done(i+2)).flat(),
+      task3SchedulerEvent(live,"pending",at,{type:"submit",work:live})]);
+    await writeFile(path,data);
+    const cold=await run(),warm=await run();
+    await writeFile(path,data+encode(done(count+2)));
+    const appended=await run();
+    assert.deepEqual([cold,warm,appended],[count+1,1,2]);
+    t.diagnostic(JSON.stringify({count,cold,warm,appended}));
+  }
+}));

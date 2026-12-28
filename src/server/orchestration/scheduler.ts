@@ -1,5 +1,6 @@
 // Phase 4: one durable admission point for registered local work.
 // This does not start a model, grant filesystem access, or enforce an OS sandbox.
+import type { StartupCheckpoint } from "./startupCheckpoint.ts";
 import { startupStageBatchSize } from "./task3StageBatch.ts";
 import { randomUUID } from "node:crypto";
 import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
@@ -890,27 +891,36 @@ function applySchedulerEvent(state: SchedulerSnapshot | null, event: SchedulerEv
 }
 
 const capacityTrace = new TaskExecutionTrace();
+type ReusableEvidence = (work: Task3ScheduledWork) => boolean;
 type Task3Baseline = Pick<SchedulerRead, "bytes" | "stamp" | "parentIdentity"> & { completed: ReadonlySet<string> };
 type RunningTask3Baseline = Task3Baseline & { workId: string; key: string };
 
 // Only the two pre-service startup inspections share a completed-work baseline.
 // The second still replays the journal and inspects live capacity under the writer lock.
 type StartupEvidence = Task3Baseline & { authority: Task3SchedulerRegistration };
-type StartupPass = { previous?: StartupEvidence; captured?: StartupEvidence; active: boolean };
+type StartupPass = { checkpoint?: StartupCheckpoint; previous?: StartupEvidence; captured?: StartupEvidence; active: boolean };
 const startupPass = new AsyncLocalStorage<StartupPass>();
+export function currentStartupCheckpoint() {
+  const pass = startupPass.getStore();
+  return pass?.active ? pass.checkpoint : undefined;
+}
 export function startupInspections() {
   let saved: StartupEvidence | undefined;
   let calls = 0;
-  return async (inspect: () => Promise<void>) => {
+  return async (inspect: () => Promise<void>, checkpoint?: StartupCheckpoint) => {
     const first = ++calls === 1;
-    const pass: StartupPass = { active: true, previous: calls === 2 ? saved : undefined };
+    const pass: StartupPass = { active: true, checkpoint:first ? checkpoint : undefined, previous: calls === 2 ? saved : undefined };
     saved = undefined;
     try {
       await startupPass.run(pass, inspect);
-      if (first && calls === 1) saved = pass.captured;
+      if (first && calls === 1) {
+        saved = pass.captured;
+        if (saved) await checkpoint?.publish();
+      }
     } finally {
       pass.active = false;
       pass.previous = pass.captured = undefined;
+      pass.checkpoint = undefined;
     }
   };
 }
@@ -1177,9 +1187,10 @@ export class FileScheduler {
         const current = await this.readChecked(async state => {
           await inspect(state);
           inspected = true;
-        }, true, auditAfterAuthority, journal, prior);
+        }, true, auditAfterAuthority, journal, prior ?? (pass?.active ? pass.checkpoint : undefined));
         if (pass?.active && inspected && current.state) {
           const { bytes, stamp, parentIdentity } = current;
+          pass.checkpoint?.stage(this.registeredPath,current,current.state);
           pass.captured = { bytes, stamp, parentIdentity, authority: this.task3Registration,
             completed: completedOtherWork(current.state) };
         }
@@ -1316,12 +1327,17 @@ export class FileScheduler {
     return { bytes: data, stamp, parentIdentity };
   }
 
-  private async capture(collectClosingChecks = false, auditReplay?: SchedulerJournal["auditReplay"], independentTasks = false, baseline?: Task3Baseline): Promise<SchedulerRead & { closingChecks?: Task3StepReview[] }> {
+  private async capture(collectClosingChecks = false, auditReplay?: SchedulerJournal["auditReplay"], independentTasks = false, baseline?: Task3Baseline | StartupCheckpoint): Promise<SchedulerRead & { closingChecks?: Task3StepReview[] }> {
     const captured = await this.captureBytes();
     // Only immutable, previously settled work on the identical physical log
     // can avoid reopening unrelated external files during a selected status read or admission.
-    const settledIds = baseline && captured.bytes === baseline.bytes && same(captured.stamp, baseline.stamp) &&
-      captured.parentIdentity === baseline.parentIdentity ? baseline.completed : undefined;
+    let reusable: ReusableEvidence | undefined;
+    if (baseline && "reusable" in baseline) {
+      reusable = await baseline.reusable(this.registeredPath,captured);
+    } else if (baseline && captured.bytes === baseline.bytes && same(captured.stamp, baseline.stamp) &&
+        captured.parentIdentity === baseline.parentIdentity) {
+      reusable = work => baseline.completed.has(work.id);
+    }
     let replayed;
     if (auditReplay) {
       let open = true;
@@ -1329,7 +1345,7 @@ export class FileScheduler {
       try {
         await auditReplay({ path: this.registeredPath, bytes: captured.bytes }, () => {
           reject(open && !pending, "scheduler audit replay callback repeated or expired");
-          pending = this.replay(captured.bytes, collectClosingChecks, independentTasks, settledIds);
+          pending = this.replay(captured.bytes, collectClosingChecks, independentTasks, reusable);
           const completed = pending.then(() => {});
           void completed.catch(() => {});
           return completed;
@@ -1340,12 +1356,12 @@ export class FileScheduler {
         if (pending) await pending;
         throw error;
       } finally { open = false; }
-    } else replayed = await this.replay(captured.bytes, collectClosingChecks, independentTasks, settledIds);
+    } else replayed = await this.replay(captured.bytes, collectClosingChecks, independentTasks, reusable);
     this.assertPath();
     return { ...replayed, ...captured };
   }
 
-  private async replay(data: string, collectClosingChecks = false, independentTasks = false, completed?: ReadonlySet<string>) {
+  private async replay(data: string, collectClosingChecks = false, independentTasks = false, reusable?: ReusableEvidence) {
     reject(!data || data.endsWith("\n"), "incomplete event log tail");
     let state: SchedulerSnapshot | null = null;
     let index = indexReplay([]);
@@ -1363,7 +1379,7 @@ export class FileScheduler {
       if (hasTask3EventMarker(event)) {
         const before = this.captureTask3Context(event, state, index.entries);
         state = applySchedulerEvent(state, event, index);
-        await this.checkTask3(event, before, closingChecks, deferred, completed);
+        await this.checkTask3(event, before, closingChecks, deferred, reusable);
         if (deferred && deferred.length >= 64) await this.verifyTaskGroups(deferred);
       } else if (hasVersionedEventMarker(event) && (event.action?.type === "revalidate" ||
         event.action?.type === "abandon_revision_candidate" || this.correctionRestoreTarget(event, state, index.entries))) {
@@ -1419,7 +1435,7 @@ export class FileScheduler {
   }
 
   private async checkTask3(event: SchedulerEvent, context: Task3VerificationContext, closingChecks?: Task3StepReview[],
-    deferred?: Task3StepReview[], completed?: ReadonlySet<string>): Promise<void> {
+    deferred?: Task3StepReview[], reusable?: ReusableEvidence): Promise<void> {
     if (!hasTask3EventMarker(event)) return;
     reject(Boolean(this.journal && this.hasTask3Verifier), "Task3 scheduler replay requires its original verifier and journal");
     validateTask3SchedulerEvent(event);
@@ -1430,7 +1446,7 @@ export class FileScheduler {
     const task3Work = work as Task3ScheduledWork;
     reject(matchingTask3Binding(event.taskBinding, task3BindingOf(task3Work)), "Task3 scheduler event binding differs from registered work");
     if ("entry" in context) {
-      if (completed?.has(task3Work.id)) return;
+      if (reusable?.(task3Work)) return;
       const review = { path: this.registeredPath, event, work: task3Work,
         previous: entry ? { status: entry.status, claimKey: entry.claimKey } : null };
       if (deferred) deferred.push(review);
@@ -1470,7 +1486,7 @@ export class FileScheduler {
   }
 
   private async readChecked(inspect?: (state: SchedulerSnapshot | null) => Promise<void>, allowOverlap = false,
-    deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline): Promise<SchedulerRead> {
+    deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline | StartupCheckpoint): Promise<SchedulerRead> {
     this.assertOutsideRead();
     this.#statusBaseline = undefined;
     const scopeHook = this.task3Registration.readScope;
@@ -1508,7 +1524,7 @@ export class FileScheduler {
   }
 
   private async readUnscoped(inspect?: (state: SchedulerSnapshot | null) => Promise<void>, allowOverlap = false,
-    deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline): Promise<SchedulerRead> {
+    deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline | StartupCheckpoint): Promise<SchedulerRead> {
     // Finish the opening native audit before inspection. The independent
     // closing audit below still brackets any changes made during inspection.
     const auditReplay = allowOverlap && this.task3Registration.stepVerifier ? journal?.auditReplay : undefined;

@@ -107,6 +107,8 @@ import { readSetupTask3Catalogs } from "./orchestration/setupTask3Catalogs.ts";
 import { createProjectSetupHttp } from "./orchestration/projectSetupHttp.ts";
 import { createResidentDiagnosticHttp } from "./orchestration/residentDiagnosticHttp.ts";
 import { startConfirmedSetupMaster, projectSetupMasterStartupMessage, residentToolIsolationHeld, officialApprovalAvailable } from "./orchestration/projectSetupStartup.ts";
+import { createHash } from "node:crypto";
+import { StartupCheckpoint } from "./orchestration/startupCheckpoint.ts";
 import { startupInspections } from "./orchestration/scheduler.ts";
 import { LocalStorageConsole } from "./orchestration/storageConsole.ts";
 import { startupHoldMessage, taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
@@ -260,11 +262,14 @@ const readServiceConfig=async(path:string,limit=256_000)=>{
   const bytes=await readFile(path);if(bytes.length>limit)throw Error("Service config exceeds local size limit");
   return JSON.parse(bytes.toString("utf8")) as unknown;
 };
+let officialConfigDigest = "";
 let officialReview:Awaited<ReturnType<typeof import("./orchestration/task3OfficialReview.ts").openOfficialReview>>|undefined;
 if(process.env.NEGI_T3_OFFICIAL_REVIEW){
   try{
     const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
-    officialReview=await openOfficialReview(await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW),
+    const config = await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW);
+    officialConfigDigest = createHash("sha256").update(JSON.stringify(config)).digest("hex");
+    officialReview=await openOfficialReview(config,
       process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
       process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?sameSetup=>officialApprovalAvailable({
         shuttingDown,storageHeld:task3StorageHeld(),legacyHeld:executionHeld(),sameSetup,residentIsolationHeld,
@@ -341,9 +346,13 @@ try{
       versionedStartup=await startupTrace.measure("versioned-open",()=>openVersionedTaskStartup({official:officialReview?.history,configuration:projectConfiguration!,bootHash:bootConfiguration!.hash,trace:startupTrace,
         registration,openReviews:()=>LocalReviewService.open(setupStartup!.reviews),
         reviewProofDirectory:setupStartup!.reviews.storageRoot,
-        admitStorage:async participants=>{
-          storageConsole=new LocalStorageConsole({...registration,masterId:"negi-master"},storageHost,participants);
-          await inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout));
+        admitStorage:async history=>{
+          storageConsole=new LocalStorageConsole({...registration,masterId:"negi-master"},storageHost,history);
+          const checkpoint = participants && history.task3Authority && (!process.env.NEGI_T3_OFFICIAL_REVIEW || officialReview)
+            ? new StartupCheckpoint(participants.participantStore,history.task3Authority.registrations,
+              JSON.stringify([bootConfiguration!.hash,officialConfigDigest]),registration.schedulerPath)
+            : undefined;
+          await inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout),checkpoint);
         },
         registerRun:(...args)=>{if(!taskService||executionHeld())throw Error("V2 Task registration is held");return taskService.registerVersionedRun(...args)}}));
       reviewService=versionedStartup.reviews;

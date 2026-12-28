@@ -31,6 +31,7 @@ type Member = Grant & {
 const schema = `
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=2000;
+CREATE TABLE IF NOT EXISTS startupCheckpoint(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS members(
   project TEXT, agent TEXT, epoch TEXT UNIQUE, secret TEXT UNIQUE, access TEXT, capabilities TEXT,
   expiresAt INTEGER, state TEXT, revoked INTEGER DEFAULT 0, seen INTEGER DEFAULT 0,
@@ -92,6 +93,13 @@ export class Participants {
     this.db.exec(`INSERT OR IGNORE INTO chatJoins
       SELECT epoch,(SELECT COALESCE(MAX(seq),0) FROM chatMessages)
       FROM members WHERE state IN ('active','away') AND revoked=0`);
+  }
+  readStartupCheckpoint(): string | undefined {
+    const row = this.db.prepare("SELECT value FROM startupCheckpoint WHERE id=1 AND length(value)<=600000").get();
+    return typeof row?.value === "string" ? row.value : undefined;
+  }
+  saveStartupCheckpoint(value: string) {
+    this.db.prepare("INSERT OR REPLACE INTO startupCheckpoint(id,value) VALUES(1,?)").run(value);
   }
   close() {
     this.db.close();

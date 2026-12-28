@@ -7,7 +7,7 @@ import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join, resolve } from "node:path";
 import type { Task3ExecutionAuthority, Task3RegistrationDisplay } from "./task3ExecutionAuthority.ts";
-import { FileScheduler, verifyIndependentTask3Reads, type Task3SchedulerStepVerifier, type Task3SchedulerReadScope } from "./scheduler.ts";
+import { FileScheduler, currentStartupCheckpoint, verifyIndependentTask3Reads, type Task3SchedulerStepVerifier, type Task3SchedulerReadScope } from "./scheduler.ts";
 import { matchesTask3RecordedWork, task3ScheduledWork, task3SchedulerEvent, isTask3ScheduledWork, task3SharedSchedulerIntent, task3SharedWorkAnchor,
   type Task3ScheduledWork } from "./task3SchedulerWork.ts";
 import { canonicalTaskBindingHash as hash, canonicalTaskBindingJson as json } from "./taskModelBinding.ts";
@@ -185,12 +185,20 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
       statusOpening.available = false;
     }
     const registrations = new Map<string, Promise<Task3Registration>>();
+    const checkpoint = currentStartupCheckpoint();
     const shared: Omit<OriginalReadScope, "active" | "observe"> = { authority: this.authority, statusOpening, registrations,
       completed: new Map(), terminals: new Map(), works: new Map(), pending: new Set<Promise<unknown>>() };
     try {
       return await withStageBatch(() => withRegistrationHistory(async observe => {
         const scope: OriginalReadScope = { ...shared, active: true, observe };
-        try { return await originalReads.run(scope, read); }
+        try {
+          // Even when every work item was settled, pin the original physical ledger.
+          if (checkpoint) {
+            scope.binding = this.binding(false);
+            check(await scope.binding, "original shared scheduler binding unavailable");
+          }
+          return await originalReads.run(scope, read);
+        }
         finally {
           scope.active = false;
           await Promise.allSettled([...scope.pending]);
@@ -204,6 +212,7 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
           else {
             const registration = await opening;
             await observe(() => this.confirmRegistration(id, registration));
+            checkpoint?.workflow(id,registration.config.assignment.workflow.steps.map(step=>step.id));
           }
         })));
       const closingCompleted: CompletedReads = new Map();
@@ -213,7 +222,7 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
           const closing = await this.readReplayTerminal(config, stepId, reconciled, closingCompleted);
           check(json(opening) === json(closing), "original signed terminal changed during scheduler read");
         });
-      if (shared.works.size) {
+      if (shared.works.size || checkpoint) {
         await verifyIndependentTask3Reads(shared.works.values(), entry => entry.work.requestId,
           ({ config, work }) => this.verifyAnchorFile(config, work, false));
         check(await this.binding(false), "original shared scheduler binding unavailable");

@@ -98,7 +98,7 @@ export async function openVersionedTaskStartup(options: {
   configuration: LocalProjectConfiguration; bootHash: string; official?:import("./task3PreparationInputs.ts").OfficialHistory;
   registration: TaskStorageRegistration; openReviews: () => Promise<LocalReviewService>;
   reviewProofDirectory: string;
-  admitStorage: (participants: SchedulerRecoveryParticipants) => Promise<void>;
+  admitStorage: (participants: SchedulerRecoveryParticipants & { task3Authority: Task3ExecutionAuthority | null }) => Promise<void>;
   registerRun: LocalTaskService["registerVersionedRun"];
   trace?: StartupTrace;
 }) {
