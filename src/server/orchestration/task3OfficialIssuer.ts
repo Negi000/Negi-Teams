@@ -35,7 +35,15 @@ const stopCase="task3-official-discontinued-v1";
 const pinCase="task3-official-key-v1", planCase="task3-official-plan-v1";
 export class Task3OfficialIssuer {
   constructor(private readonly configuration:Configuration, private readonly requests:Requests,
-    private readonly proofs:HumanReviewProofStore) {}
+    private readonly proofs:HumanReviewProofStore,
+    private readonly applied?:(project:string,id:string,receipt:string)=>Promise<boolean>) {}
+
+  async canFollow(projectId:string,requestId:string) {
+    if(await this.discontinued(projectId,requestId))return true;
+    if(!this.applied)return false;
+    const plan=await this.read(projectId,requestId);
+    return this.applied(projectId,requestId,plan.receiptSha256);
+  }
 
   private async record(requestId:string, kind:string, payload?:string) {
     check(planningRequestId.test(requestId));
@@ -88,7 +96,7 @@ export class Task3OfficialIssuer {
     const intent=structuredClone(raw), facts=structuredClone(supplied);
     const {requestId,choice:{projectId}}=intent;
     check(intent.schema==="negi-task3-planning-intent/2" && (intent.previousRequestId===null ||
-      (intent.previousRequestId!==requestId && await this.discontinued(projectId,intent.previousRequestId))));
+      (intent.previousRequestId!==requestId && await this.canFollow(projectId,intent.previousRequestId))));
     const signer=createOfficialObservationSigner();
     check(await this.requests.claim(intent));
     const args=[this.configuration,this.requests,projectId,requestId,facts] as const;

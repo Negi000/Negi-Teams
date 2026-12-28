@@ -142,7 +142,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       if(!planner||catalog.unavailableReason!=="runtime-held"||!planner.ready())return catalog;
       const projects=catalog.projects.filter(p=>p.id===planner.project);
       const head=projects[0]?.latestRequestId;
-      if(head&&!await planner.discontinued(planner.project,head))return catalog;
+      if(head&&!await planner.canFollow(planner.project,head))return catalog;
       return projects.length?{available:true,unavailableReason:null,projects}:catalog;
     }
     if(url.pathname===root+"/development/discontinue"){
@@ -329,7 +329,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!row)throw Error("Request changed");
             if(pin.previousRequestId){
               const old=store.executionSource(pin.previousRequestId);
-              if(!old||old.project!==pin.project||old.authority!==authority||old.phase!=="interrupted"||
+              if(!old||old.project!==pin.project||old.authority!==authority||(old.phase!=="interrupted"&&old.phase!=="completed")||
                 old.state!=="closed"||old.epoch!=="local-owner"||row.agent!=="端末管理者")throw Error();
             }
             send=await official.planning.prepare(row,pin.selectionId,authority,pin.previousRequestId??null);

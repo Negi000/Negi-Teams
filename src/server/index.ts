@@ -271,6 +271,7 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
         task3Ready:!!task3Startup && task3Execution?.readyForOfficialApproval===true
       }):undefined,
       projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup,
+        applied:async(project,id,receipt)=>await task3Execution?.appliedOfficialPlan(project,id,receipt)===true,
         planner:codexSubscription && process.env.NEGI_CODEX_CONNECTION_ROOT?{
           subscription:codexSubscription,connectionRoot:process.env.NEGI_CODEX_CONNECTION_ROOT,
           available:()=>!!task3Startup&&!task3StorageHeld()&&!shuttingDown}:undefined}:undefined);

@@ -97,6 +97,18 @@ export class Task3ExecutionHost {
   }
   // Only a readiness check. Approval, registration and start each need their own consent.
   get readyForOfficialApproval() { return this.startHold() === undefined; }
+  // A plan alone is not a completed execution. Bind its signed receipt to
+  // the registration and the final, non-reverted application of this run.
+  async appliedOfficialPlan(project:string,id:string,receipt:string) {
+    if(!this.readyForOfficialApproval)return false;
+    const {config}=await this.authority.readRegistration(id);
+    const {planner,projectId}=config.assignment;
+    if(projectId!==project || !("kind" in planner) || planner.kind!=="official-plan" ||
+      planner.requestId!==id || planner.receiptSha256!==receipt)return false;
+    const identity={runId:config.runId,configSha256:config.configSha256,bindingHash:config.assignment.hash};
+    const state=await readApplicationAction(this.authority.registrations,identity,id,false);
+    return this.readyForOfficialApproval && state.application.status==="applied" && state.undo.status==="not_requested";
+  }
   get readOnly() { return this.connection === null; }
   currentOperation() {
     if (this.closed) return undefined;

@@ -689,12 +689,15 @@ async function load(){
       const select=add(box,'select','');select.setAttribute('aria-label','計画担当');
       for(const c of choices)add(select,'option',[c.role,c.model,c.effort,'設定版'+c.version].join(' ／ ')).value=c.id;
       const previousRequestId=localPlan&&head&&rows.some(old=>old.project===r.project&&old.planningId===head&&
-        old.agent==='端末管理者'&&old.state==='closed'&&old.phase==='interrupted')?head:undefined;
+        old.agent==='端末管理者'&&old.state==='closed'&&(old.phase==='interrupted'||
+          (old.phase==='completed'&&plans?.some(p=>p.requestId===head&&p.projectId===r.project))))?head:undefined;
       if(localPlan&&head&&rows.some(old=>old.planningId===head&&old.phase==='needs-reconciliation')){
         add(box,'p','前の計画が要照合です。新しい依頼は送信していません。');continue;
       }
       const official=officialProject===r.project&&(!head||!!previousRequestId);
-      if(previousRequestId)add(box,'p','前の計画 '+previousRequestId+' は中断しました。新しい依頼として利用枠を消費します。');
+      if(previousRequestId)add(box,'p',rows.some(old=>old.planningId===head&&old.phase==='completed')
+        ?'前の依頼の反映記録を確認して、新しい依頼として利用枠を消費します。'
+        :'前の計画 '+previousRequestId+' は中断しました。新しい依頼として利用枠を消費します。');
       if(official)add(box,'p','公式Codex App Serverを使用します。ChatGPTの利用枠で依頼内容と登録済みの作業条件を送信します。実行には別途承認が必要です。');
       const button=add(box,'button',official?'公式Codexに計画作成を依頼':'計画作成を依頼');
       button.onclick=async()=>{

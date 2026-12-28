@@ -205,6 +205,21 @@ Private vault body
     assert.deepEqual(result.proposal,preview.proposal);
     const reopened=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000));
     assert.deepEqual(await reopened.read(projectId,requestId),result);
+    // A signed plan by itself cannot advance the chain. The host must
+    // authenticate the matching, applied, non-reverted execution first.
+    assert.equal(await reopened.canFollow(projectId,requestId),false);
+    let applied=false;
+    const following=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000),
+      async(project,id,receipt)=>{
+        assert.deepEqual([project,id,receipt],[projectId,requestId,result.receiptSha256]);
+        return applied;
+      });
+    assert.equal(await following.canFollow(projectId,requestId),false);
+    applied=true;
+    assert.equal(await following.canFollow(projectId,requestId),true);
+    await assert.rejects(following.canFollow("different",requestId));
+    applied=false;
+    assert.equal(await following.canFollow(projectId,requestId),false);
     const {listOfficialPlans}=await import("../src/server/orchestration/task3OfficialReview.ts");
     const heads=new Map([["unpublished",{requestId:randomUUID()}],[projectId,{requestId}]]);
     let missing=0;

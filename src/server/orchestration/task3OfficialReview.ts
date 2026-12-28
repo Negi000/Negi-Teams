@@ -26,13 +26,15 @@ const approval=prepared.extend({approvalSha256:digest});
 // Only the current request per project may be advanced to a fresh review.
 export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,canApprove?:(sameSetup:boolean)=>boolean,
   runtime?:{configuration:LocalProjectConfiguration;available:()=>boolean;
+    applied?:(project:string,id:string,receipt:string)=>Promise<boolean>;
     planner?:{subscription:CodexSubscriptionConnection;connectionRoot:string;available:()=>boolean}}){
   const config=z.strictObject({setup:path,requests:path,plans:path,planning:planningPolicy.optional()}).parse(raw);
   const project=await LocalProjectConfiguration.openExisting(await LocalProjectSetup.openExisting(config.setup));
   await HumanReviewProofStore.openExisting(config.requests,100_000);
   const requests=await Task3PlanningRequests.open(config.requests);
-  const issuer=new Task3OfficialIssuer(project,requests,await HumanReviewProofStore.openExisting(config.plans,100_000));
   const connected=runtime?.configuration.setup.root===project.setup.root?runtime:undefined;
+  const issuer=new Task3OfficialIssuer(project,requests,await HumanReviewProofStore.openExisting(config.plans,100_000),
+    connected?.applied);
   const approvalReady=()=>canApprove?.(!!connected)===true;
   const history:import("./task3PreparationInputs.ts").OfficialHistory|undefined=connected?
     (preview,history)=>issuer.historicalSource(connected.configuration,preview,history):undefined;
@@ -81,6 +83,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
       ready:()=>process.platform==="win32"&&!!connected?.planner?.available()&&
         connected.planner.subscription.status().selectedAccount?.ready===true,
       discontinued:issuer.discontinued.bind(issuer),
+      canFollow:issuer.canFollow.bind(issuer),
       async discontinue(row:Record<string,unknown>,authority:string){
         const native=connected?.planner,policy=config.planning;
         const requestId=String(row.planningId);
@@ -102,7 +105,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
         if(!native||!policy||process.platform!=="win32"||!native.available()||
           await requests.authorityId()!==authority||
           ((await requests.heads()).get(policy.project)?.requestId??null)!==previousRequestId||
-          (previousRequestId!==null&&!await issuer.discontinued(policy.project,previousRequestId)))
+          (previousRequestId!==null&&!await issuer.canFollow(policy.project,previousRequestId)))
           throw Error("Official planning predecessor unavailable");
         const prepared=await prepareDevelopmentPlan(project,policy,selectionId,row);
         const state=native.subscription.status();
