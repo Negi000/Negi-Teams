@@ -187,8 +187,12 @@ test("standalone inspections use one complete tree listing per boundary and reje
   try {
     await assert.rejects(createTask3StandaloneGit({ ...f.options, entries: f.entries.slice(1) }), /tree differs/);
     await createTask3StandaloneGit(f.options);
-    let listings = 0;
+    let listings = 0, sourceChecks = 0;
     t.mock.method(childProcess, "spawn", ((cmd: string, args: string[], options: Parameters<typeof original>[2]) => {
+      if (cmd === "git" && args.includes("rev-parse") && args.includes(f.baseSha + "^{tree}")) {
+        assert.deepEqual(args.slice(-3), ["--verify", "--end-of-options", f.baseSha + "^{commit}"]);
+        sourceChecks++;
+      }
       if (cmd === "git" && args.includes("ls-tree")) {
         assert.ok(args.includes("-t") && args.includes("-r"));
         listings++;
@@ -200,6 +204,7 @@ test("standalone inspections use one complete tree listing per boundary and reje
     assert.equal(listings, 1);
     await assertTask3StandaloneGitPinsUnchanged(f.repository, f.checkout, f.baseSha, pins);
     assert.equal(listings, 2);
+    assert.equal(sourceChecks, 2);
   } finally {
     t.mock.restoreAll(); syncBuiltinESMExports(); await f.close();
   }

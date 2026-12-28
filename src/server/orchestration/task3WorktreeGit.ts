@@ -184,20 +184,21 @@ function fileIdentity(info: { dev: bigint; ino: bigint; mode: bigint; size: bigi
   return [info.dev, info.ino, info.mode, info.size, info.nlink, info.mtimeNs, info.ctimeNs].map(String).join(":");
 }
 
-async function checkGitRootLocation(root: string, baseSha: string, includeCommon = false) {
+async function checkGitRootLocation(root: string, baseSha: string, extra?: "common" | "tree") {
   validBaseSha(baseSha);
   const args = ["rev-parse", "--show-toplevel", "--is-inside-work-tree"];
-  if (includeCommon) args.push("--path-format=absolute", "--git-common-dir");
+  if (extra === "common") args.push("--path-format=absolute", "--git-common-dir");
+  if (extra === "tree") args.push(baseSha + "^{tree}");
   args.push("--verify", "--end-of-options", baseSha + "^{commit}");
   const lines = gitLines((await runGit(root, args)).stdout,
-    includeCommon ? 4 : 3, "repository top-level or type is invalid");
+    extra ? 4 : 3, "repository top-level or type is invalid");
   const [topLine, inside] = lines;
   const top = resolve(topLine!);
   const actualTop = await realpath(top);
   check(samePath(root, top) && samePath(top, actualTop), "repository top-level differs");
   check(inside === "true", "repository is not a worktree");
   check(lines.at(-1) === baseSha, "base is not the supplied full commit identifier");
-  return includeCommon ? lines[2] : undefined;
+  return extra ? lines[2] : undefined;
 }
 
 async function gitRoot(repository: string, baseSha: string): Promise<string> {
@@ -660,7 +661,7 @@ export interface Task3GitWorktreePins {
 
 async function worktreeSourceLocation(repository: string, baseSha: string) {
   const source = (await canonicalDirectory(repository, "repository must be a canonical directory")).path;
-  const commonLine = await checkGitRootLocation(source, baseSha, true);
+  const commonLine = await checkGitRootLocation(source, baseSha, "common");
   const sourceCommon = (await canonicalDirectory(resolve(commonLine!), "source common directory is invalid")).path;
   return { source, sourceCommon };
 }
@@ -932,11 +933,17 @@ function standaloneConfig(checkout: string, oidLength: number): string {
     (oidLength === 64 ? "[extensions]\n\tobjectFormat = sha256\n" : "");
 }
 
+// Resolve the root tree alongside the commit in each fresh source check.
+async function standaloneSource(repository: string, baseSha: string) {
+  const root = (await canonicalDirectory(repository, "repository must be a canonical directory")).path;
+  const tree = await checkGitRootLocation(root, baseSha, "tree");
+  check(tree && OID_PATTERN.test(tree) && tree.length === baseSha.length, "base tree object format differs");
+  return { root, tree };
+}
+
 // A recursive listing with -t already includes every blob in Git order.
 // Derive the index inputs and object inventory from the same fresh observation.
-async function approvedObjectClosure(repository: string, baseSha: string) {
-  const tree = oneGitLine((await runGit(repository, ["rev-parse", baseSha + "^{tree}"])).stdout, "base tree is invalid");
-  check(OID_PATTERN.test(tree) && tree.length === baseSha.length, "base tree object format differs");
+async function approvedObjectClosure(repository: string, baseSha: string, tree: string) {
   const ids = new Set([baseSha, tree]), trees = new Map([["", tree]]);
   const files: Task3GitTreeEntry[] = [];
   const seen = new Set<string>();
@@ -1038,7 +1045,7 @@ async function captureStandaloneMetadata(checkout: string, baseSha: string) {
 }
 
 export async function captureTask3StandaloneGit(repository: string, checkout: string, baseSha: string): Promise<Task3StandaloneGitPins> {
-  const source = await gitRoot(repository, baseSha), target = (await canonicalDirectory(checkout, "standalone checkout is invalid")).path;
+  const { root: source, tree } = await standaloneSource(repository, baseSha), target = (await canonicalDirectory(checkout, "standalone checkout is invalid")).path;
   check(resolve(checkout) === target && disjoint(source, target), "standalone checkout is aliased or overlaps source");
   // Validate exact local configuration and all metadata before invoking Git.
   const opening = await captureStandaloneMetadata(target, baseSha);
@@ -1047,11 +1054,19 @@ export async function captureTask3StandaloneGit(repository: string, checkout: st
     6, "standalone Git identity is invalid");
   check(samePath(top!, target) && samePath(common!, join(target, ".git")) && samePath(git!, join(target, ".git")) &&
     head === baseSha && branch === "HEAD" && shallow === "true", "standalone Git identity differs");
-  const expected = await approvedObjectClosure(source, baseSha);
+  // The source inventory and the isolated pack are independent. Drain both
+  // Git children before returning an error or closing the metadata checks.
+  const [base, pack] = await Promise.allSettled([
+    approvedObjectClosure(source, baseSha, tree),
+    runGit(target, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+      { maxStdout: (2 * MAX_TREE_ENTRIES + 2) * 66 }),
+  ]);
+  if (base.status === "rejected") throw base.reason;
+  if (pack.status === "rejected") throw pack.reason;
+  const expected = base.value;
   const indexPin = opening.files.find(row => row.path === join(target, ".git", "index")); check(indexPin, "standalone index missing");
   const indexSha256 = task3SnapshotIndexDigest(await readSnapshotIndex(indexPin.path, indexPin), expected.entries, expected.trees, baseSha.length);
-  const actual = decodeUtf8((await runGit(target, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
-    { maxStdout: (2 * MAX_TREE_ENTRIES + 2) * 66 })).stdout, "standalone object inventory is invalid").trim().split(/\r?\n/).sort();
+  const actual = decodeUtf8(pack.value.stdout, "standalone object inventory is invalid").trim().split(/\r?\n/).sort();
   check(JSON.stringify(actual) === JSON.stringify(expected.ids), "standalone Git contains missing or extra objects");
   const closing = await captureStandaloneMetadata(target, baseSha);
   check(JSON.stringify(opening) === JSON.stringify(closing), "standalone Git metadata changed during capture");
@@ -1069,8 +1084,9 @@ export async function assertTask3StandaloneGitPinsUnchanged(repository: string, 
 export async function createTask3StandaloneGit(options: {
   repository: string; checkout: string; baseSha: string; entries: readonly Task3GitTreeEntry[]; hooksRoot: string;
 }): Promise<void> {
-  const repository = await gitRoot(options.repository, options.baseSha), entries = validateTreeEntries(options.entries, options.baseSha.length);
-  const objects = await approvedObjectClosure(repository, options.baseSha);
+  const { root: repository, tree } = await standaloneSource(options.repository, options.baseSha);
+  const entries = validateTreeEntries(options.entries, options.baseSha.length);
+  const objects = await approvedObjectClosure(repository, options.baseSha, tree);
   check(JSON.stringify(entries) === JSON.stringify(objects.entries), "standalone tree differs from approved base");
   const destination = await canonicalDestination(options.checkout), hooks = await canonicalEmptyHooksRoot(options.hooksRoot);
   check(disjoint(repository, destination.path) && disjoint(destination.path, hooks.path) && disjoint(repository, hooks.path),
