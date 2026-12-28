@@ -73,6 +73,7 @@ interface OriginalReadScope {
   registrations: Map<string, Promise<Task3Registration>>;
   completed: CompletedReads;
   terminals: Map<string, { config: TypedTaskExecutionConfig; stepId: string; reconciled: boolean; value: Promise<TerminalEvidence> }>;
+  binding?: Promise<boolean>;
   works: Map<string, { config: TypedTaskExecutionConfig; work: Task3ScheduledWork }>;
   pending: Set<Promise<unknown>>;
 }
@@ -212,7 +213,11 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
           const closing = await this.readReplayTerminal(config, stepId, reconciled, closingCompleted);
           check(json(opening) === json(closing), "original signed terminal changed during scheduler read");
         });
-      for (const { config, work } of shared.works.values()) await this.anchor(config, work, false);
+      if (shared.works.size) {
+        await verifyIndependentTask3Reads(shared.works.values(), entry => entry.work.requestId,
+          ({ config, work }) => this.verifyAnchorFile(config, work, false));
+        check(await this.binding(false), "original shared scheduler binding unavailable");
+      }
     }
   };
   private anchorPath(config: TypedTaskExecutionConfig, stepId: string) {
@@ -247,7 +252,15 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
     return withMasterStorageGuard(root, () => withTaskAuthoringWriter(root, checkBinding), { createIfMissing: fresh });
   }
   private async anchor(config: TypedTaskExecutionConfig, work: Task3ScheduledWork, create: boolean) {
-    check(await this.binding(false), "original shared scheduler binding unavailable");
+    // All work in this replay belongs to the same registered ledger. Share
+    // its opening only, never the individual work files or the closing read.
+    const scope = create ? undefined : this.currentRead();
+    const binding = scope ? scope.binding ??= this.binding(false) : this.binding(false);
+    check(await binding, "original shared scheduler binding unavailable");
+    if (scope) check(scope.active, "Task3 scheduler original read expired");
+    await this.verifyAnchorFile(config, work, create);
+  }
+  private async verifyAnchorFile(config: TypedTaskExecutionConfig, work: Task3ScheduledWork, create: boolean) {
     const path = this.anchorPath(config, work.stepId), expected = task3SharedWorkAnchor(this.scheduler.path, work);
     const verify = async () => {
       if (!await present(path)) { check(create, "original shared work anchor missing"); await publish(path, expected); }

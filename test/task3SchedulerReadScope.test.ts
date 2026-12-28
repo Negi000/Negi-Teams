@@ -761,3 +761,42 @@ test("a live renewal cannot skip the active registration, even when the ledger h
   allowed=true;
   await assert.rejects(scheduler.readRunningTask3(claim),/Original running/);
 }));
+
+test("one replay brackets all per-step anchors with fresh shared binding checks", async t => fixture(async root => {
+  const { Task3StepScheduler } = await import("../src/server/orchestration/task3StepScheduling.ts");
+  const { task3SharedWorkAnchor, task3SharedSchedulerIntent } = await import("../src/server/orchestration/task3SchedulerWork.ts");
+  const { canonicalTaskBindingJson: encode, canonicalTaskBindingHash: hash } = await import("../src/server/orchestration/taskModelBinding.ts");
+  const { lstat } = await import("node:fs/promises");
+  const path = join(root, "scheduler.jsonl");
+  await writeFile(path, "");
+  const parent = await lstat(root, { bigint: true }), file = await lstat(path, { bigint: true });
+  const intent = task3SharedSchedulerIntent(root, path, { parentDev: String(parent.dev), parentIno: String(parent.ino),
+    dev: String(file.dev), ino: String(file.ino) });
+  const origin = join(root, "shared-scheduler-origin.json");
+  await writeFile(join(root, "shared-scheduler-intent.json"), encode(intent));
+  await writeFile(origin, encode({ schema: "negi-task3-shared-scheduler-origin/1", intentSha256: hash(intent) }));
+  const host = new Task3StepScheduler({ root } as ConstructorParameters<typeof Task3StepScheduler>[0], new FileScheduler(path));
+  const work = task3Work(join(root, "worker"));
+  const steps = Array.from({length: 8}, (_, i) => ({ ...work, stepId: "read-" + i, requestId: work.requestId.slice(0,-1) + i }));
+  for (const step of steps) await writeFile(join(root, step.stepId), encode(task3SharedWorkAnchor(path, step)));
+  // Isolate physical checks from the separate registration fixture.
+  const hooks = host as any;
+  t.mock.method(hooks, "original", async () => ({}));
+  t.mock.method(hooks, "anchorPath", (_config: unknown, id: string) => join(root, id));
+  const binding = t.mock.method(hooks, "binding");
+  const files = t.mock.method(hooks, "verifyAnchorFile");
+  const replay = (change?: () => Promise<void>) => host["readScope"](async () => {
+    await Promise.all(steps.map(step => host["verify"]({ path, work: step, previous: null,
+      event: task3SchedulerEvent(step, step.stepId, at, { type: "submit", work: step }) })));
+    await change?.();
+  });
+  await replay();
+  assert.equal(binding.mock.callCount(), 2);
+  assert.equal(files.mock.callCount(), 2 * steps.length);
+  const last = join(root, steps.at(-1)!.stepId);
+  const bytes = await readFile(last);
+  await assert.rejects(replay(() => writeFile(last, "{}")), /work anchor differs/);
+  await writeFile(last, bytes);
+  await assert.rejects(replay(() => writeFile(origin, "{}")), /physical identity differs/);
+  await assert.rejects(replay(), /physical identity differs/);
+}));
