@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
-import { MasterConversationInventory, type MasterInventoryHead } from "../src/server/orchestration/masterConversationInventory.ts";
+import { MASTER_CONVERSATION_INVENTORY_HELPER_SHA256, MasterConversationInventory, type MasterInventoryHead } from "../src/server/orchestration/masterConversationInventory.ts";
 import type { MasterConversationRequest } from "../src/server/orchestration/masterConversations.ts";
 import { withMasterStorageGuard } from "../src/server/orchestration/masterStorageGuard.ts";
 
@@ -683,4 +683,56 @@ test("actual child exit inside a SQLite transaction leaves a hold; read-only aud
   const journal = f.inventory.databasePath + "-journal", before = await readFile(journal), db = await readFile(f.inventory.databasePath);
   await assert.rejects(f.inventory.audit(), /explicit reconciliation/); assert.deepEqual(await readFile(journal), before);
   assert.deepEqual(await readFile(f.inventory.databasePath), db);
+}));
+
+test("archive helper pin and Python stage batch bounds agree with startup", async () => {
+  const { startupStageBatchSize } = await import("../src/server/orchestration/task3StageBatch.ts");
+  assert.equal(hash(await readFile(script)), MASTER_CONVERSATION_INVENTORY_HELPER_SHA256);
+  await exec("python", ["-I", "-B", "-c", `
+import sys, uuid, contextlib
+sys.path.insert(0, sys.argv[1])
+from negi_master_conversation_inventory import Inventory
+class Fixture:
+    master_id = "test"
+    connection = lambda self: contextlib.nullcontext((None, None))
+    retain_stage_reads = lambda self: contextlib.nullcontext()
+    audited = lambda *args: ((0, 0, "a"*64), {}, {}, [])
+    result = Inventory.result
+ids = [str(uuid.uuid4()) for _ in range(int(sys.argv[2]))]
+assert [r["requestId"] for r in Inventory.latest_rows(Fixture(), ids)] == ids
+for invalid in ([], ids + ids[:1], ids[:-1] + ["invalid"]):
+    try: Inventory.latest_rows(Fixture(), invalid)
+    except ValueError as error: assert "stage batch input" in str(error)
+    else: raise AssertionError("invalid stage batch accepted")
+`, dirname(script), String(startupStageBatchSize)]);
+});
+
+test("Windows startup stage groups preserve all 34 signed histories", { skip: process.platform !== "win32" }, async t => fixture(async f => {
+  const { startupInspections, verifyIndependentTask3Reads } = await import("../src/server/orchestration/scheduler.ts");
+  const { withStageBatch } = await import("../src/server/orchestration/task3StageBatch.ts");
+  await populated(f, 34);
+  const ids = (await readdir(f.master)).filter(id => /^[a-f0-9-]{36}$/.test(id)).sort();
+  assert.equal(ids.length, 34);
+  await withMasterStorageGuard(f.root, async () => {
+    const baseline = new Map<string, string>();
+    for (const startup of [false, true]) {
+      const start = performance.now();
+      const seen = new Set<string>();
+      const replay = () => withStageBatch(() => verifyIndependentTask3Reads(ids, id => id, async id => {
+        const { opening, closing } = await f.inventory.observeLatestStage(id, async row => {
+          assert.equal(row.latest?.relativePath, id + "/04-completed.json");
+          assert.equal(row.state, "clean");
+          assert.equal(row.artifactCount, 170);
+        });
+        assert.deepEqual(opening, closing);
+        if (startup) assert.equal(opening.latest!.artifactSha256, baseline.get(id));
+        else baseline.set(id, opening.latest!.artifactSha256);
+        seen.add(id);
+      }));
+      if (startup) await startupInspections()(replay);
+      else await replay();
+      assert.equal(seen.size, ids.length);
+      t.diagnostic("stage-group-" + (startup ? 8 : 4) + "-ms " + Math.round(performance.now() - start));
+    }
+  });
 }));

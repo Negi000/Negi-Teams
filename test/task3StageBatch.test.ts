@@ -1,3 +1,4 @@
+import { startupInspections, verifyIndependentTask3Reads } from "../src/server/orchestration/scheduler.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -46,4 +47,27 @@ test("stage audit drains peers on inspection failure and rejects every reader on
       assert.equal(result.reason.message,failEarly?"inspection":"closing");
     }
   }
+});
+
+test("startup shares stage audits for 34 historical requests without widening normal reads", async () => {
+  const ids = Array.from({ length: 34 }, (_, index) => String(index));
+  const inspected: string[] = [], groups: number[] = [];
+  const replay = () => withStageBatch(() => verifyIndependentTask3Reads(ids, id => id, async id => {
+    const result = await batchHistoricalStage("same-owner", id, async stage => {
+      assert.deepEqual(stage, row(id));
+      inspected.push(id);
+    }, async (batch, inspect) => {
+      groups.push(batch.length);
+      await inspect(batch.map(row));
+      return { opening: batch.map(row), closing: batch.map(row) };
+    });
+    assert.deepEqual(result?.closing, row(id));
+  }));
+  await startupInspections()(replay);
+  assert.deepEqual(groups, [8, 8, 8, 8, 2]);
+  assert.deepEqual(inspected, ids);
+  groups.length = inspected.length = 0;
+  await replay();
+  assert.deepEqual(groups, [4, 4, 4, 4, 4, 4, 4, 4, 2]);
+  assert.deepEqual(inspected, ids);
 });

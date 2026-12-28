@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { masterStorageChildEnv, masterStorageTicket, withMasterStorageGuard } from "./masterStorageGuard.ts";
 
 // Both archive readers load this helper as an in-memory Python module.
-export const MASTER_CONVERSATION_INVENTORY_HELPER_SHA256 = "a97c65ecc012125ef38b40b7a939062364789ffd357c0fed6a099b74a9c0873e";
+export const MASTER_CONVERSATION_INVENTORY_HELPER_SHA256 = "775984cb29408472d19a80ffcb18efa168a806c8b9dc2b7e29934ca78d79cd90";
 
 export interface MasterInventoryHead { seq: number; sha256: string }
 export interface MasterInventoryAudit {

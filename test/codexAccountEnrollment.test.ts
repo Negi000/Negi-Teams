@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CodexSubscriptionConnection, readManagedSubscriptionSource } from "../src/server/orchestration/codexSubscription.ts";
-import { enrollManagedSubscriptionAccount, readManagedAccountEnrollment } from "../src/server/orchestration/codexAccountEnrollment.ts";
+import { enrollmentLaunchStage, enrollManagedSubscriptionAccount, readManagedAccountEnrollment } from "../src/server/orchestration/codexAccountEnrollment.ts";
 
 test("saved managed-source and enrollment JSON cannot start onboarding or recover account authority", async () => {
   const source = { schema: "negi-managed-subscription-source/1" as const };
@@ -34,4 +34,13 @@ test("stopping during connection startup drains the late process before stop com
   await assert.rejects(checking);
   await closing;
   assert(stopped >= 1); assert.equal(requests, 0); assert.equal(service.status().phase, "closed");
+});
+
+test("enrollment launch diagnostics distinguish startup failures without exporting stderr", () => {
+  assert.equal(enrollmentLaunchStage(new Error("Job supervisor startup timed out")), "launch-timeout");
+  assert.equal(enrollmentLaunchStage(new Error("Job supervisor exited before containment (code=1): private details")), "launch-early-exit");
+  assert.equal(enrollmentLaunchStage(new Error("Job supervisor channel closed before containment")), "launch-channel");
+  assert.equal(enrollmentLaunchStage(new Error("Fixed Windows supervisor image changed; revalidation required")), "launch-image");
+  assert.equal(enrollmentLaunchStage(new Error("private details")), "launch");
+  assert.equal(enrollmentLaunchStage(null), "launch");
 });

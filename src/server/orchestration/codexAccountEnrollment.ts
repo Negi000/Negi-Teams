@@ -76,6 +76,17 @@ export function assertManagedEnrollmentAvailable(root: string) {
   const state = enrollmentOwners.get(pathIdentity(root));
   if (state?.active || state?.terminationUnconfirmed) throw Error("Managed account observation is busy or termination is unconfirmed");
 }
+// A supervisor error can contain local paths and child stderr. Expose only
+// fixed categories, independently of whether a signed exit was observed.
+export function enrollmentLaunchStage(error: unknown) {
+  if (!(error instanceof Error)) return "launch";
+  if (error.message === "Job supervisor startup timed out") return "launch-timeout";
+  if (error.message.startsWith("Job supervisor exited before containment")) return "launch-early-exit";
+  if (error.message === "Job supervisor channel closed before containment") return "launch-channel";
+  if (error.message === "Fixed Windows supervisor image changed; revalidation required") return "launch-image";
+  return "launch";
+}
+
 export class ManagedAccountEnrollmentError extends Error {
   constructor(readonly stage: string, readonly terminationConfirmed: boolean, readonly remoteCode: number | null) {
     super("Managed account enrollment unavailable");
@@ -211,6 +222,7 @@ export async function enrollManagedSubscriptionAccount(value: ManagedSubscriptio
     tree = await WindowsProcessTree.launch({ executable: accountRuntimeLocation().executable, args: [...ACCOUNT_RUNTIME_PROFILE.args],
       cwd, env, trustedRoot: output, signal: managed.signal, rootAttestation: { imageSha256: ACCOUNT_RUNTIME_PROFILE.imageSha256,
         abi: ACCOUNT_RUNTIME_PROFILE.abi, descriptor: ACCOUNT_RUNTIME_PROFILE.descriptor, credentialPin: homeBinding.credentialPin } });
+    stage = "bind";
     const ownedTree = tree;
     const lease = bindWindowsRootConnection(ownedTree, owner, ownedTree.child.stdout, ownedTree.child.stdin);
     let stderrBytes = 0;
@@ -236,6 +248,7 @@ export async function enrollManagedSubscriptionAccount(value: ManagedSubscriptio
         pathIdentity(proof.cwd) !== pathIdentity(cwd) || JSON.stringify(proof.args) !== JSON.stringify(ACCOUNT_RUNTIME_PROFILE.args) ||
         JSON.stringify(proof.credentialPin) !== JSON.stringify(homeBinding.credentialPin)) throw Error("Managed original process differs");
     };
+    stage = "launch-proof";
     await guard(); stage = "initialize";
     const initialized = await transport.request("initialize", { clientInfo: { name: "negi_managed_account", version: "1" }, capabilities: { experimentalApi: false } });
     assertAccountInitialization(initialized, ACCOUNT_RUNTIME_PROFILE.descriptor, home); await guard();
@@ -276,6 +289,7 @@ export async function enrollManagedSubscriptionAccount(value: ManagedSubscriptio
     return Object.freeze({ enrollment, selectionRef: source.sourceRef });
   } catch (error) {
     try { await stop(); } catch { /* retained original evidence; no retry */ }
+    if (stage === "launch") stage = enrollmentLaunchStage(error);
     if (nativeAttempted && !zero) ownership.terminationUnconfirmed = true;
     throw new ManagedAccountEnrollmentError(stage, !nativeAttempted || zero, error instanceof AppServerRemoteError ? error.code : null);
   } finally { ownership.active = false; clearTimeout(deadline); managed.signal.removeEventListener("abort", aborted); transport?.close(); }

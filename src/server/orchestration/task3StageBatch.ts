@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import type { MasterInventoryLatestStage as Stage } from "./masterConversationInventory.ts";
 
+// Must match the bounded latest_rows input in negi_master_conversation_inventory.py.
+export const startupStageBatchSize = 8;
+const trace = new TaskExecutionTrace();
 type Observe = (ids: string[], inspect: (rows: Stage[]) => Promise<void>) =>
   Promise<{ opening: Stage[]; closing: Stage[] }>;
 type Item = { id: string; inspect: (stage: Stage) => Promise<void>;
@@ -23,18 +27,17 @@ export function batchHistoricalStage<T>(key: string, id: string, inspect: (stage
     if (pending) { pending.push(item); return; }
     const group = [item];
     queues.set(key, group);
-    // One scheduler wave has at most four independent registrations. Do not
-    // wait for a full wave: other registrations can belong to different owners.
+    // Never wait for a full group. Other readers can have different owners.
     setTimeout(() => {
       queues.delete(key);
-      void run(group, observe).catch(error => group.forEach(entry => entry.reject(error)));
+      void trace.measure("task3-stage-batch", () => run(group, observe)).catch(error => group.forEach(entry => entry.reject(error)));
     }, 15);
   });
   return result.then(rows => ({ ...rows, value }));
 }
 
 async function run(group: Item[], observe: Observe) {
-  if (group.length > 4) throw Error("Unexpected historical stage batch size");
+  if (group.length > startupStageBatchSize) throw Error("Unexpected historical stage batch size");
   const {opening, closing} = await observe(group.map(item => item.id), async rows => {
     const all = await Promise.allSettled(group.map(async (item, i) => item.inspect(rows[i]!)));
     for (const result of all) if (result.status === "rejected") throw result.reason;

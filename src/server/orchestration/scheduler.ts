@@ -1,5 +1,6 @@
 // Phase 4: one durable admission point for registered local work.
 // This does not start a model, grant filesystem access, or enforce an OS sandbox.
+import { startupStageBatchSize } from "./task3StageBatch.ts";
 import { randomUUID } from "node:crypto";
 import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -180,8 +181,11 @@ export async function verifyIndependentTask3Reads<T>(items: Iterable<T>, taskId:
     else groups.set(id, [item]);
   }
   const tasks = [...groups.values()];
-  for (let i = 0; i < tasks.length; i += 4) {
-    const completed = await Promise.allSettled(tasks.slice(i, i + 4).map(async group => {
+  // During startup more requests can share one historical conversation audit.
+  // Keep the smaller limit for interactive reads and execution.
+  const width = startupPass.getStore()?.active ? startupStageBatchSize : 4;
+  for (let i = 0; i < tasks.length; i += width) {
+    const completed = await Promise.allSettled(tasks.slice(i, i + width).map(async group => {
       for (const item of group) await verify(item);
     }));
     for (const result of completed) if (result.status === "rejected") throw result.reason;

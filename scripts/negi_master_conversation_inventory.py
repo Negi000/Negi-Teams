@@ -1247,7 +1247,7 @@ class Inventory:
         return self.latest_rows([request["requestId"]])[0]
 
     def latest_rows(self, ids):
-        require(type(ids) is list and 1 <= len(ids) <= 4 and all(valid_uuid(i) for i in ids), "stage batch input")
+        require(type(ids) is list and 1 <= len(ids) <= 8 and all(valid_uuid(i) for i in ids), "stage batch input")
         # Each observation releases its handles before the caller inspects it.
         # A closing observation independently opens and authenticates the tree.
         with self.retain_stage_reads(), self.connection() as (conn, meta):
