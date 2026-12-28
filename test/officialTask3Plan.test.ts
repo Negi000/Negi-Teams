@@ -19,6 +19,10 @@ function setup(fault = "", request: OfficialPlanInput = input) {
     if(method==="model/list") return {data:[{model:input.model,inputModalities:[fault==="image"?"image":"text"],
       supportedReasoningEfforts:[{reasoningEffort:fault==="effort"?"low":"medium"}]}],nextCursor:null};
     if(method==="thread/start") {
+      if(!args.baseInstructions.includes("replacement")){
+        assert.ok(args.baseInstructions.includes(JSON.stringify(request.steps??["edit-document"])));
+        assert.match(args.baseInstructions,/single-line Japanese/);
+      }
       assert.deepEqual(args.environments,[]); assert.deepEqual(args.dynamicTools,[]);
       assert.ok(args.ephemeral && args.isolatedDynamicTools);
       return {...args,thread:{id:"t"},reasoningEffort:"medium",instructionSources:fault==="instructions"?["global"]:[],
@@ -41,7 +45,8 @@ function setup(fault = "", request: OfficialPlanInput = input) {
       assert.doesNotMatch(text,/accountRef|instructions|catalogHash|bindings/);
     }
     if (fault==="lost") throw Error("missing ack");
-    const text=JSON.stringify(request.workflow?{"edit-document":"inspect"}:fault==="wrong-step"?{another:"read",edit:"write"}:fault==="extra"?{inspect:"read", edit:"write", allowedPaths:["*"]}:{edit:"write",inspect:"read"});
+    const text=fault==="json"?"not JSON":JSON.stringify(fault==="line"?{inspect:"one\ntwo",edit:"ok"}:
+      fault==="limit"?{inspect:"x".repeat(500),edit:"ok"}:request.workflow?{"edit-document":"inspect"}:fault==="wrong-step"?{another:"read",edit:"write"}:fault==="extra"?{inspect:"read", edit:"write", allowedPaths:["*"]}:{edit:"write",inspect:"read"});
     p.observe("item/completed",{threadId:"t",turnId:fault==="other"?"foreign":"turn",item:{type:fault==="tool"?"commandExecution":"agentMessage",text}});
     if (fault!=="timeout") p.observe("turn/completed",{threadId:"t",turn:{id:"turn",status:"completed"}});
     return {turn:{id:"turn"}};
@@ -110,8 +115,11 @@ test("diagnostics distinguish a missing acknowledgement, incomplete response and
     ["lost",["dispatch"]],
     ["timeout",["dispatch","acknowledged","timeout"]],
     ["other",["dispatch","acknowledged","unconfirmed"]],
-    ["extra",["dispatch","acknowledged","response","invalid"]],
-    ["wrong-step",["dispatch","acknowledged","response","invalid"]],
+    ["json",["dispatch","acknowledged","response","json"]],
+    ["limit",["dispatch","acknowledged","response","planLimit"]],
+    ["line",["dispatch","acknowledged","response","action"]],
+    ["extra",["dispatch","acknowledged","response","stepKeys"]],
+    ["wrong-step",["dispatch","acknowledged","response","stepKeys"]],
   ] as const){
     const f=setup(fault);
     await assert.rejects(f.run());
