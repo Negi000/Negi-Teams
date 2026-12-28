@@ -716,7 +716,7 @@ test("only the authenticated host can hand off once, even when the planner respo
   const { taskId } = send(token, "submitDevelopment", "one", formal);
   const selectionId = "a".repeat(64),
     pin = { taskId, revision: 1, project: "walk", selectionId };
-  let count = 0,
+  let reads = 0, count = 0,
     received = "";
   const handler = createTask3PlanningHttp(
     {
@@ -749,8 +749,9 @@ test("only the authenticated host can hand off once, even when the planner respo
         assert.ok(input.text.includes(formal.goal));
         throw Error("lost");
       },
-      status: async (id) =>
-        id === received
+      status: async (id) => {
+        reads++;
+        return id === received
           ? {
               requestId: id,
               projectId: "walk",
@@ -760,7 +761,8 @@ test("only the authenticated host can hand off once, even when the planner respo
               text: "private",
               draftIds: [],
             }
-          : null,
+          : null;
+      },
     },
     { token: "operator" },
     undefined,
@@ -805,7 +807,16 @@ test("only the authenticated host can hand off once, even when the planner respo
   assert.equal(count, 1);
   assert.equal(db.listDevelopment()[0].planningId, received);
   assert.equal(send(token, "cancelDevelopment", "cancel", { submissionId: "one" }).state, "planning");
+  const list = async (history:string) => (await fetch(url, { headers: {...headers, "x-negi-development-history":history} })).json();
+  assert.deepEqual((await list("summary")).deferred, []);
+  assert.equal(reads,1);
+  assert.deepEqual((await list("summary")).deferred, [received]);
+  assert.deepEqual((await list(crypto.randomUUID())).deferred, [received]);
+  assert.equal(reads,1);
+  assert.deepEqual((await list(received)).drafts[received], []);
+  assert.equal(reads,2);
   assert.equal((await fetch(url, { headers })).status, 200);
+  assert.equal(reads,3);
   const status = send(token, "developmentStatus", undefined, { submissionId: "one" });
   assert.equal(status.state, "closed");
   assert.equal(status.phase, "completed");

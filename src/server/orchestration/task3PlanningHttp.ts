@@ -263,6 +263,8 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       try {
         const authority = await service?.authorityId?.();
         if (req.method === "GET") {
+          const history=req.headers["x-negi-development-history"];
+          const deferred:string[]=[];
           const missing: string[] = [], drafts: Record<string,string[]> = {};
           if (authority && service && !dirtyCheckout) {
             for (const row of store.listDevelopment()) {
@@ -277,6 +279,12 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
               if(source.epoch==="local-owner" && row.phase==="completed" && source.draftId===id &&
                 String(source.selectionId).startsWith("official-plan:")){
                 drafts[id]=[id];
+                continue;
+              }
+              // The list needs live reconciliation, but old planner conversations
+              // are only needed to recover draft links. Keep full reads for older clients.
+              if(history!==undefined && history!==id && row.state==="closed" && row.phase==="completed"){
+                deferred.push(id);
                 continue;
               }
               const status = await service.status(id).catch(() => undefined);
@@ -309,7 +317,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,incompletePlans,dirtyCheckout,
+          json(res,200,{rows,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,plans,incompletePlans,dirtyCheckout,
             dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});

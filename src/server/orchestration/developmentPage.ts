@@ -573,9 +573,9 @@ function officialPanel(plan){
 async function load(){
   note.textContent='照合中…';main.replaceChildren();
   try {
-    const res=await fetch(api);
+    const res=await fetch(api,{headers:{'X-Negi-Development-History':'summary'}});
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {rows,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     const setup=add(main,'details','');
     add(setup,'summary',peer?(peer.mode==='send'?'送信設定':'受信設定')+'　'+peer.project+' ／ '+peer.target.host:'端末間の引き継ぎ設定を確認');
@@ -677,11 +677,34 @@ async function load(){
           await load();
         };
       }
-      for(const id of drafts[r.planningId]||[]){
-        const link=add(box,'a','実行設定・承認・停止・再開を確認　'+id);
-        link.href='/task-plans/v3?id='+encodeURIComponent(id);
-        link.style.overflowWrap='anywhere';
-        add(box,'br','');
+      function draftLinks(ids){
+        for(const id of ids){
+          const link=add(box,'a','実行設定・承認・停止・再開を確認　'+id);
+          link.href='/task-plans/v3?id='+encodeURIComponent(id);
+          link.style.overflowWrap='anywhere';
+          add(box,'br','');
+        }
+      }
+      draftLinks(drafts[r.planningId]||[]);
+      if(deferred?.includes(r.planningId)){
+        const check=add(box,'button','この計画の実行記録を照合する');
+        check.onclick=async()=>{
+          check.disabled=true;
+          check.textContent='実行記録を照合中…';
+          try{
+            const response=await fetch(api,{headers:{'X-Negi-Development-History':r.planningId}});
+            if(!response.ok)throw Error();
+            const data=await response.json();
+            const ids=data.drafts?.[r.planningId];
+            if(data.authority!==authority||!data.rows.some(x=>x.taskId===r.taskId&&x.planningId===r.planningId)||!ids)throw Error();
+            draftLinks(ids);
+            if(!ids.length)add(box,'p','この計画に実行用の下書きはありません。');
+            check.remove();
+          }catch{
+            check.textContent='照合できませんでした。もう一度確認する';
+            check.disabled=false;
+          }
+        };
       }
       if(r.state!=='pending')continue;
       const choices=catalog?.projects.find(p=>p.id===r.project)?.choices.filter(c=>!c.handoffRequired);

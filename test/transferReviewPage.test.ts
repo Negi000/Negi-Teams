@@ -7,6 +7,7 @@ test("development page confirms the selected step and sends only review pins",as
   const elements:Element[]=[];
   class Element {
     textContent="";disabled=false;value="";id="";style={};
+    remove(){elements.splice(elements.indexOf(this),1);}
     scrollIntoView(){focused=this.id==="task-task";}
     onclick?:()=>Promise<void>;
     oninput?:()=>void;
@@ -23,7 +24,7 @@ test("development page confirms the selected step and sends only review pins",as
   const row={project:"walk",agent:"navi",state:"closed",planningId:"plan",phase:"completed",revision:1,taskId:"task",goal:"<script>",transfer};
   let confirmed=false,posts=0;
   const fetch=async(url:string,options?:{body:string})=>{
-    if(options){
+    if(options?.body){
       posts++;
       assert.equal(url,"/api/planning/development/resume");
       assert.deepEqual(JSON.parse(options.body),{taskId:"task",version:2,ticket:"ticket",approval:"a".repeat(64)});
@@ -51,6 +52,18 @@ test("development page confirms the selected step and sends only review pins",as
   await button.onclick!();assert.equal(posts,1);
   assert.equal(note.textContent,"1 件");
   assert.ok(!elements.some(e=>e.textContent==="保存状態を確認"));
+  const requests:string[]=[];
+  const history=async(_url:string,options:{headers:Record<string,string>})=>{
+    const key=options.headers["X-Negi-Development-History"];
+    requests.push(key);
+    return {ok:true,json:async()=>({rows:[{...row,transfer:undefined}],authority:"auth",missing:[],
+      deferred:["plan"],drafts:key==="plan"?{plan:["chosen"]}:{}})};
+  };
+  await runInNewContext(script,{document,fetch:history});
+  assert.deepEqual(requests,["summary"]);
+  await elements.find(e=>e.textContent==="この計画の実行記録を照合する")!.onclick!();
+  assert.deepEqual(requests,["summary","plan"]);
+  assert.ok(elements.some(e=>e.textContent.endsWith("確認　chosen")));
   const offline=async()=>({ok:true,json:async()=>({rows:[{...row,transfer:undefined}],drafts:{},missing:[]})});
   await runInNewContext(script,{document,fetch:offline});
   assert.ok(elements.some(e=>e.textContent.includes("受け入れ記録を照合できません")));
@@ -77,7 +90,7 @@ test("accepted transfer requests only its pinned receipt and shows a blocked tar
   const row={project:"walk",agent:"navi",state:"closed",revision:1,taskId:"task",transfer};
   let posts=0;
   const fetch=async(url:string,options?:{body:string})=>{
-    if(!options)return {ok:true,json:async()=>({rows:[row],authority:"auth",drafts:{},missing:[],transferReceipts:true})};
+    if(!options?.body)return {ok:true,json:async()=>({rows:[row],authority:"auth",drafts:{},missing:[],transferReceipts:true})};
     posts++;
     assert.equal(url,"/api/planning/development/transfer-receipt");
     assert.deepEqual(JSON.parse(options.body),{taskId:"task",version:8,digest:transfer.verified.digest});
