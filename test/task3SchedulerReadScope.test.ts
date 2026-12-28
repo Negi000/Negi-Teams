@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import {
-  FileScheduler,
+  FileScheduler, startupInspections,
   type SchedulerEvent,
   type SchedulerJournal,
   type Task3SchedulerReadScope,
@@ -849,4 +849,40 @@ test("one replay brackets all per-step anchors with fresh shared binding checks"
   await writeFile(last, bytes);
   await assert.rejects(replay(() => writeFile(origin, "{}")), /physical identity differs/);
   await assert.rejects(replay(), /physical identity differs/);
+}));
+
+test("only paired startup inspections share settled Task3 evidence on an unchanged indexed journal",async()=>fixture(async root=>{
+  const path=join(root,"scheduler.jsonl"), live=task3Work(join(root,"current"));
+  const old={...live,id:live.id.slice(0,-3)+"002",requestId:live.requestId.slice(0,-3)+"002"};
+  const events=[configureEvent(),
+    task3SchedulerEvent(old,"submit-old",at,{type:"submit",work:old}),
+    task3SchedulerEvent(old,"claim-old",at,{type:"claim",workId:old.id}),
+    task3SchedulerEvent(old,"done-old",at,{type:"settle",workId:old.id,outcome:"verified",evidenceRef:"fixture",actualCostUsd:null}),
+    task3SchedulerEvent(live,"submit-live",at,{type:"submit",work:live})];
+  await writeFile(path,events.map(e=>JSON.stringify(e)).join("\n")+"\n");
+  const seen=new Set<string>(), counts=calls();
+  const create=()=>new FileScheduler(path).usingTask3Step(async review=>{
+    seen.add(review.work.id); return true;
+  },read=>read(),{independentTasks:true});
+  const source=create();
+  const inspect=(task3Source=source)=>new FileScheduler(path,{task3Source}).usingJournal(journal(counts))
+    .inspectStableState(async state=>{assert.equal(state?.entries.length,2)});
+  const pair=startupInspections();
+  await pair(inspect);
+  assert.equal(seen.size,2);
+  seen.clear();
+  await pair(inspect);
+  assert.deepEqual([...seen],[live.id]);
+  assert.equal(counts.audits,4);
+  await pair(inspect);
+  assert.ok(seen.has(old.id));
+  for(const mode of ["failed","authority","changed"]){
+    const run=startupInspections();
+    if(mode==="failed") await assert.rejects(run(async()=>{await inspect(); throw Error("held")}),/held/);
+    else await run(inspect);
+    seen.clear();
+    if(mode==="changed")await writeFile(path,await readFile(path,"utf8")+JSON.stringify(setCapacityEvent())+"\n");
+    await run(()=>inspect(mode==="authority"?create():source));
+    assert.equal(seen.size,2,mode);
+  }
 }));

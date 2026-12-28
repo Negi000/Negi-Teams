@@ -889,8 +889,30 @@ const capacityTrace = new TaskExecutionTrace();
 type Task3Baseline = Pick<SchedulerRead, "bytes" | "stamp" | "parentIdentity"> & { completed: ReadonlySet<string> };
 type RunningTask3Baseline = Task3Baseline & { workId: string; key: string };
 
-function completedOtherWork(state: SchedulerSnapshot, requestId: string) {
-  const active = new Set([requestId]);
+// Only the two pre-service startup inspections share a completed-work baseline.
+// The second still replays the journal and inspects live capacity under the writer lock.
+type StartupEvidence = Task3Baseline & { authority: Task3SchedulerRegistration };
+type StartupPass = { previous?: StartupEvidence; captured?: StartupEvidence; active: boolean };
+const startupPass = new AsyncLocalStorage<StartupPass>();
+export function startupInspections() {
+  let saved: StartupEvidence | undefined;
+  let calls = 0;
+  return async (inspect: () => Promise<void>) => {
+    const first = ++calls === 1;
+    const pass: StartupPass = { active: true, previous: calls === 2 ? saved : undefined };
+    saved = undefined;
+    try {
+      await startupPass.run(pass, inspect);
+      if (first && calls === 1) saved = pass.captured;
+    } finally {
+      pass.active = false;
+      pass.previous = pass.captured = undefined;
+    }
+  };
+}
+
+function completedOtherWork(state: SchedulerSnapshot, requestId?: string) {
+  const active = new Set(requestId ? [requestId] : []);
   for (const {work, status} of state.entries)
     if (isTask3ScheduledWork(work) && status !== "verified" && status !== "failed") active.add(work.requestId);
   const completed = new Set<string>();
@@ -1145,10 +1167,18 @@ export class FileScheduler {
     let inspected = false;
     const before = journal && this.task3Registration.stepVerifier && this.task3Registration.readScope
       ? await journal.withStorage(async () => {
+        const pass = !auditAfterAuthority && this.task3Registration.independentTasks ? startupPass.getStore() : undefined;
+        const prior = pass?.active && pass.previous?.authority === this.task3Registration ? pass.previous : undefined;
+        if (pass) pass.previous = undefined;
         const current = await this.readChecked(async state => {
           await inspect(state);
           inspected = true;
-        }, true, auditAfterAuthority, journal);
+        }, true, auditAfterAuthority, journal, prior);
+        if (pass?.active && inspected && current.state) {
+          const { bytes, stamp, parentIdentity } = current;
+          pass.captured = { bytes, stamp, parentIdentity, authority: this.task3Registration,
+            completed: completedOtherWork(current.state) };
+        }
         if (inspected && auditAfterAuthority) await this.auditStableJournal(current, journal);
         return current;
       }) : await read();

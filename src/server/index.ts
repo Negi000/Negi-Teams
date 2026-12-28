@@ -106,6 +106,7 @@ import { readSetupTask3Catalogs } from "./orchestration/setupTask3Catalogs.ts";
 import { createProjectSetupHttp } from "./orchestration/projectSetupHttp.ts";
 import { createResidentDiagnosticHttp } from "./orchestration/residentDiagnosticHttp.ts";
 import { startConfirmedSetupMaster, projectSetupMasterStartupMessage, residentToolIsolationHeld, officialApprovalAvailable } from "./orchestration/projectSetupStartup.ts";
+import { startupInspections } from "./orchestration/scheduler.ts";
 import { LocalStorageConsole } from "./orchestration/storageConsole.ts";
 import { startupHoldMessage, taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
 import { createStorageHttp } from "./orchestration/storageHttp.ts";
@@ -278,6 +279,7 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
   }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 try{
+  const inspectStartup = startupInspections();
   // Capture the trusted catalog before opening any runtime service, so its
   // read-only maintenance registration survives a later storage failure.
   taskCatalog=taskConfigPath?await readServiceConfig(taskConfigPath):setupStartup?.tasks??null;
@@ -312,7 +314,7 @@ try{
         reviewProofDirectory:setupStartup!.reviews.storageRoot,
         admitStorage:async participants=>{
           storageConsole=new LocalStorageConsole({...registration,masterId:"negi-master"},storageHost,participants);
-          await storageConsole.assertIndexedExecutionAllowed(setupStartup!.config.checkout);
+          await inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout));
         },
         registerRun:(...args)=>{if(!taskService||executionHeld())throw Error("V2 Task registration is held");return taskService.registerVersionedRun(...args)}}));
       reviewService=versionedStartup.reviews;
@@ -329,7 +331,7 @@ try{
          ...preflightClosureForStartup(process.env.NEGI_PREFLIGHT_CLOSURE),
          ...(versionedStartup?{versionedTasks:versionedStartup.participant,task3History:versionedStartup.task3History,initialResultRecovery:"host" as const,
            inspectIndexedStartup:(scheduler,inspect)=>startupTrace.measure("indexed-storage-admission",()=>
-             storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout,{scheduler,inspect}))}:{})}));
+             inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout,{scheduler,inspect})))}:{})}));
     // V2 open already connected this exact Review participant before recovery.
     // Keep the legacy/different-participant connection and fresh result recovery.
     if(taskService&&reviewService&&versionedStartup?.participant.reviews!==reviewService)await startupTrace.measure("reviews-connect",()=>taskService!.connectReviews(reviewService!));
