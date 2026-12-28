@@ -4,6 +4,10 @@
 
 [Negi-Navi ソース](https://github.com/Negi000/Negi-Navi) ｜ [Naviの接続設定](https://github.com/Negi000/Negi-Navi/blob/main/PARTICIPANT.md) ｜ [通信仕様](T1.md) ｜ [責務](ARCHITECTURE.md) ｜ [Teamsの計画](ROADMAP.md) ｜ [Naviの計画](https://github.com/Negi000/Negi-Navi/blob/main/ROADMAP.md)
 
+## 次の開発判断
+
+[設計決定06の技術選定と移行設計](STACK.md)を優先する。細かな一括処理件数の調整と候補版の常用切り替えは保留。Windowsで受付と実行を分離し、Piでは移行前に隔離コピーを使う。既存の端末間引き継ぎ試験を、Piに正本が移った証拠として扱わない。
+
 ## どこを変更するか
 
 | 担当 | 決めること・保存先 |
