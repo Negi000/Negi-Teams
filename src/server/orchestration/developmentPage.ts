@@ -429,7 +429,10 @@ function registrationPanel(result,state,button,a){
   };
   if(a.registered){show(a.configSha256,a.executionAvailable);return;}
   state.textContent=a.executionAuthorized?'実行承認済みです。登録が残っています。':'準備記録を保存しました。実行は未承認です。';
-  if(!a.canApprove)return;
+  if(!a.canApprove){
+    add(result,'p',a.executionAvailable?'承認は保留中です。Codexの接続と実行中の作業、保存状態を確認してから、同じ計画を再照合してください。':'同じプロジェクトの実行管理が接続されていません。準備記録はそのまま使えます。');
+    return;
+  }
   const approve=add(result,'button',a.executionAuthorized?'承認済みの設定を登録':'この条件で実行を承認して登録');
   approve.onclick=async()=>{
     if(!confirm('表示中の計画と実行条件を承認し、Teamsに登録しますか？ 作業は開始しません。'))return;
@@ -572,7 +575,7 @@ async function load(){
   try {
     const res=await fetch(api);
     if(!res.ok) throw Error();
-    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {rows,catalog,authority,missing,drafts,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     const setup=add(main,'details','');
     add(setup,'summary',peer?(peer.mode==='send'?'送信設定':'受信設定')+'　'+peer.project+' ／ '+peer.target.host:'端末間の引き継ぎ設定を確認');
@@ -596,6 +599,7 @@ async function load(){
     if(!authority&&!destination&&peer?.mode!=='receive'&&rows.some(r=>r.phase==='completed'))
       add(main,'a','保存状態を確認').href='/storage';
     if(plans===null)add(main,'p','署名付き計画を読み取れません。計画の保存先を確認してください。');
+    if(incompletePlans)add(main,'p','署名付き計画を確認できない案件があります。確認できた計画だけを表示しています。');
     for(const plan of plans||[]){
       if(dirtyCheckout)add(main,'p','署名付き計画　'+plan.requestId);
       else officialPanel(plan);

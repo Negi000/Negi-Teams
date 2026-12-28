@@ -179,14 +179,8 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
           executionAvailable:!!connected?.available(),registered:registered.registered,dispatchHeld:registered.dispatchHeld};
       }
     }),
-    async list(){
-      const rows=[];
-      for(const [projectId,{requestId}] of await requests.heads()){
-        if(await issuer.discontinued(projectId,requestId))continue;
-        const {proposal,receiptSha256}=await issuer.read(projectId,requestId);
-        rows.push({projectId,requestId,receiptSha256,title:proposal.task.title});
-      }
-      return rows;
+    async list(onUnavailable?:()=>void){
+      return listOfficialPlans(await requests.heads(),issuer,onUnavailable);
     },
     async review(input:unknown){
       const {projectId,requestId,receiptSha256}=selection.parse(input);
@@ -203,3 +197,21 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   };
 }
 export type OfficialReview=Omit<Awaited<ReturnType<typeof openOfficialReview>>,"history"|"executionOrigin">;
+
+// Verify the shared inventory first. An unavailable individual receipt must
+// never become an actionable row or conceal verified plans in other projects.
+export async function listOfficialPlans(heads:ReadonlyMap<string,{requestId:string}>,
+  issuer:Pick<Task3OfficialIssuer,"discontinued"|"read">,onUnavailable?:()=>void){
+  const rows=[];
+  for(const [projectId,{requestId}] of heads){
+    try{
+      if(await issuer.discontinued(projectId,requestId))continue;
+      const {proposal,receiptSha256}=await issuer.read(projectId,requestId);
+      rows.push({projectId,requestId,receiptSha256,title:proposal.task.title});
+    }catch(error){
+      if(!onUnavailable)throw error;
+      onUnavailable();
+    }
+  }
+  return rows;
+}

@@ -266,6 +266,8 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
       process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
       process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?sameSetup=>officialApprovalAvailable({
         shuttingDown,storageHeld:task3StorageHeld(),legacyHeld:executionHeld(),sameSetup,residentIsolationHeld,
+        historicalCliOnly:setupStartup?.legacyAuthoringAvailable===false && setupStartup.executionRuntimeAvailable &&
+          !setupStartup.dirtyCheckout && !setupActivationError,
         task3Ready:!!task3Startup && task3Execution?.readyForOfficialApproval===true
       }):undefined,
       projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup,

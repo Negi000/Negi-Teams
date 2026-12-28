@@ -59,7 +59,7 @@ test("an ordinary successful restart clears the previous startup diagnosis", asy
   } finally { await session.stop(); }
 });
 
-test("only an isolated resident hold allows the same ready T3 host to offer official approval",()=>{
+test("an isolated resident hold allows the same ready T3 host to offer official approval",()=>{
   const cause=new ResidentMasterToolIsolationHeldError();
   const state={sameSetup:true,shuttingDown:false,storageHeld:false,legacyHeld:true,task3Ready:true,
     residentIsolationHeld:residentToolIsolationHeld(new ProjectSetupMasterStartupError(cause))};
@@ -68,4 +68,12 @@ test("only an isolated resident hold allows the same ready T3 host to offer offi
     {residentIsolationHeld:residentToolIsolationHeld(new ProjectSetupMasterStartupError(new Error(cause.message)))}])
     assert.equal(officialApprovalAvailable({...state,...override}),false);
   assert.equal(officialApprovalAvailable({...state,legacyHeld:false,residentIsolationHeld:false}),true);
+});
+
+test("missing historical CLI allows only the same ready T3 host with healthy storage",()=>{
+  const state={sameSetup:true,shuttingDown:false,storageHeld:false,legacyHeld:true,task3Ready:true,
+    residentIsolationHeld:false,historicalCliOnly:true};
+  assert.equal(officialApprovalAvailable(state),true);
+  for(const override of [{historicalCliOnly:false},{sameSetup:false},{shuttingDown:true},{storageHeld:true},{task3Ready:false}])
+    assert.equal(officialApprovalAvailable({...state,...override}),false);
 });

@@ -253,9 +253,11 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
-      const plans=operator && official && req.method==="GET"?await official.list().catch(()=>null):undefined;
+      let incompletePlans:true|undefined;
+      const plans=operator && official && req.method==="GET"?
+        await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;
       if(!store && (local||peer?.mode==="receive"||plans!==undefined) && req.method==="GET"){
-        json(res,200,{rows:[],destination:local?.info,peer,plans});return true;
+        json(res,200,{rows:[],destination:local?.info,peer,plans,incompletePlans});return true;
       }
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
       try {
@@ -307,7 +309,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,dirtyCheckout,
+          json(res,200,{rows,missing,drafts,authority,catalog,peer,plans,incompletePlans,dirtyCheckout,
             dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});

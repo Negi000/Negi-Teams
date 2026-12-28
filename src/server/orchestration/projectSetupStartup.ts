@@ -16,9 +16,12 @@ export function residentToolIsolationHeld(error: unknown): boolean {
 export function officialApprovalAvailable(state:{
   shuttingDown:boolean; storageHeld:boolean; legacyHeld:boolean; sameSetup:boolean;
   residentIsolationHeld:boolean; task3Ready:boolean;
+  // Only inactive historical profiles lost a pinned CLI. All active paths
+  // and verification programs were checked by runtimeProfiles at startup.
+  historicalCliOnly?:boolean;
 }) {
   return !state.shuttingDown && !state.storageHeld && (!state.legacyHeld ||
-    (state.sameSetup && state.residentIsolationHeld && state.task3Ready));
+    (state.sameSetup && state.task3Ready && (state.residentIsolationHeld || state.historicalCliOnly===true)));
 }
 
 /** Only a known host error selects a public message; never expose arbitrary

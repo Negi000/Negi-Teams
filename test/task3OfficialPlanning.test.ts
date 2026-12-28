@@ -205,6 +205,13 @@ Private vault body
     assert.deepEqual(result.proposal,preview.proposal);
     const reopened=new Task3OfficialIssuer(f.configuration,requests,await HumanReviewProofStore.openExisting(path,100_000));
     assert.deepEqual(await reopened.read(projectId,requestId),result);
+    const {listOfficialPlans}=await import("../src/server/orchestration/task3OfficialReview.ts");
+    const heads=new Map([["unpublished",{requestId:randomUUID()}],[projectId,{requestId}]]);
+    let missing=0;
+    await assert.rejects(listOfficialPlans(heads,reopened));
+    const listed=await listOfficialPlans(heads,reopened,()=>{missing++;});
+    assert.equal(missing,1);
+    assert.deepEqual(listed,[{projectId,requestId,receiptSha256:result.receiptSha256,title:result.proposal.task.title}]);
     const review=()=>reopened.reviewForPreparation(projectId,requestId,result.receiptSha256);
     const origin=await reopened.executionOrigin(projectId,requestId,result.receiptSha256);
     assert.equal(origin.text,f.intent.text);
