@@ -24,7 +24,9 @@ export interface Task3PreparationRequest {
   artifacts: Task3PreparationArtifacts;
 }
 type InputBytes = { [K in keyof Task3PreparationArtifacts]: Buffer };
-type VerifyPlanner = (preview: Task3AssignmentPreparation, bytes: InputBytes) => Promise<Task3SavedPlannerSource | void>;
+// One observation only. A closing read always obtains its own signed revision.
+export type PreparationHistory = { revision: ProjectConfiguration; saved: SavedExecutionSettings };
+type VerifyPlanner = (preview: Task3AssignmentPreparation, bytes: InputBytes, history?: PreparationHistory) => Promise<Task3SavedPlannerSource | void>;
 export interface Task3PreparationVerifier {
   /** Must authenticate a new Task3 planner/source proof, not a Task2 receipt. */
   verifyPlanner: VerifyPlanner;
@@ -33,7 +35,7 @@ export interface Task3PreparationVerifier {
   /** Must verify compiler/Knowledge/dependencies, original project/base and fixed
    * contract/context/proposal/plan. A content hash alone is insufficient. */
   verifyInputs: (preview: Task3AssignmentPreparation, bytes: InputBytes, current: ProjectConfiguration,
-    mode?: "preparation" | "execution") => Promise<void>;
+    mode?: "preparation" | "execution", history?: PreparationHistory) => Promise<void>;
 }
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const normalized = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
@@ -109,8 +111,8 @@ export class TaskExecutionAssignmentPreparation {
     const { revision, saved } = await this.configuration.readHistoricalExecutionSources(preview.assignment.configuration, preview.assignment.settingsSource);
     check(saved, "original signed settings source missing"); assertSourcedAssignmentSavedSettings(preview.assignment, saved);
     const project = revision?.projects.find(row => row.id === preview.assignment.projectId)?.preview.settings;
-    check(project, "original project revision missing");
-    return { saved, project };
+    check(revision && project, "original project revision missing");
+    return { source: { saved, project }, history: { revision, saved } };
   }
   private async build(request: Task3PreparationRequest, operation: (preview: Task3AssignmentPreparation) => Promise<unknown>) {
     const input = requestInput(request);
@@ -133,10 +135,10 @@ export class TaskExecutionAssignmentPreparation {
     check(!(await this.pending()).length, "partial preparation requires reconciliation");
     const bytes = await boundedRead(this.path(id)), saved = parseTask3PreparationPublication(bytes, id);
     assertTask3PreparationReceipt(saved.preview, await this.proofs.read(id), sha(bytes));
-    const source = await this.originalSettingsAndProject(saved.preview);
+    const { source, history } = await this.originalSettingsAndProject(saved.preview);
     const inputs = await this.inputs(saved.preview);
     check(!(await this.pending()).length, "partial preparation requires reconciliation");
-    return { preparation: { preview: saved.preview, humanConfirmed: true as const, registered: false as const, executionStarted: false as const }, inputs, source };
+    return { preparation: { preview: saved.preview, humanConfirmed: true as const, registered: false as const, executionStarted: false as const }, inputs, source, history };
   }
   async read(id: string) {
     return (await this.readVerified(id)).preparation;
@@ -167,14 +169,14 @@ export class TaskExecutionAssignmentPreparation {
       assertTask3PlannerEvidence(preview, opening.inputs);
       let closing: ReturnType<TaskExecutionAssignmentPreparation["readVerified"]> | undefined;
       const result = await observe(structuredClone(preview), structuredCloneBuffers(opening.inputs), async verify => {
-        const planner = await verify(structuredClone(preview), structuredCloneBuffers(opening.inputs));
+        const planner = await verify(structuredClone(preview), structuredCloneBuffers(opening.inputs), structuredClone(opening.history));
         const original = this.approvalSource(await this.closePlannerEvidence(id, opening, planner));
         return inspect(original, async () => {
           check(!closing, "historical closing read already started");
           closing = this.readVerified(id);
-          const { preparation, inputs, source } = await closing;
+          const { preparation, inputs, source, history } = await closing;
           assertTask3PlannerEvidence(preparation.preview, inputs);
-          const planner = await verify(structuredClone(preparation.preview), structuredCloneBuffers(inputs));
+          const planner = await verify(structuredClone(preparation.preview), structuredCloneBuffers(inputs), structuredClone(history));
           return { prepared: preparation.preview, ...source, planner };
         });
       });
@@ -188,7 +190,7 @@ export class TaskExecutionAssignmentPreparation {
     return this.proofs.withTaskAuthority(async () => {
       const opening = await this.readVerified(id), { preview } = opening.preparation;
       assertTask3PlannerEvidence(preview, opening.inputs);
-      const planner = await this.verifier.verifyPlanner(structuredClone(preview), structuredCloneBuffers(opening.inputs));
+      const planner = await this.verifier.verifyPlanner(structuredClone(preview), structuredCloneBuffers(opening.inputs), structuredClone(opening.history));
       return this.closePlannerEvidence(id, opening, planner);
     });
   }
@@ -237,11 +239,11 @@ export class TaskExecutionAssignmentPreparation {
       const original = history.find(row =>
         row.version === first.assignment.configuration.version && row.hash === first.assignment.configuration.hash);
       check(original && history.at(-1)!.projects.some(project => project.id === first.assignment.projectId), "original revision or active project missing");
-      const verify = ({ preparation: { preview: retained }, inputs: bytes, source }: typeof opening) => this.proofs.withTaskAuthority(async () => {
+      const verify = ({ preparation: { preview: retained }, inputs: bytes, source, history: observed }: typeof opening) => this.proofs.withTaskAuthority(async () => {
         check(isDeepStrictEqual(retained, first), "execution preparation changed");
         assertTask3PlannerEvidence(retained, bytes);
-        await this.verifier.verifyPlanner(structuredClone(retained), structuredCloneBuffers(bytes));
-        await this.verifier.verifyInputs(structuredClone(retained), structuredCloneBuffers(bytes), structuredClone(original), "execution");
+        await this.verifier.verifyPlanner(structuredClone(retained), structuredCloneBuffers(bytes), structuredClone(observed));
+        await this.verifier.verifyInputs(structuredClone(retained), structuredCloneBuffers(bytes), structuredClone(original), "execution", structuredClone(observed));
         // Close both verifiers with a fresh signed read before using the result.
         const closing = await this.readVerified(id);
         check(isDeepStrictEqual(closing.preparation.preview, retained) && isDeepStrictEqual(closing.source, source) &&
@@ -273,18 +275,18 @@ export class TaskExecutionAssignmentPreparation {
       };
       const compiler = async (record: typeof opening) => {
         same(record);
-        await this.verifier.verifyInputs(structuredClone(first), structuredCloneBuffers(record.inputs), structuredClone(original), "execution");
+        await this.verifier.verifyInputs(structuredClone(first), structuredCloneBuffers(record.inputs), structuredClone(original), "execution", structuredClone(record.history));
         same(await this.readVerified(id));
       };
       let entered = false, closing: typeof opening | undefined;
       same(opening);
       const result = await observe(structuredClone(first), structuredCloneBuffers(opening.inputs), async verifyPlanner => {
         check(!entered, "execution input inspection already entered"); entered = true;
-        await verifyPlanner(structuredClone(first), structuredCloneBuffers(opening.inputs));
+        await verifyPlanner(structuredClone(first), structuredCloneBuffers(opening.inputs), structuredClone(opening.history));
         await compiler(opening);
         const value = await inspect(structuredClone(first), structuredClone(original));
         closing = await this.readVerified(id); same(closing);
-        await verifyPlanner(structuredClone(first), structuredCloneBuffers(closing.inputs));
+        await verifyPlanner(structuredClone(first), structuredCloneBuffers(closing.inputs), structuredClone(closing.history));
         return value;
       });
       check(entered && closing, "execution input inspection was not completed");

@@ -41,7 +41,7 @@ function fixture(root="") {
     choice:{configurationHash:hash,projectId,source},text:"private request"};
   const observed={intent:structuredClone(intent),receiptSha256:"5".repeat(64)};
   const scope={repository:join(root,"repo"),vault:join(root,"vault"),project:"walk",allowedPaths:["walk.mjs"],maxAttempts:1,timeLimitMinutes:10};
-  const current={hash,projects:[{id:projectId,executionId:"cfg-walk",preview:{settings:scope}}]} as ProjectConfiguration;
+  const current={version:1,hash,projects:[{id:projectId,executionId:"cfg-walk",preview:{settings:scope}}]} as ProjectConfiguration;
   const calls:string[]=[];
   const configuration:Parameters<typeof inspectOfficialPlanningRequest>[0]={
     async withSavedExecutionSettings(choice,operation){
@@ -51,7 +51,7 @@ function fixture(root="") {
   };
   const requests:Parameters<typeof inspectOfficialPlanningRequest>[1]={
     async read(){calls.push("read");return intent;},
-    async withStorage(operation){calls.push("storage");return operation();},
+    async withStorage(operation,reuseHelper){calls.push(reuseHelper?"single-helper":"storage");return operation();},
     async observeIntentForRead(){calls.push("verify");return observed;},
   };
   const run=(project=projectId)=>inspectOfficialPlanningRequest(configuration,requests,project,requestId);
@@ -233,13 +233,23 @@ Private vault body
     git("commit","--allow-empty","-qm","changed baseline");
     await assert.rejects(review());
     assert.deepEqual(await reopened.read(projectId,requestId),result);
-    const historical=(receiptSha256:string)=>reopened.historicalSource({
+    let historyReads=0;
+    const historical=(receiptSha256:string, history?:import("../src/server/orchestration/taskExecutionAssignmentPreparation.ts").PreparationHistory)=>reopened.historicalSource({
       async readHistoricalExecutionSources(){
+        historyReads++;
         return {revision:f.current,saved:{settings:f.settings,source:f.intent.choice.source}};
       }
     },{requestId,assignment:{projectId,planner:{...original.receipt.data.planner,receiptSha256},
-      settingsSource:f.intent.choice.source,configuration:f.intent.choice.source.configuration}} as import("../src/server/orchestration/taskExecutionAssignmentEvidence.ts").Task3AssignmentPreparation);
+      settingsSource:f.intent.choice.source,configuration:f.intent.choice.source.configuration}} as import("../src/server/orchestration/taskExecutionAssignmentEvidence.ts").Task3AssignmentPreparation,history);
     assert.deepEqual(await historical(result.receiptSha256),original);
+    const helperCount=f.calls.filter(call=>call==="single-helper").length;
+    const history={revision:f.current,saved:{settings:f.settings,source:f.intent.choice.source}};
+    assert.deepEqual(await historical(result.receiptSha256,history),original);
+    assert.equal(historyReads,1);
+    assert.equal(f.calls.filter(call=>call==="single-helper").length,helperCount+1,"reopen the request under its own lease");
+    await assert.rejects(historical(result.receiptSha256,{...history,revision:{...f.current,version:2}}));
+    await assert.rejects(historical(result.receiptSha256,{...history,saved:{...history.saved,source:{...history.saved.source,requestId:randomUUID()}}}));
+    await assert.rejects(historical("0".repeat(64),history));
     await assert.rejects(historical("0".repeat(64)));
     git("checkout","-q","--detach",base);
     assert.deepEqual(await review(),ready);

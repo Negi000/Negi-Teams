@@ -90,8 +90,8 @@ export class Task3PlanningRequests {
     if (!exists) await withMasterStorageGuard(target, async () => {});
     return new Task3PlanningRequests(target, proofs);
   }
-  async withStorage<T>(operation: () => Promise<T>) {
-    return withMasterStorageGuard(this.root, operation, { createIfMissing: false });
+  async withStorage<T>(operation: () => Promise<T>, reuseHelper = false) {
+    return withMasterStorageGuard(this.root, operation, { createIfMissing: false, reuseHelper });
   }
   authorityId() { return this.proofs.taskPlanningAuthorityId(); }
   private async names() {

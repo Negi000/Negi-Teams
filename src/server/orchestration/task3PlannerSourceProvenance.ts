@@ -299,7 +299,7 @@ export class Task3PlannerSourceProvenance {
     assertTask3PlannerPreparedSource(assignment, data, bytes);
     // Preparation may target a later configuration with the same signed project.
     // Authenticate that revision after reading the original conversation.
-    const version = (await this.options.configuration.history()).find(row => row.version === assignment.configuration.version && row.hash === assignment.configuration.hash);
+    const version = await this.options.configuration.historicalProjectRevision(assignment.configuration);
     const project = version?.projects.find(row => row.id === data.projectId && row.executionId === data.projectExecutionId);
     check(project && project.preview.hash === saved.project.preview.hash, "admitted project differs from original planner registration");
     return saved;

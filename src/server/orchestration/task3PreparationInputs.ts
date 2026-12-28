@@ -15,7 +15,7 @@ import { readTaskArtifactRef } from "./taskExecutionReceipts.ts";
 import { withTaskAuthoringWriter } from "./taskAuthoringWriter.ts";
 import { createSourcedExecutionAssignment, type TaskExecutionOverride } from "./sourcedExecutionAssignment.ts";
 import { assertTask3PlannerEvidence, assertTask3PlannerPreparedSource, task3InputNames, parseTask3AssignmentPreparation, type Task3PreparationArtifacts } from "./taskExecutionAssignmentEvidence.ts";
-import type { Task3PreparationRequest, Task3PreparationVerifier } from "./taskExecutionAssignmentPreparation.ts";
+import type { PreparationHistory, Task3PreparationRequest, Task3PreparationVerifier } from "./taskExecutionAssignmentPreparation.ts";
 import type { VaultTaskContract } from "./vaultTaskContract.ts";
 import { assertExecutionContractDataBudget } from "./providerExecutionContract.ts";
 import { task3GitBaseTree } from "./task3WorktreeGit.ts";
@@ -50,16 +50,16 @@ export type OfficialPreparationSource = {
     {planner:Omit<import("./executionAssignment.ts").OfficialAssignmentPlanner,"evidenceRef">}};
 };
 export type Original = Resident | OfficialPreparationSource;
-export type OfficialHistory = (preview:ReturnType<typeof parseTask3AssignmentPreparation>)=>Promise<OfficialPreparationSource>;
+export type OfficialHistory = (preview:ReturnType<typeof parseTask3AssignmentPreparation>, history?:PreparationHistory)=>Promise<OfficialPreparationSource>;
 
 export function preparationParticipants(configuration:LocalProjectConfiguration,planner:Task3PlannerSourceProvenance,
   official:OfficialHistory|undefined,observe:boolean){
   const inputs=new Task3PreparationInputs({configuration,planner,official});
-  const verifyPlanner:Task3PreparationVerifier["verifyPlanner"]=async(preview,bytes)=>{
+  const verifyPlanner:Task3PreparationVerifier["verifyPlanner"]=async(preview,bytes,history)=>{
     if(!("kind" in preview.assignment.planner))return planner.verifyPreparation(preview,bytes);
     check(official,"official plan history unavailable");
     assertTask3PlannerEvidence(preview,bytes);
-    const original=await official(preview);
+    const original=await official(preview,history);
     assertTask3PlannerPreparedSource(preview.assignment,original.receipt.data,bytes);
     return original;
   };
@@ -159,7 +159,7 @@ export class Task3PreparationInputs {
         return { requestId: original.receipt.id, configurationHash: current.hash, source: data.settingsSource, assignment, taskOverrides: overrides, artifacts };
       }));
   }
-  readonly verifyInputs: Task3PreparationVerifier["verifyInputs"] = async (preview, bytes, current, mode = "preparation") => {
+  readonly verifyInputs: Task3PreparationVerifier["verifyInputs"] = async (preview, bytes, current, mode = "preparation", history) => {
     const pinned = parseTask3AssignmentPreparation(preview), root = this.runRoot(pinned.requestId), artifacts = pinned.artifacts;
     await directory(this.root); await directory(root);
     check(pinned.assignment.configuration.version === current.version && pinned.assignment.configuration.hash === current.hash, "admission revision differs");
@@ -169,7 +169,7 @@ export class Task3PreparationInputs {
     }
     const evidence = JSON.parse(bytes.plannerEvidenceRef.toString("utf8"));
     check(evidence.schema === "negi-task3-planner-evidence/2", "independent planner source missing");
-    const original = "kind" in pinned.assignment.planner && this.options.official ? await this.options.official(pinned) : await this.options.planner.savedSource(evidence.sourceProofRef), project = registration(original, current), settings = project.preview.settings;
+    const original = "kind" in pinned.assignment.planner && this.options.official ? await this.options.official(pinned, history) : await this.options.planner.savedSource(evidence.sourceProofRef), project = registration(original, current), settings = project.preview.settings;
     check(boundSource(original,evidence.sourceProofRef), "project-bound planning input required for fresh execution authority");
     const verifyBase = async () => {
       if (mode === "execution") await task3GitBaseTree(settings.repository, original.receipt.data.baseSha);

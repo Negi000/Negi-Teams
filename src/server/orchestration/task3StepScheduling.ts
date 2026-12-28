@@ -1,6 +1,8 @@
 // Host-only bridge to the existing shared scheduler. The approved scheduler3
 // path remains a contract namespace; it is not a second capacity ledger.
 import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { withRegistrationHistory, type RegistrationReader } from "./projectConfiguration.ts";
+import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join, resolve } from "node:path";
 import type { Task3ExecutionAuthority, Task3RegistrationDisplay } from "./task3ExecutionAuthority.ts";
@@ -17,6 +19,7 @@ import { task3StepIdentity, workflowCheck as check, workflowFreeze, type Task3St
 import type { TypedTaskExecutionConfig } from "./typedTaskExecutionConfig.ts";
 import type { Task3Registration, Task3WorkflowAdmission, Task3WorkflowStepAdmission } from "./task3WorkflowAdmission.ts";
 
+const trace = new TaskExecutionTrace();
 const norm = (p: string) => process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p);
 const registrations = new WeakMap<Task3ExecutionAuthority, { path: string; verify: Task3SchedulerStepVerifier; readScope: Task3SchedulerReadScope }>();
 const originalAdmissions = new WeakMap<object, {
@@ -62,6 +65,7 @@ interface StatusOpening {
   available: boolean;
 }
 interface OriginalReadScope {
+  observe: RegistrationReader;
   authority: Task3ExecutionAuthority;
   active: boolean;
   statusOpening?: StatusOpening;
@@ -147,8 +151,9 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
     let pending = scope?.registrations.get(work.requestId);
     if (!pending) {
       const opening = scope?.statusOpening;
+      const read = () => trace.measure("task3-registration-read", () => this.authority.readRegistration(work.requestId));
       pending = opening?.id === work.requestId ? Promise.resolve(opening.registration) :
-        this.authority.readRegistration(work.requestId).then(value => workflowFreeze(structuredClone(value)));
+        (scope ? scope.observe(read) : read()).then(value => workflowFreeze(structuredClone(value)));
       if (scope) { scope.registrations.set(work.requestId, pending); scope.pending.add(pending); }
     }
     const registration = await pending;
@@ -163,7 +168,7 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
     return scope;
   }
   private async confirmRegistration(id: string, original: Task3Registration) {
-    const closing = await this.authority.readRegistration(id);
+    const closing = await trace.measure("task3-registration-read", () => this.authority.readRegistration(id));
     check(json(original) === json(closing), "original signed Task changed during scheduler read");
     return closing;
   }
@@ -177,26 +182,36 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
       check(statusOpening.authority === this.authority && statusOpening.available, "Task3 status opening expired or authority differs");
       statusOpening.available = false;
     }
-    const scope: OriginalReadScope = { authority: this.authority, active: true, statusOpening,
-      registrations: new Map(), completed: new Map(), terminals: new Map(), works: new Map(), pending: new Set() };
-    try { return await originalReads.run(scope, read); }
-    finally {
-      scope.active = false;
-      await Promise.allSettled([...scope.pending]);
-      // Each registration has its own signed evidence. Drain the bounded
-      // reads before releasing the enclosing scheduler and planner guards.
-      await verifyIndependentTask3Reads(scope.registrations, ([id]) => id, async ([id, opening]) => {
-        if (id === statusOpening?.id) statusOpening.recheckRegistration = true;
-        else await this.confirmRegistration(id, await opening);
+    const registrations = new Map<string, Promise<Task3Registration>>();
+    const shared: Omit<OriginalReadScope, "active" | "observe"> = { authority: this.authority, statusOpening, registrations,
+      completed: new Map(), terminals: new Map(), works: new Map(), pending: new Set<Promise<unknown>>() };
+    try {
+      return await withRegistrationHistory(async observe => {
+        const scope: OriginalReadScope = { ...shared, active: true, observe };
+        try { return await originalReads.run(scope, read); }
+        finally {
+          scope.active = false;
+          await Promise.allSettled([...scope.pending]);
+        }
       });
+    } finally {
+      // Never reuse the opening history for the independent closing pass.
+      await withRegistrationHistory(observe =>
+        verifyIndependentTask3Reads(registrations, ([id]) => id, async ([id, opening]) => {
+          if (id === statusOpening?.id) statusOpening.recheckRegistration = true;
+          else {
+            const registration = await opening;
+            await observe(() => this.confirmRegistration(id, registration));
+          }
+        }));
       const closingCompleted: CompletedReads = new Map();
-      await verifyIndependentTask3Reads(scope.terminals.values(), entry => entry.config.approvedPlan.requestId,
+      await verifyIndependentTask3Reads(shared.terminals.values(), entry => entry.config.approvedPlan.requestId,
         async ({ config, stepId, reconciled, value }) => {
           const opening = await value;
           const closing = await this.readReplayTerminal(config, stepId, reconciled, closingCompleted);
           check(json(opening) === json(closing), "original signed terminal changed during scheduler read");
         });
-      for (const { config, work } of scope.works.values()) await this.anchor(config, work, false);
+      for (const { config, work } of shared.works.values()) await this.anchor(config, work, false);
     }
   };
   private anchorPath(config: TypedTaskExecutionConfig, stepId: string) {
@@ -379,22 +394,23 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
         "step already claimed or not next; inspect original result");
       // The host supplies an existing, configured shared ledger. No configure,
       // capacity expansion, alternate ledger or implicit inventory adoption.
-      const before = (await this.scheduler.read()).state;
+      const before = (await trace.measure("task3-capacity-read", () => this.scheduler.read())).state;
       check(before && before.budgetUsd === 0 && before.roleLimits, "trusted shared subscription scheduler not configured");
       await this.binding(true); await this.anchor(config, work, true);
       const old = before.entries.find(entry => entry.work.id === work.id);
-      if (!old) await this.scheduler.append(task3SchedulerEvent(work, "task3-submit-" + work.id, new Date().toISOString(), { type: "submit", work }));
+      if (!old) await trace.measure("task3-capacity-submit", () =>
+        this.scheduler.append(task3SchedulerEvent(work, "task3-submit-" + work.id, new Date().toISOString(), { type: "submit", work })));
       else check(json(old.work) === json(work) && old.status === "queued", "retained shared claim is status-only");
       const claimKey = "task3-claim-" + work.id;
       let claim;
-      try { claim = await this.scheduler.tryClaim(work.id, claimKey); }
+      try { claim = await trace.measure("task3-capacity-claim", () => this.scheduler.tryClaim(work.id, claimKey)); }
       catch (error) { this.failure = error; this.held.add(work.id); throw error; }
       if (!claim) return null;
       this.held.add(work.id); let finished = false;
       const assertClaim = async () => {
         // Indexed replay authenticates the signed registration and work anchor
         // before and after reading the ledger. Match that exact work below.
-        const state = (await this.scheduler.read()).state;
+        const state = (await trace.measure("task3-claim-recheck", () => this.scheduler.read())).state;
         const entry = state?.entries.find(row => row.work.id === work.id);
         check(state && state.budgetUsd === 0 && state.roleLimits && entry && entry.status === "running" && entry.claimKey === claimKey && json(entry.work) === json(work), "original shared claim changed");
         return workflowFreeze({ schema: "negi-task3-original-shared-claim/1",

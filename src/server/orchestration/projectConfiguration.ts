@@ -1,5 +1,6 @@
 // Human-confirmed settings revisions. Old execution profiles are never rewritten;
 // saving a revision holds new intents until a verified server restart.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
@@ -44,6 +45,30 @@ export class ConfigurationPendingError extends Error {
 }
 export type ConfigurationAdmission=<T>(operation:()=>Promise<T>)=>Promise<T>;
 interface VaultWriter { requestId:string;hash:string;complete?:boolean }
+// A scheduler replay can span many past registrations on the same setup.
+// Only historical lookups inside its registration callbacks share a snapshot.
+// Each pass closes with a fresh authenticated read, before any decision escapes.
+type HistoryEvidence = Awaited<ReturnType<typeof readProjectConfigurationEvidence>>;
+type HistoryBatch = {active:boolean; snapshots:Map<LocalProjectConfiguration,Promise<HistoryEvidence>>};
+const replayHistory = new AsyncLocalStorage<HistoryBatch>();
+export type RegistrationReader = <T>(read:()=>Promise<T>)=>Promise<T>;
+export async function withRegistrationHistory<T>(operation:(observe:RegistrationReader)=>Promise<T>):Promise<T>{
+  const batch:HistoryBatch={active:true,snapshots:new Map()};
+  try {
+    return await operation(read=>{
+      if(!batch.active || replayHistory.getStore())throw Error("Registration observation expired or nested");
+      return replayHistory.run(batch,read);
+    });
+  } finally {
+    batch.active=false;
+    await Promise.allSettled(batch.snapshots.values());
+    for(const [configuration,snapshot] of batch.snapshots){
+      if(!isDeepStrictEqual(await snapshot,await configuration.executionSettingsSnapshot()))
+        throw Error("Signed configuration changed during scheduler replay");
+    }
+  }
+}
+
 export class LocalProjectConfiguration {
   private constructor(readonly setup:LocalProjectSetup,private readonly proofs:HumanReviewProofStore,private readonly root:string){}
   static async open(setup:LocalProjectSetup){
@@ -101,14 +126,31 @@ export class LocalProjectConfiguration {
   async executionSettingsHistory():Promise<SavedExecutionSettings[]>{return (await this.readEvidence()).executionSettings;}
   /** Return project revisions and execution settings from the same signed history read. */
   async executionSettingsSnapshot(){return this.readEvidence();}
+  private async historicalEvidence(){
+    const batch=replayHistory.getStore();
+    if(!batch)return this.readEvidence();
+    if(!batch.active)throw Error("Registration observation expired");
+    let snapshot=batch.snapshots.get(this);
+    if(!snapshot){
+      snapshot=this.readEvidence();
+      batch.snapshots.set(this,snapshot);
+    }
+    const evidence=await snapshot;
+    if(!batch.active)throw Error("Registration observation expired");
+    return evidence;
+  }
+  async historicalProjectRevision(configuration:Pick<ProjectConfiguration,"version"|"hash">){
+    const {history}=await this.historicalEvidence();
+    return structuredClone(history.find(row=>row.version===configuration.version && row.hash===configuration.hash));
+  }
   /** The signed project revision and settings source must come from one authenticated history read. */
   async readHistoricalExecutionSources(configuration: Pick<ProjectConfiguration, "hash" | "version">,
     source: SavedExecutionSettings["source"]) {
-    const evidence = await this.readEvidence();
-    return {
+    const evidence = await this.historicalEvidence();
+    return structuredClone({
       revision: evidence.history.find(row => row.hash === configuration.hash && row.version === configuration.version),
       saved: evidence.executionSettings.find(row => isDeepStrictEqual(row.source, source)),
-    };
+    });
   }
   async executionSettingsView(){
     const evidence=await this.readEvidence();

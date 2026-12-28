@@ -358,10 +358,29 @@ test("official plan preview, separate approval and registration survive replay w
     assert.deepEqual(await reopened.readRegistration(id),registered);
     const {Task3Authoring}=await import("../src/server/orchestration/task3Authoring.ts");
     const source={project,inputSchema:"negi-official-plan/1" as const,receipt:{id,at,data}};
+    let reads=0;
+    const history=f.configuration.readHistoricalExecutionSources.bind(f.configuration);
+    f.configuration.readHistoricalExecutionSources=async(...args)=>{reads++;return history(...args);};
+    const observed:number[]=[];
     const runtime=await Task3Authoring.open({configuration:f.configuration,assertWritable:()=>{},
       planner:new Proxy({} as import("../src/server/orchestration/task3PlannerSourceProvenance.ts").Task3PlannerSourceProvenance,
         {get(){throw Error("unexpected resident planner read");}}),
-      official:async()=>source,withPlannerRead:read=>read()});
+      official:async(prepared,existing)=>{
+        const record=existing??await f.configuration.readHistoricalExecutionSources(prepared.assignment.configuration,prepared.assignment.settingsSource);
+        assert.equal(record.revision?.hash,prepared.assignment.configuration.hash);
+        assert.deepEqual(record.saved?.source,prepared.assignment.settingsSource);
+        observed.push(reads);
+        return source;
+      },withPlannerRead:read=>read()});
+    reads=0;observed.length=0;
+    assert.deepEqual(await runtime.authority.readRegistration(id),registered);
+    assert.deepEqual(observed,[1,3],"both planner checks use their own authenticated opening");
+    assert.equal(reads,4,"each observation independently closes the signed settings read");
+    reads=0;observed.length=0;
+    const worktree=await runtime.authority.withRegisteredWorktreeRead(id,async w=>w.config.configSha256);
+    assert.equal(worktree,registered.config.configSha256);
+    assert.deepEqual(observed,[1,1,4,7,7],"planner and compiler share only the same side of each worktree check");
+    assert.equal(reads,8);
     await assert.rejects(runtime.confirm(id,conditions.hash),/registered approval route/);
     await assert.rejects(runtime.register(id,registered.config.configSha256),/registered approval route/);
     const status=await runtime.status(id);

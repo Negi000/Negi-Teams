@@ -6,7 +6,7 @@ import { copyFile, readFile, readdir, rename, unlink, writeFile } from "node:fs/
 import { join } from "node:path";
 import { test } from "node:test";
 import { LocalProjectSetup } from "../src/server/orchestration/projectSetup.ts";
-import { LocalProjectConfiguration } from "../src/server/orchestration/projectConfiguration.ts";
+import { LocalProjectConfiguration, withRegistrationHistory, type RegistrationReader } from "../src/server/orchestration/projectConfiguration.ts";
 import { createProjectSetupHttp } from "../src/server/orchestration/projectSetupHttp.ts";
 import { savedSetupCodexCatalog } from "../src/server/orchestration/modelRegistry.ts";
 import { LocalTaskService } from "../src/server/orchestration/taskService.ts";
@@ -496,4 +496,49 @@ test("dirty selection remains informational when coordinator history is held, in
     assert.deepEqual(await f.manager.current(),configuration);
     assert.equal(await readFile(join(second.repo,"private.txt"),"utf8"),"untouched");
   }finally{server.close();await second.close();await f.close()}
+});
+
+test("scheduler replay shares only authenticated historical reads per pass and closes independently",async t=>{
+  const f=await fixture();
+  try{
+    const current=(await f.manager.current())!;
+    const lookup=()=>f.manager.historicalProjectRevision(current);
+    const reads=t.mock.method(f.manager.setup,"current");
+    let stale!:RegistrationReader;
+    for(let pass=0;pass<2;pass++){
+      await withRegistrationHistory(async observe=>{
+        stale=observe;
+        await Promise.all(Array.from({length:33},()=>observe(async()=>{
+          for(let i=0;i<8;i++){
+            const revision=(await lookup())!;
+            assert.equal(revision.hash,current.hash);
+            Object.assign(revision,{hash:"changed"});
+          }
+        })));
+      });
+      assert.throws(()=>stale(lookup),/expired/);
+    }
+    assert.equal(reads.mock.callCount(),4);
+    assert.deepEqual(await lookup(),current);
+    assert.equal(reads.mock.callCount(),5);
+    await assert.rejects(withRegistrationHistory(async observe=>{
+      await observe(lookup);
+      await publish(f,{kind:"upsert",settings:{...f.settings,title:"Changed title"}});
+      assert.notEqual((await observe(()=>f.manager.current()))!.hash,current.hash);
+    }),/configuration changed/);
+  }finally{await f.close()}
+});
+
+test("scheduler replay rejects a damaged signed setup on closing read",async()=>{
+  const f=await fixture();
+  try{
+    const current=(await f.manager.current())!;
+    const file=join(f.manager.setup.root,"setup.json"),bytes=await readFile(file);
+    try{
+      await assert.rejects(withRegistrationHistory(async observe=>{
+        await observe(()=>f.manager.historicalProjectRevision(current));
+        await writeFile(file,"{}");
+      }));
+    }finally{await writeFile(file,bytes)}
+  }finally{await f.close()}
 });

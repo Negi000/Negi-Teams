@@ -185,13 +185,17 @@ export class Task3OfficialIssuer {
   // lease. Reconstruct the signed source at its original revision, even after
   // a later plan or a changed checkout. Fresh admission is checked separately.
   async historicalSource(configuration:Pick<import("./projectConfiguration.ts").LocalProjectConfiguration,"readHistoricalExecutionSources">,
-    preview:import("./taskExecutionAssignmentEvidence.ts").Task3AssignmentPreparation){
+    preview:import("./taskExecutionAssignmentEvidence.ts").Task3AssignmentPreparation,
+    history?:import("./taskExecutionAssignmentPreparation.ts").PreparationHistory){
     const {assignment,requestId}=preview;
     const {projectId,planner}=assignment;
     check("kind" in planner && planner.requestId===requestId);
     const {source,plan,at,intent}=await this.verified(projectId,requestId);
-    const {revision,saved}=await configuration.readHistoricalExecutionSources(assignment.configuration,assignment.settingsSource);
-    check(saved && revision && plan.receiptSha256===planner.receiptSha256 &&
+    const {revision,saved}=history??await configuration.readHistoricalExecutionSources(assignment.configuration,assignment.settingsSource);
+    check(saved && revision && revision.hash===assignment.configuration.hash &&
+      revision.version===assignment.configuration.version &&
+      canonicalTaskBindingJson(saved.source)===canonicalTaskBindingJson(assignment.settingsSource) &&
+      plan.receiptSha256===planner.receiptSha256 &&
       canonicalTaskBindingJson(intent.choice.source)===canonicalTaskBindingJson(saved.source));
     return this.materialize(intent,source,plan,at,saved,revision).original;
   }
@@ -221,7 +225,7 @@ export class Task3OfficialIssuer {
     const key=pin.value;
     check(schema==="negi-official-plan/1" && pinSha256===pin.sha256 && key.requestId===requestId &&
       key.projectId===projectId && key.authority===await this.requests.authorityId());
-    const observed=await this.requests.withStorage(()=>this.requests.observeIntentForRead(requestId));
+    const observed=await this.requests.withStorage(()=>this.requests.observeIntentForRead(requestId),true);
     const {source,argumentsJson,candidateSha256}=candidate;
     check(observed && observed.intent.choice.projectId===projectId && !await this.requests.wasNotSent(observed.intent) &&
       source.requestReceiptSha256===observed.receiptSha256 && source.schema==="negi-official-proposal-candidate/1" &&

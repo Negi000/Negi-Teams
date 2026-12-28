@@ -35,7 +35,7 @@ export async function openOfficialReview(raw:unknown, canPrepare?:()=>boolean,ca
   const connected=runtime?.configuration.setup.root===project.setup.root?runtime:undefined;
   const approvalReady=()=>canApprove?.(!!connected)===true;
   const history:import("./task3PreparationInputs.ts").OfficialHistory|undefined=connected?
-    preview=>issuer.historicalSource(connected.configuration,preview):undefined;
+    (preview,history)=>issuer.historicalSource(connected.configuration,preview,history):undefined;
   async function prepare({projectId,requestId,receiptSha256}:z.infer<typeof selection>){
       if(!canPrepare)throw Error("Preparation disabled");
       const reference="official-plan:"+requestId+"#sha256="+receiptSha256;
