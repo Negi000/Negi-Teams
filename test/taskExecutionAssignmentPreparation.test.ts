@@ -294,7 +294,7 @@ test("configured source preparation closes Task overrides under current admissio
   } finally { await f.close(); }
 });
 
-test("official plan preview, separate approval and registration survive replay without dispatch", {timeout:180_000}, async()=>{
+test("official plan preview, separate approval and registration survive replay without dispatch", {timeout:180_000}, async t=>{
   const f=await fixture();
   try{
     const {Task3PreparationInputs}=await import("../src/server/orchestration/task3PreparationInputs.ts");
@@ -381,6 +381,21 @@ test("official plan preview, separate approval and registration survive replay w
     assert.equal(worktree,registered.config.configSha256);
     assert.deepEqual(observed,[1,1,4,7,7],"planner and compiler share only the same side of each worktree check");
     assert.equal(reads,8);
+    const {Task3StepScheduler}=await import("../src/server/orchestration/task3StepScheduling.ts");
+    const {FileScheduler}=await import("../src/server/orchestration/scheduler.ts");
+    const {task3ScheduledWork}=await import("../src/server/orchestration/task3SchedulerWork.ts");
+    const scheduler=new Task3StepScheduler(runtime.authority,new FileScheduler(join(f.configuration.setup.root,"scheduler.jsonl")));
+    const work=task3ScheduledWork(registered.config,registered.config.assignment.workflow.steps[0]!.id);
+    const diskReads=t.mock.method(f.configuration.setup,"current");
+    const registrations=t.mock.method(runtime.authority,"readRegistration");
+    await scheduler["readScope"](async()=>{
+      for(const config of await Promise.all([scheduler["original"](work),scheduler["original"](work)]))
+        assert.deepEqual(config,registered.config);
+    });
+    assert.equal(registrations.mock.callCount(),2,"opening and closing each authenticate the registration");
+    assert.equal(diskReads.mock.callCount(),4,"each pass independently opens and closes its settings history");
+    registrations.mock.restore();
+    diskReads.mock.restore();
     await assert.rejects(runtime.confirm(id,conditions.hash),/registered approval route/);
     await assert.rejects(runtime.register(id,registered.config.configSha256),/registered approval route/);
     const status=await runtime.status(id);
