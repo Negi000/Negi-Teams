@@ -1,6 +1,7 @@
 // Phase 4: one durable admission point for registered local work.
 // This does not start a model, grant filesystem access, or enforce an OS sandbox.
 import { randomUUID } from "node:crypto";
+import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
@@ -884,7 +885,22 @@ function applySchedulerEvent(state: SchedulerSnapshot | null, event: SchedulerEv
   return next;
 }
 
+const capacityTrace = new TaskExecutionTrace();
+type Task3Baseline = Pick<SchedulerRead, "bytes" | "stamp" | "parentIdentity"> & { completed: ReadonlySet<string> };
+type RunningTask3Baseline = Task3Baseline & { workId: string; key: string };
+
+function completedOtherWork(state: SchedulerSnapshot, requestId: string) {
+  const active = new Set([requestId]);
+  for (const {work, status} of state.entries)
+    if (isTask3ScheduledWork(work) && status !== "verified" && status !== "failed") active.add(work.requestId);
+  const completed = new Set<string>();
+  for (const {work} of state.entries)
+    if (isTask3ScheduledWork(work) && !active.has(work.requestId)) completed.add(work.id);
+  return completed;
+}
+
 export class FileScheduler {
+  private readonly runningTask3 = new WeakMap<ScheduledEntry, RunningTask3Baseline>();
   private journalOwner?: FileScheduler;
   private readonly projectInspections = new AsyncLocalStorage<ProjectInspection>();
   readonly path: string;
@@ -1012,6 +1028,26 @@ export class FileScheduler {
     this.assertOutsideRead();
     const read = async () => { const value = await this.readChecked(undefined, true); return { state: value.state, events: value.events }; };
     return this.journal ? this.journal.withStorage(read) : read();
+  }
+
+  /** Renew only a slot issued by this instance. The caller cannot provide a
+   * checkpoint, choose historical exemptions or obtain a general snapshot. */
+  async readRunningTask3(claim: ScheduledEntry) {
+    this.assertOutsideRead();
+    const baseline = this.runningTask3.get(claim);
+    if (!baseline || !this.journal) throw Error("Original running Task3 claim required");
+    try {
+      return await this.journal.withStorage(async () => {
+        const {state} = await this.readChecked(undefined, true, false, this.journal, baseline);
+        const entry = state?.entries.find(row => row.work.id === baseline.workId);
+        reject(!!state && !!entry && entry.status === "running" && entry.claimKey === baseline.key &&
+          isDeepStrictEqual(entry, claim), "original shared claim changed");
+        return {entry, maxConcurrent: state.maxConcurrent, budgetUsd: state.budgetUsd, roleLimits: state.roleLimits};
+      });
+    } catch (error) {
+      this.runningTask3.delete(claim);
+      throw error;
+    }
   }
 
   /** Only the selected status observation may consume this inspection, once.
@@ -1230,8 +1266,12 @@ export class FileScheduler {
     return { bytes: data, stamp, parentIdentity };
   }
 
-  private async capture(collectClosingChecks = false, auditReplay?: SchedulerJournal["auditReplay"], independentTasks = false): Promise<SchedulerRead & { closingChecks?: Task3StepReview[] }> {
+  private async capture(collectClosingChecks = false, auditReplay?: SchedulerJournal["auditReplay"], independentTasks = false, baseline?: Task3Baseline): Promise<SchedulerRead & { closingChecks?: Task3StepReview[] }> {
     const captured = await this.captureBytes();
+    // Only immutable, previously settled work on the identical physical log
+    // can avoid reopening unrelated external files during a live renewal.
+    const settledIds = baseline && captured.bytes === baseline.bytes && same(captured.stamp, baseline.stamp) &&
+      captured.parentIdentity === baseline.parentIdentity ? baseline.completed : undefined;
     let replayed;
     if (auditReplay) {
       let open = true;
@@ -1239,7 +1279,7 @@ export class FileScheduler {
       try {
         await auditReplay({ path: this.registeredPath, bytes: captured.bytes }, () => {
           reject(open && !pending, "scheduler audit replay callback repeated or expired");
-          pending = this.replay(captured.bytes, collectClosingChecks, independentTasks);
+          pending = this.replay(captured.bytes, collectClosingChecks, independentTasks, settledIds);
           const completed = pending.then(() => {});
           void completed.catch(() => {});
           return completed;
@@ -1250,12 +1290,12 @@ export class FileScheduler {
         if (pending) await pending;
         throw error;
       } finally { open = false; }
-    } else replayed = await this.replay(captured.bytes, collectClosingChecks, independentTasks);
+    } else replayed = await this.replay(captured.bytes, collectClosingChecks, independentTasks, settledIds);
     this.assertPath();
     return { ...replayed, ...captured };
   }
 
-  private async replay(data: string, collectClosingChecks = false, independentTasks = false) {
+  private async replay(data: string, collectClosingChecks = false, independentTasks = false, completed?: ReadonlySet<string>) {
     reject(!data || data.endsWith("\n"), "incomplete event log tail");
     let state: SchedulerSnapshot | null = null;
     let index = indexReplay([]);
@@ -1273,7 +1313,7 @@ export class FileScheduler {
       if (hasTask3EventMarker(event)) {
         const before = this.captureTask3Context(event, state, index.entries);
         state = applySchedulerEvent(state, event, index);
-        await this.checkTask3(event, before, closingChecks, deferred);
+        await this.checkTask3(event, before, closingChecks, deferred, completed);
         if (deferred && deferred.length >= 64) await this.verifyTaskGroups(deferred);
       } else if (hasVersionedEventMarker(event) && (event.action?.type === "revalidate" ||
         event.action?.type === "abandon_revision_candidate" || this.correctionRestoreTarget(event, state, index.entries))) {
@@ -1329,7 +1369,7 @@ export class FileScheduler {
   }
 
   private async checkTask3(event: SchedulerEvent, context: Task3VerificationContext, closingChecks?: Task3StepReview[],
-    deferred?: Task3StepReview[]): Promise<void> {
+    deferred?: Task3StepReview[], completed?: ReadonlySet<string>): Promise<void> {
     if (!hasTask3EventMarker(event)) return;
     reject(Boolean(this.journal && this.hasTask3Verifier), "Task3 scheduler replay requires its original verifier and journal");
     validateTask3SchedulerEvent(event);
@@ -1340,6 +1380,7 @@ export class FileScheduler {
     const task3Work = work as Task3ScheduledWork;
     reject(matchingTask3Binding(event.taskBinding, task3BindingOf(task3Work)), "Task3 scheduler event binding differs from registered work");
     if ("entry" in context) {
+      if (completed?.has(task3Work.id)) return;
       const review = { path: this.registeredPath, event, work: task3Work,
         previous: entry ? { status: entry.status, claimKey: entry.claimKey } : null };
       if (deferred) deferred.push(review);
@@ -1379,7 +1420,7 @@ export class FileScheduler {
   }
 
   private async readChecked(inspect?: (state: SchedulerSnapshot | null) => Promise<void>, allowOverlap = false,
-    deferInspectionAudit = false, journal = this.journal): Promise<SchedulerRead> {
+    deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline): Promise<SchedulerRead> {
     this.assertOutsideRead();
     const scopeHook = this.task3Registration.readScope;
     if (!scopeHook) return this.readUnscoped(undefined, allowOverlap, deferInspectionAudit, journal);
@@ -1388,7 +1429,7 @@ export class FileScheduler {
     try {
       await this.task3Registration.reads.run(scope, () => scopeHook(async () => {
         reject(scope.active && !pending, "Task3 scheduler read callback repeated or expired");
-        pending = this.readUnscoped(inspect, allowOverlap, deferInspectionAudit, journal);
+        pending = this.readUnscoped(inspect, allowOverlap, deferInspectionAudit, journal, baseline);
         // A detached callback must still be drained when its trusted hook fails.
         void pending.catch(() => {});
         return pending;
@@ -1416,12 +1457,12 @@ export class FileScheduler {
   }
 
   private async readUnscoped(inspect?: (state: SchedulerSnapshot | null) => Promise<void>, allowOverlap = false,
-    deferInspectionAudit = false, journal = this.journal): Promise<SchedulerRead> {
+    deferInspectionAudit = false, journal = this.journal, baseline?: Task3Baseline): Promise<SchedulerRead> {
     // Finish the opening native audit before inspection. The independent
     // closing audit below still brackets any changes made during inspection.
     const auditReplay = allowOverlap && this.task3Registration.stepVerifier ? journal?.auditReplay : undefined;
     const independentTasks = allowOverlap && this.task3Registration.independentTasks === true && !!this.task3Registration.reads.getStore();
-    const { closingChecks, ...current } = await this.capture(Boolean(journal), auditReplay, independentTasks);
+    const { closingChecks, ...current } = await this.capture(Boolean(journal), auditReplay, independentTasks, baseline);
     if (journal) {
       if (!auditReplay) await this.auditJournal(current, journal);
       const confirm = (after: Pick<SchedulerRead, "bytes" | "stamp" | "parentIdentity">) => {
@@ -1496,6 +1537,7 @@ export class FileScheduler {
       reject(current.bytes === before.bytes && same(current.stamp, before.stamp) && current.parentIdentity === before.parentIdentity, "scheduler changed after journal intent");
       // Existing logs must not be recreated after deletion. The create-only path
       // also rejects a file which appeared after an absent snapshot.
+      let expected: Task3Baseline | undefined;
       const file = await open(this.registeredPath, current.stamp ? "r+" : "wx+", 0o600);
       try {
         this.assertPath();
@@ -1513,9 +1555,24 @@ export class FileScheduler {
         const after = await lstat(this.registeredPath);
         reject(after.isFile() && !after.isSymbolicLink() && after.nlink === 1 && after.dev === pinned.dev && after.ino === pinned.ino,
           "scheduler replaced during publication");
+        // Only our own submit/claim under the same lock can extend the
+        // verified prefix. Never exempt the submitting request or active peers.
+        if (parallelReplay && current.state && isTask3ScheduledWork(dispatch)) {
+          expected = { bytes: current.bytes + bytes, stamp: fileStamp(after), parentIdentity: current.parentIdentity,
+            completed: completedOtherWork(current.state, dispatch.requestId) };
+        }
       } finally { await file.close(); }
-      const saved = await this.readChecked(undefined, parallelReplay);
-      reject(saved.bytes === current.bytes + bytes && saved.parentIdentity === current.parentIdentity, "scheduler publication differs from committed intent");
+      if (expected) {
+        // Windows may publish final write times only after closing the handle.
+        const closed = await lstat(this.registeredPath);
+        reject(closed.isFile() && closed.nlink === 1 && closed.dev === expected.stamp?.dev && closed.ino === expected.stamp.ino,
+          "scheduler replaced on close");
+        expected.stamp = fileStamp(closed);
+      }
+      const saved = await this.readChecked(undefined, parallelReplay, false, this.journal, expected);
+      reject(saved.bytes === current.bytes + bytes && saved.parentIdentity === current.parentIdentity &&
+        (!expected || saved.stamp?.dev === expected.stamp?.dev && saved.stamp?.ino === expected.stamp?.ino),
+        "scheduler publication differs from committed intent");
       return saved;
     }
     const file = await open(this.registeredPath, "a");
@@ -1604,7 +1661,7 @@ export class FileScheduler {
   }
 
   /** Keep the writer lock across submission and claim. Each publication still
-   * has its own journal intent, fsync and full authenticated readback. A
+   * has its own journal intent, fsync, byte check and journal audit. A
    * capacity miss leaves the verified submission queued for the next attempt. */
   async submitAndTryClaimTask3(work: Task3ScheduledWork, prepareAnchor: () => Promise<void>) {
     const pinned = structuredClone(work);
@@ -1613,7 +1670,7 @@ export class FileScheduler {
     let submitted = false;
     try {
       const result = await this.withLock(async () => {
-        let current = await this.readChecked(undefined, true);
+        let current = await capacityTrace.measure("task3-capacity-read", () => this.readChecked(undefined, true));
         reject(current.state !== null && current.state.budgetUsd === 0 && !!current.state.roleLimits,
           "trusted shared subscription scheduler not configured");
         const old = current.state.entries.find(entry => entry.work.id === pinned.id);
@@ -1625,7 +1682,7 @@ export class FileScheduler {
           const event = task3SchedulerEvent(pinned, key, new Date().toISOString(), { type: "submit", work: pinned });
           reduceScheduler(current.state, event);
           await this.checkTask3(event, this.captureTask3Context(event, current.state));
-          const saved = await this.write(event, current, true);
+          const saved = await capacityTrace.measure("task3-capacity-submit", () => this.write(event, current, true));
           reject(saved !== undefined, "Task3 submission readback missing");
           submitted = true;
           current = saved;
@@ -1661,8 +1718,14 @@ export class FileScheduler {
     const event = eventForWork(entry!.work, key, new Date().toISOString(), { type: "claim", workId });
     const next = reduceScheduler(current.state, event);
     await this.checkTask3(event, this.captureTask3Context(event, current.state));
-    await this.write(event, current, parallelReplay);
-    return next.entries.find(entry => entry.work.id === workId)!;
+    const saved = await this.write(event, current, parallelReplay);
+    const issued = next.entries.find(entry => entry.work.id === workId)!;
+    if (parallelReplay && saved?.state && isTask3ScheduledWork(issued.work)) {
+      const completed = completedOtherWork(saved.state, issued.work.requestId);
+      const {bytes, stamp, parentIdentity} = saved;
+      this.runningTask3.set(issued, {bytes, stamp, parentIdentity, workId, key, completed});
+    }
+    return issued;
   }
 
   async tryStartWorker(workId: string, key: string): Promise<ScheduledEntry | null> {

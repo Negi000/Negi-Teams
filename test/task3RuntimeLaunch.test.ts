@@ -51,9 +51,9 @@ test("Task3 launch consumes the original pending/slot/worktree/account once and 
     await assert.rejects(assertOriginalTask3StepAdmission({ assertRequest: async () => {}, finish: async () => {}, unknown: async () => {} }, f.config, request), /original matching/);
     const inputs = f.inputs(dispatch);
     let worktreeReads = 0, sharedReads = 0;
-    const inspect = f.worktrees.inspect, read = f.admission.scheduler.read;
+    const inspect = f.worktrees.inspect, read = f.admission.scheduler.readRunningTask3;
     f.worktrees.inspect = async (...args) => { worktreeReads++; return inspect.apply(f.worktrees, args); };
-    f.admission.scheduler.read = async (...args) => { sharedReads++; return read.apply(f.admission.scheduler, args); };
+    f.admission.scheduler.readRunningTask3 = async (...args) => { sharedReads++; return read.apply(f.admission.scheduler, args); };
     try {
       context = await issueTask3RuntimeLaunchContext(inputs);
       assert.deepEqual({ worktreeReads, sharedReads }, { worktreeReads: 1, sharedReads: 1 });
@@ -72,7 +72,7 @@ test("Task3 launch consumes the original pending/slot/worktree/account once and 
       assert.deepEqual({ worktreeReads, sharedReads }, { worktreeReads: 3, sharedReads: 3 });
       await assert.rejects(issueTask3RuntimeLaunchContext(inputs), /already consumed/);
     } finally {
-      f.worktrees.inspect = inspect; f.admission.scheduler.read = read;
+      f.worktrees.inspect = inspect; f.admission.scheduler.readRunningTask3 = read;
       releasePreparedTask3WorktreeClaim(inputs.claim);
     }
     return outcome(request);

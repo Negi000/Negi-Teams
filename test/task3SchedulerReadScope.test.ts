@@ -689,3 +689,75 @@ test("Task3 never claims after failed submit readback and resumes the queued wor
   assert.equal(counts.audits-before,2);
   assert.equal(counts.appendIntents,2);
 }));
+
+test("Task3 combined admission queues competing work on the same account until settlement",async()=>fixture(async root=>{
+  const {path,work}=await seedTask3Log(root),counts=calls();
+  const scheduler=new FileScheduler(path,{journal:journal(counts)}).usingTask3Step(async()=>true,read=>read(),{independentTasks:true});
+  await scheduler.tryClaim(work.id,"active");
+  const other={...work,id:"task3-00000000-0000-5000-8000-000000000002",checkout:join(root,"other"),
+    requestId:"22222222-2222-4222-8222-222222222222"};
+  const claim=()=>scheduler.submitAndTryClaimTask3(other,async()=>{});
+  assert.equal(await claim(),null);
+  const bytes=await readFile(path,"utf8");
+  assert.equal(await claim(),null);
+  assert.equal(await readFile(path,"utf8"),bytes);
+  await scheduler.append(task3SchedulerEvent(work,"settle",at,{type:"settle",workId:work.id,
+    outcome:"verified",evidenceRef:"fixture",actualCostUsd:null}));
+  assert.equal((await claim())?.status,"running");
+  const {events}=await scheduler.read();
+  assert.equal(events.filter(e=>e.action.type==="submit"&&e.action.work.id===other.id).length,1);
+}));
+
+test("live Task3 renewal checks the journal and active work, reopens all originals on change, and cannot be copied",async()=>fixture(async root=>{
+  const path=join(root,"scheduler.jsonl"),work=task3Work(join(root,"current"));
+  const historical=Array.from({length:32},(_,index)=>({...work,
+    id:work.id.slice(0,-3)+String(index+2).padStart(3,"0"),requestId:work.requestId.slice(0,-3)+String(index+2).padStart(3,"0")}));
+  const events=[configureEvent(),...historical.flatMap((other,i)=>[
+    task3SchedulerEvent(other,"submit-"+i,at,{type:"submit",work:other}),
+    task3SchedulerEvent(other,"claim-"+i,at,{type:"claim",workId:other.id}),
+    task3SchedulerEvent(other,"done-"+i,at,{type:"settle",workId:other.id,outcome:"verified",evidenceRef:"fixture",actualCostUsd:null})
+  ])];
+  await writeFile(path,events.map(e=>JSON.stringify(e)).join("\n")+"\n");
+  const seen=new Set<string>(),counts=calls();
+  let rejectActive=false, pastReviews=0;
+  const scheduler=new FileScheduler(path,{journal:{...journal(counts),auditReplay:async(snapshot,replay)=>{
+    assert.equal(snapshot.bytes,await readFile(path,"utf8"));
+    counts.audits++;
+    await replay();
+  }}}).usingTask3Step(async review=>{
+    seen.add(review.work.requestId);
+    if(review.work.id!==work.id)pastReviews++;
+    return !rejectActive||review.work.id!==work.id;
+  },read=>read(),{independentTasks:true});
+  const claim=(await scheduler.submitAndTryClaimTask3(work,async()=>{}))!;
+  assert.equal(seen.size,33);
+  assert.equal(pastReviews,32*3*2,"authenticate every historical event twice, only on the initial full replay");
+  await assert.rejects(scheduler.readRunningTask3(structuredClone(claim)),/Original running/);
+  seen.clear();
+  const audits=counts.audits;
+  assert.deepEqual((await scheduler.readRunningTask3(claim)).entry,claim);
+  assert.equal(counts.audits,audits+1);
+  assert.deepEqual([...seen],[work.requestId]);
+  await scheduler.read();
+  assert.equal(seen.size,33,"ordinary reads still check completed tasks");
+  await scheduler.append(setCapacityEvent());
+  seen.clear();
+  await scheduler.readRunningTask3(claim);
+  assert.equal(seen.size,33,"a changed log requires a full replay");
+  rejectActive=true;
+  await assert.rejects(scheduler.readRunningTask3(claim),/rejected/);
+  await assert.rejects(scheduler.readRunningTask3(claim),/Original running/);
+}));
+
+test("a live renewal cannot skip the active registration, even when the ledger has not changed",async()=>fixture(async root=>{
+  const path=join(root,"scheduler.jsonl"),work=task3Work(join(root,"current"));
+  await writeFile(path,JSON.stringify(configureEvent())+"\n");
+  let allowed=true;
+  const scheduler=new FileScheduler(path,{journal:journal(calls())})
+    .usingTask3Step(async()=>allowed,read=>read(),{independentTasks:true});
+  const claim=(await scheduler.submitAndTryClaimTask3(work,async()=>{}))!;
+  allowed=false;
+  await assert.rejects(scheduler.readRunningTask3(claim),/rejected/);
+  allowed=true;
+  await assert.rejects(scheduler.readRunningTask3(claim),/Original running/);
+}));

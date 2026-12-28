@@ -408,8 +408,8 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
       const assertClaim = async () => {
         // Indexed replay authenticates the signed registration and work anchor
         // before and after reading the ledger. Match that exact work below.
-        const state = (await trace.measure("task3-claim-recheck", () => this.scheduler.read())).state;
-        const entry = state?.entries.find(row => row.work.id === work.id);
+        const state = await trace.measure("task3-claim-recheck", () => this.scheduler.readRunningTask3(claim));
+        const { entry } = state;
         check(state && state.budgetUsd === 0 && state.roleLimits && entry && entry.status === "running" && entry.claimKey === claimKey && json(entry.work) === json(work), "original shared claim changed");
         return workflowFreeze({ schema: "negi-task3-original-shared-claim/1",
           capacity: { maxConcurrent: state.maxConcurrent, budgetUsd: state.budgetUsd, roleLimits: state.roleLimits }, entry });
