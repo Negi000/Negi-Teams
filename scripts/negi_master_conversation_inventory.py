@@ -1244,22 +1244,29 @@ class Inventory:
     @storage_action
     def latest_stage(self, request):
         require(set(request) == {"action", "root", "masterId", "requestId"} and valid_uuid(request["requestId"]), "latest stage input")
+        return self.latest_rows([request["requestId"]])[0]
+
+    def latest_rows(self, ids):
+        require(type(ids) is list and 1 <= len(ids) <= 4 and all(valid_uuid(i) for i in ids), "stage batch input")
         # Each observation releases its handles before the caller inspects it.
         # A closing observation independently opens and authenticates the tree.
         with self.retain_stage_reads(), self.connection() as (conn, meta):
             checkpoint, paths, operations, missing = self.audited(conn, meta)
-            operation = operations.get(request["requestId"])
-            latest = None
-            if operation:
-                payload, expected_sha, count = operation
-                path = f"{request['requestId']}/0{count - 1}-{payload['stage']}.json"
-                require(path in paths, "latest stage not indexed")
-                raw = conn.execute("SELECT artifact FROM events WHERE master_id=? AND path=?", (self.master_id, path)).fetchone()[0]
-                require(sha(raw) == expected_sha == paths[path]["sha256"], "latest stage bytes changed")
-                latest = {"relativePath": path, "bytes": raw.decode("utf-8"), "artifactSha256": expected_sha}
-            result = self.result(checkpoint, paths, missing)
-            result.update(action="latestStage", requestId=request["requestId"], latest=latest)
-            return result
+            rows = []
+            for request_id in ids:
+                operation = operations.get(request_id)
+                latest = None
+                if operation:
+                    payload, expected_sha, count = operation
+                    path = f"{request_id}/0{count - 1}-{payload['stage']}.json"
+                    require(path in paths, "latest stage not indexed")
+                    raw = conn.execute("SELECT artifact FROM events WHERE master_id=? AND path=?", (self.master_id, path)).fetchone()[0]
+                    require(sha(raw) == expected_sha == paths[path]["sha256"], "latest stage bytes changed")
+                    latest = {"relativePath": path, "bytes": raw.decode("utf-8"), "artifactSha256": expected_sha}
+                result = self.result(checkpoint, paths, missing)
+                result.update(action="latestStage", requestId=request_id, latest=latest)
+                rows.append(result)
+            return rows
 
 
 def observe_inventory(action):
@@ -1268,6 +1275,7 @@ def observe_inventory(action):
     request = json.loads(raw, object_pairs_hook=unique)
     fields = {"action", "root", "masterId", "storageTicket"}
     if action == "latestStage":fields.add("requestId")
+    if action == "latestStages":fields.add("requestIds")
     require(type(request) is dict and set(request) in (fields, fields | {"bootstrapContext"})
         and request["action"] == action, "observation input shape")
     context = request.pop("bootstrapContext", None)
@@ -1275,6 +1283,7 @@ def observe_inventory(action):
     require(type(ticket) is dict, "observation requires parent storage guard")
     def read():
         inventory = Inventory(request["root"], request["masterId"], context)
+        if action == "latestStages":return inventory.latest_rows(request["requestIds"])
         return inventory.audit() if action == "audit" else inventory.latest_stage(request)
     with storage_guard(request["root"], ticket, create=False):
         opening = read()
@@ -1327,6 +1336,7 @@ def main():
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--observe-latest-stage"]:observe_inventory("latestStage")
+        elif sys.argv[1:] == ["--observe-latest-stages"]:observe_inventory("latestStages")
         elif sys.argv[1:] == ["--observe-audit"]:observe_inventory("audit")
         else:
             require(len(sys.argv) == 1, "unexpected inventory arguments")

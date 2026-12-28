@@ -1478,7 +1478,7 @@ export class FileScheduler {
     finally { await lock.close(); await unlink(lockPath); }
   }
 
-  private async write(event: SchedulerEvent, current: SchedulerRead): Promise<void> {
+  private async write(event: SchedulerEvent, current: SchedulerRead, parallelReplay = false): Promise<SchedulerRead | undefined> {
     this.assertPath();
     await this.assertStorageCompatible();
     // Historical worker slots are replay-only. Gate every writer before a
@@ -1514,9 +1514,9 @@ export class FileScheduler {
         reject(after.isFile() && !after.isSymbolicLink() && after.nlink === 1 && after.dev === pinned.dev && after.ino === pinned.ino,
           "scheduler replaced during publication");
       } finally { await file.close(); }
-      const saved = await this.readChecked();
+      const saved = await this.readChecked(undefined, parallelReplay);
       reject(saved.bytes === current.bytes + bytes && saved.parentIdentity === current.parentIdentity, "scheduler publication differs from committed intent");
-      return;
+      return saved;
     }
     const file = await open(this.registeredPath, "a");
     try { this.assertPath(); await file.writeFile(bytes, "utf8"); await file.sync(); this.assertPath(); }
@@ -1603,31 +1603,66 @@ export class FileScheduler {
     return entry;
   }
 
+  /** Keep the writer lock across submission and claim. Each publication still
+   * has its own journal intent, fsync and full authenticated readback. A
+   * capacity miss leaves the verified submission queued for the next attempt. */
+  async submitAndTryClaimTask3(work: Task3ScheduledWork, prepareAnchor: () => Promise<void>) {
+    const pinned = structuredClone(work);
+    validateTask3ScheduledWork(pinned);
+    reject(Boolean(this.journal && this.hasTask3Verifier), "Task3 requires its original verifier and journal");
+    let submitted = false;
+    try {
+      const result = await this.withLock(async () => {
+        let current = await this.readChecked(undefined, true);
+        reject(current.state !== null && current.state.budgetUsd === 0 && !!current.state.roleLimits,
+          "trusted shared subscription scheduler not configured");
+        const old = current.state.entries.find(entry => entry.work.id === pinned.id);
+        reject(!old || isDeepStrictEqual(old.work, pinned) && old.status === "queued", "retained shared claim is status-only");
+        await prepareAnchor();
+        if (!old) {
+          const key = "task3-submit-" + pinned.id;
+          reject(!current.events.some(item => item.key === key), "Task3 submit key already used");
+          const event = task3SchedulerEvent(pinned, key, new Date().toISOString(), { type: "submit", work: pinned });
+          reduceScheduler(current.state, event);
+          await this.checkTask3(event, this.captureTask3Context(event, current.state));
+          const saved = await this.write(event, current, true);
+          reject(saved !== undefined, "Task3 submission readback missing");
+          submitted = true;
+          current = saved;
+        }
+        return this.claimChecked(current, pinned.id, "task3-claim-" + pinned.id, true);
+      });
+      if (result) submitted = true;
+      return result;
+    } finally {
+      if (submitted) notifySchedulerChanges(this.registeredPath);
+    }
+  }
+
   /** A capacity miss is known before dispatch; corrupt logs and reused keys still throw. */
   async tryClaim(workId: string, key: string = randomUUID()): Promise<ScheduledEntry | null> {
-    let changed = false;
-    const result = await this.withLock(async () => {
-      const current = await this.readChecked();
-      reject(current.state !== null, "scheduler not configured");
-      reject(!current.events.some((item) => item.key === key),
-        "claim key already used; inspect the existing dispatch");
-      const entry = current.state.entries.find((item) => item.work.id === workId);
-      reject(Boolean(entry), "work not registered");
-      reject(entry!.status === "queued", "work is not queued; inspect the existing dispatch");
-      if (isTask3ScheduledWork(entry!.work)) reject(Boolean(this.journal && this.hasTask3Verifier),
-        "Task3 atomic claim requires its original verifier and journal");
-      if (isVersionedWork(entry!.work)) reject(this.versionedTasks,
-        "V2 scheduler writer requires versionedTasks:true");
-      if (!schedulerWorkEligible(current.state, entry!)) return null;
-      const event = eventForWork(entry!.work, key, new Date().toISOString(), { type: "claim", workId });
-      const next = reduceScheduler(current.state, event);
-      await this.checkTask3(event, this.captureTask3Context(event, current.state));
-      await this.write(event, current);
-      changed = true;
-      return next.entries.find((entry) => entry.work.id === workId)!;
-    });
-    if (changed) notifySchedulerChanges(this.registeredPath);
+    const result = await this.withLock(async () => this.claimChecked(await this.readChecked(), workId, key, false));
+    if (result) notifySchedulerChanges(this.registeredPath);
     return result;
+  }
+
+  private async claimChecked(current: SchedulerRead, workId: string, key: string, parallelReplay: boolean) {
+    reject(current.state !== null, "scheduler not configured");
+    reject(!current.events.some((item) => item.key === key),
+      "claim key already used; inspect the existing dispatch");
+    const entry = current.state.entries.find((item) => item.work.id === workId);
+    reject(Boolean(entry), "work not registered");
+    reject(entry!.status === "queued", "work is not queued; inspect the existing dispatch");
+    if (isTask3ScheduledWork(entry!.work)) reject(Boolean(this.journal && this.hasTask3Verifier),
+      "Task3 atomic claim requires its original verifier and journal");
+    if (isVersionedWork(entry!.work)) reject(this.versionedTasks,
+      "V2 scheduler writer requires versionedTasks:true");
+    if (!schedulerWorkEligible(current.state, entry!)) return null;
+    const event = eventForWork(entry!.work, key, new Date().toISOString(), { type: "claim", workId });
+    const next = reduceScheduler(current.state, event);
+    await this.checkTask3(event, this.captureTask3Context(event, current.state));
+    await this.write(event, current, parallelReplay);
+    return next.entries.find(entry => entry.work.id === workId)!;
   }
 
   async tryStartWorker(workId: string, key: string): Promise<ScheduledEntry | null> {

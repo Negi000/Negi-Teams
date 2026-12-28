@@ -655,3 +655,37 @@ test("first model assignment verifies T3 history without changing the recovery s
   await assert.rejects(initialModelSettingsSource(configuration,"boot",registration),/reconciliation/);
   assert.equal(await readFile(path,"utf8"),bytes);
 }));
+
+test("Task3 submission and claim reuse only the audited readback under one writer lock",async()=>fixture(async root=>{
+  const path=join(root,"scheduler.jsonl"), work=task3Work(join(root,"checkout"));
+  await writeFile(path,JSON.stringify(configureEvent())+"\n");
+  const counts=calls(), native=journal(counts);
+  const scheduler=new FileScheduler(path,{journal:native}).usingTask3Step(async()=>true,read=>read(),{independentTasks:true});
+  const prepare=async()=>{await access(path+".lock");assert.equal(counts.audits,1)};
+  const claimed=await scheduler.submitAndTryClaimTask3(work,prepare);
+  assert.equal(claimed?.claimKey,"task3-claim-"+work.id);
+  assert.equal(counts.storage,1);
+  assert.equal(counts.appendIntents,2);
+  assert.equal(counts.audits,3);
+  await assert.rejects(scheduler.submitAndTryClaimTask3(work,async()=>assert.fail()),/status-only/);
+  assert.equal(counts.appendIntents,2);
+  assert.deepEqual((await scheduler.read()).events.map(e=>e.action.type),["configure","submit","claim"]);
+}));
+
+test("Task3 never claims after failed submit readback and resumes the queued work without resubmission",async()=>fixture(async root=>{
+  const path=join(root,"scheduler.jsonl"),work=task3Work(join(root,"checkout"));
+  await writeFile(path,JSON.stringify(configureEvent())+"\n");
+  const counts=calls(),native=journal(counts);
+  const scheduler=new FileScheduler(path,{journal:{...native,audit:async snapshot=>{
+    await native.audit(snapshot);
+    if(counts.audits===2)throw Error("submit audit failed");
+  }}}).usingTask3Step(async()=>true,read=>read(),{independentTasks:true});
+  await assert.rejects(scheduler.submitAndTryClaimTask3(work,async()=>{}),/submit audit failed/);
+  assert.equal(counts.appendIntents,1);
+  assert.equal((await scheduler.read()).state?.entries[0].status,"queued");
+  await assert.rejects(scheduler.submitAndTryClaimTask3({...work,checkout:join(root,"other")},async()=>{}),/status-only/);
+  const before=counts.audits;
+  assert.equal((await scheduler.submitAndTryClaimTask3(work,async()=>{}))?.status,"running");
+  assert.equal(counts.audits-before,2);
+  assert.equal(counts.appendIntents,2);
+}));

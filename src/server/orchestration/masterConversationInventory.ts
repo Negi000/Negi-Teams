@@ -1,3 +1,4 @@
+import { batchHistoricalStage } from "./task3StageBatch.ts";
 import { withoutControlPlaneEnv } from "../controlPlaneEnv.ts";
 // Explicit server-registered candidate for indexed Authority stages/recovery.
 // Ordinary provider/turn/startup and authenticated UI remain separately gated.
@@ -9,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { masterStorageChildEnv, masterStorageTicket, withMasterStorageGuard } from "./masterStorageGuard.ts";
 
 // Both archive readers load this helper as an in-memory Python module.
-export const MASTER_CONVERSATION_INVENTORY_HELPER_SHA256 = "16b7b65818101108a2004a72563a05a2d2e0735c76c060a7b95dd696e1e1eea4";
+export const MASTER_CONVERSATION_INVENTORY_HELPER_SHA256 = "a97c65ecc012125ef38b40b7a939062364789ffd357c0fed6a099b74a9c0873e";
 
 export interface MasterInventoryHead { seq: number; sha256: string }
 export interface MasterInventoryAudit {
@@ -144,8 +145,8 @@ async function invokeHeld(request: Record<string, unknown>): Promise<Record<stri
 }
 
 /** Two fresh native observations in a single readonly helper lifetime. */
-async function observeStageHeld<S extends MasterInventoryAudit, T>(input: string, decode: (row: unknown) => S,
-  inspect: (opening: S) => Promise<T>, mode: "--observe-latest-stage" | "--observe-audit" = "--observe-latest-stage") {
+async function observeStageHeld<S extends MasterInventoryAudit | MasterInventoryLatestStage[], T>(input: string, decode: (row: unknown) => S,
+  inspect: (opening: S) => Promise<T>, mode: "--observe-latest-stage" | "--observe-latest-stages" | "--observe-audit" = "--observe-latest-stage") {
   const child = spawn("python", ["-S", "-B", await script(), mode], {
     windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...masterStorageChildEnv(), PYTHONIOENCODING: "utf-8" },
   });
@@ -376,6 +377,18 @@ export class MasterConversationInventory {
     return withMasterStorageGuard(this.root, () => {
       const storageTicket = masterStorageTicket(this.root);
       check(storageTicket, "stage observation requires a storage ticket");
+      // Only concurrent scheduler readers sharing the exact owner, recovery
+      // context and native storage ticket can share a pair of full audits.
+      const base = this.request("latestStages", { storageTicket });
+      const batch = batchHistoricalStage(JSON.stringify(base), requestId, inspect, (requestIds, inspectAll) => {
+        const input = JSON.stringify({ ...base, requestIds }) + "\n";
+        check(Buffer.byteLength(input) <= 100_000, "input too large");
+        return observeStageHeld(input, rows => {
+          check(Array.isArray(rows) && rows.length === requestIds.length, "stage batch shape");
+          return requestIds.map((id,i) => decodeMasterInventoryLatestStage(rows[i], this.masterId, id));
+        }, inspectAll, "--observe-latest-stages");
+      });
+      if (batch) return batch;
       const input = JSON.stringify(this.request("latestStage", { requestId, storageTicket })) + "\n";
       check(Buffer.byteLength(input) <= 100_000, "input too large");
       return observeStageHeld(input, row => decodeMasterInventoryLatestStage(row, this.masterId, requestId), inspect);

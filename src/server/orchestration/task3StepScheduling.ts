@@ -1,6 +1,7 @@
 // Host-only bridge to the existing shared scheduler. The approved scheduler3
 // path remains a contract namespace; it is not a second capacity ledger.
 import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { withStageBatch } from "./task3StageBatch.ts";
 import { withRegistrationHistory, type RegistrationReader } from "./projectConfiguration.ts";
 import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -186,24 +187,24 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
     const shared: Omit<OriginalReadScope, "active" | "observe"> = { authority: this.authority, statusOpening, registrations,
       completed: new Map(), terminals: new Map(), works: new Map(), pending: new Set<Promise<unknown>>() };
     try {
-      return await withRegistrationHistory(async observe => {
+      return await withStageBatch(() => withRegistrationHistory(async observe => {
         const scope: OriginalReadScope = { ...shared, active: true, observe };
         try { return await originalReads.run(scope, read); }
         finally {
           scope.active = false;
           await Promise.allSettled([...scope.pending]);
         }
-      });
+      }));
     } finally {
       // Never reuse the opening history for the independent closing pass.
-      await withRegistrationHistory(observe =>
+      await withStageBatch(() => withRegistrationHistory(observe =>
         verifyIndependentTask3Reads(registrations, ([id]) => id, async ([id, opening]) => {
           if (id === statusOpening?.id) statusOpening.recheckRegistration = true;
           else {
             const registration = await opening;
             await observe(() => this.confirmRegistration(id, registration));
           }
-        }));
+        })));
       const closingCompleted: CompletedReads = new Map();
       await verifyIndependentTask3Reads(shared.terminals.values(), entry => entry.config.approvedPlan.requestId,
         async ({ config, stepId, reconciled, value }) => {
@@ -394,17 +395,14 @@ export class Task3StepScheduler implements Task3WorkflowAdmission {
         "step already claimed or not next; inspect original result");
       // The host supplies an existing, configured shared ledger. No configure,
       // capacity expansion, alternate ledger or implicit inventory adoption.
-      const before = (await trace.measure("task3-capacity-read", () => this.scheduler.read())).state;
-      check(before && before.budgetUsd === 0 && before.roleLimits, "trusted shared subscription scheduler not configured");
-      await this.binding(true); await this.anchor(config, work, true);
-      const old = before.entries.find(entry => entry.work.id === work.id);
-      if (!old) await trace.measure("task3-capacity-submit", () =>
-        this.scheduler.append(task3SchedulerEvent(work, "task3-submit-" + work.id, new Date().toISOString(), { type: "submit", work })));
-      else check(json(old.work) === json(work) && old.status === "queued", "retained shared claim is status-only");
       const claimKey = "task3-claim-" + work.id;
       let claim;
-      try { claim = await trace.measure("task3-capacity-claim", () => this.scheduler.tryClaim(work.id, claimKey)); }
-      catch (error) { this.failure = error; this.held.add(work.id); throw error; }
+      try {
+        claim = await trace.measure("task3-capacity-claim", () => this.scheduler.submitAndTryClaimTask3(work, async () => {
+          await this.binding(true);
+          await this.anchor(config, work, true);
+        }));
+      } catch (error) { this.failure = error; this.held.add(work.id); throw error; }
       if (!claim) return null;
       this.held.add(work.id); let finished = false;
       const assertClaim = async () => {
