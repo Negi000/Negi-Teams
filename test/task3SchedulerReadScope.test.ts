@@ -991,8 +991,9 @@ test("startup external reads follow pending and appended work as completed histo
         return true;
       },read=>read(),{independentTasks:true});
       const scheduler=new FileScheduler(path,{task3Source:source}).usingJournal(journal(calls()));
-      await startupInspections()(()=>scheduler.inspectStableState(async()=>{}),new StartupCheckpoint(store,key,"boot",path));
-      return ids.size;
+      const checkpoint=new StartupCheckpoint(store,key,"boot",path);
+      await startupInspections()(()=>scheduler.inspectStableState(async()=>{}),checkpoint);
+      return {checked:ids.size,restored:checkpoint.restoredSteps};
     };
     const encode=(events:unknown[])=>events.map(e=>JSON.stringify(e)).join("\n")+"\n";
     const data=encode([configureEvent(),...Array.from({length:count},(_,i)=>done(i+2)).flat(),
@@ -1001,7 +1002,73 @@ test("startup external reads follow pending and appended work as completed histo
     const cold=await run(),warm=await run();
     await writeFile(path,data+encode(done(count+2)));
     const appended=await run();
-    assert.deepEqual([cold,warm,appended],[count+1,1,2]);
+    assert.deepEqual([cold.checked,warm.checked,appended.checked],[count+1,1,2]);
+    assert.deepEqual([cold.restored,warm.restored,appended.restored],[0,count,count]);
     t.diagnostic(JSON.stringify({count,cold,warm,appended}));
   }
+}));
+
+test("verified prefix preserves reservations, reconciliation and capacity across both startup checks",async()=>fixture(async root=>{
+  const {StartupCheckpoint}=await import("../src/server/orchestration/startupCheckpoint.ts");
+  const {HumanReviewProofStore}=await import("../src/server/orchestration/humanReviewProof.ts");
+  const {currentStartupCheckpoint}=await import("../src/server/orchestration/scheduler.ts");
+  const key=await HumanReviewProofStore.open(join(root,"proofs"));
+  const path=join(root,"scheduler.jsonl"), work=task3Work(join(root,"current"));
+  let marker="";
+  const store={readStartupCheckpoint:()=>marker,saveStartupCheckpoint:(value:string)=>{marker=value;}};
+  const config=configureEvent();
+  config.action.budgetUsd=7;
+  const events:SchedulerEvent[]=[config,
+    task3SchedulerEvent(work,"submit",at,{type:"submit",work}),
+    task3SchedulerEvent(work,"claim",at,{type:"claim",workId:work.id}),
+    task3SchedulerEvent(work,"unknown",at,{type:"unknown",workId:work.id,reason:"確認待ち"}),
+    {key:"legacy",at,action:{type:"submit",work:{id:"legacy",parentId:null,dependencies:[],
+      role:"sol",checkout:join(root,"other"),checkoutMode:"write",resources:[],reserveUsd:3,execution:"direct"}}},
+    {key:"legacy-start",at,action:{type:"claim",workId:"legacy"}},
+    task3SchedulerEvent(work,"reconcile",at,{type:"reconcile",workId:work.id,outcome:"verified",
+      evidenceRef:"確認済み",actualCostUsd:null})];
+  const write=()=>writeFile(path,events.map(e=>JSON.stringify(e)).join("\n")+"\n");
+  await write();
+  const source=new FileScheduler(path).usingTask3Step(async({work})=>{
+    currentStartupCheckpoint()?.workflow(work.requestId,[work.stepId]);
+    return true;
+  },read=>read(),{independentTasks:true});
+  const scheduler=new FileScheduler(path,{task3Source:source}).usingJournal(journal(calls()));
+  const compare=async(expected:number)=>{
+    const checkpoint=new StartupCheckpoint(store,key,"boot",path);
+    const pair=startupInspections();
+    let reference:unknown, visits=0;
+    await scheduler.inspectStableState(async state=>{reference=state;});
+    const inspect=()=>scheduler.inspectStableState(async state=>{
+      visits++;
+      assert.deepEqual(state,reference);
+    });
+    await pair(inspect,checkpoint);
+    await pair(inspect);
+    assert.equal(visits,2);
+    assert.equal(checkpoint.restoredSteps,expected);
+  };
+  await compare(0);
+  await compare(1);
+  const capacity=setCapacityEvent();
+  capacity.action.capacity.maxConcurrent=1;
+  events.push(capacity,{key:"legacy-end",at,action:{type:"settle",workId:"legacy",outcome:"verified",
+    evidenceRef:"done",actualCostUsd:2}});
+  await write();
+  await compare(1);
+  const previous=marker;
+  // A valid tag with the wrong expected state simulates incompatible projection logic.
+  const body=JSON.stringify({...JSON.parse(JSON.parse(marker).body),stateHash:"0".repeat(64)});
+  marker=JSON.stringify({body,tag:await key.startupCheckpointTag(body)});
+  let exposed=false;
+  await assert.rejects(startupInspections()(()=>scheduler.inspectStableState(async()=>{exposed=true;}),
+    new StartupCheckpoint(store,key,"boot",path)),/restored state differs/);
+  assert.equal(exposed,false);
+  marker=previous;
+  events.push(task3SchedulerEvent(work,"claim-again",at,{type:"claim",workId:work.id}));
+  await write();
+  await assert.rejects(startupInspections()(()=>scheduler.inspectStableState(async()=>{exposed=true;}),
+    new StartupCheckpoint(store,key,"boot",path)),/not eligible/);
+  assert.equal(exposed,false);
+  assert.equal(marker,previous);
 }));

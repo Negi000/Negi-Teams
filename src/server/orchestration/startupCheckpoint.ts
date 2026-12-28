@@ -9,12 +9,26 @@ type Store = Pick<Participants,"readStartupCheckpoint"|"saveStartupCheckpoint">;
 type Signer = Pick<HumanReviewProofStore,"startupCheckpointTag">;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
-// One disposable observation, never a source of scheduler state. Keep only
-// exceptions (unfinished requests), not a second copy of the event history.
+// The signed observation contains no state or commands. Reconstruct from the
+// exact original events, then compare with the prior full reducer's result.
+export type VerifiedPrefix = {
+  length: number;
+  accepts(work: Task3ScheduledWork): boolean;
+  confirm(state: SchedulerSnapshot | null): void;
+};
+function prefix(length: number, stateHash: string, accepts: VerifiedPrefix["accepts"]): VerifiedPrefix {
+  return { length, accepts, confirm(state) {
+    if (!state || hash(JSON.stringify(state)) !== stateHash)
+      throw Error("Scheduler restored state differs from the verified checkpoint");
+  }};
+}
+
 export class StartupCheckpoint {
   private readonly expected = new Map<string, readonly string[]>();
   private readonly reused = new Set<string>();
   private pending?: string;
+  private restored = 0;
+  get restoredSteps() { return this.restored; }
   constructor(private readonly store: Store, private readonly signer: Signer,
     private readonly context: string, private readonly path: string) {}
 
@@ -26,32 +40,32 @@ export class StartupCheckpoint {
     return hash(JSON.stringify([this.context,this.path,log.parentIdentity,log.stamp?.dev,log.stamp?.ino]));
   }
 
-  async reusable(path: string, log: Log) {
+  async restore(path: string, log: Log) {
     if (path !== this.path || !log.stamp || !log.parentIdentity) return;
     try {
       const raw = this.store.readStartupCheckpoint();
       if (!raw) return;
       const { body, tag } = JSON.parse(raw);
       if (typeof body !== "string" || tag !== await this.signer.startupCheckpointTag(body)) return;
-      const { identity, length, digest, unfinished } = JSON.parse(body);
+      const { identity, length, digest, unfinished, stateHash } = JSON.parse(body);
       if (identity !== this.identity(log) || !Number.isSafeInteger(length) || length <= 0 ||
           log.bytes[length-1] !== "\n" || hash(log.bytes.slice(0,length)) !== digest ||
-          !Array.isArray(unfinished)) return;
+          typeof stateHash !== "string" || !/^[a-f0-9]{64}$/.test(stateHash) || !Array.isArray(unfinished)) return;
       const changed = new Set<string>(unfinished);
       const touched = new Set<string>();
-      // Only decode the suffix here. Replay still validates every transition
-      // and binding against the independently audited scheduler inventory.
+      // Recheck the whole request when a later step was added.
       for (const line of log.bytes.slice(length).split("\n")) {
         if (!line) continue;
         const { action } = JSON.parse(line);
         if (action.type === "submit" && isTask3ScheduledWork(action.work)) changed.add(action.work.requestId);
         if (action.workId) touched.add(action.workId);
       }
-      return (work: Task3ScheduledWork) => {
+      return prefix(length,stateHash,work => {
         if (changed.has(work.requestId) || touched.has(work.id)) return false;
+        this.restored++;
         this.reused.add(work.requestId);
         return true;
-      };
+      });
     } catch { return; } // Cache loss never grants a shortcut.
   }
 
@@ -59,8 +73,8 @@ export class StartupCheckpoint {
     if (path !== this.path || !log.stamp || !log.parentIdentity || !log.bytes) return;
     const verified = new Map<string,Set<string>>();
     const unfinished = new Set<string>();
-    for (const {work,status} of state.entries) if (isTask3ScheduledWork(work)) {
-      if (status !== "verified") unfinished.add(work.requestId);
+    for (const {work,status,actualCostUsd} of state.entries) if (isTask3ScheduledWork(work)) {
+      if (status !== "verified" || actualCostUsd !== null) unfinished.add(work.requestId);
       else if (!this.reused.has(work.requestId)) {
         const steps = verified.get(work.requestId) ?? new Set<string>();
         steps.add(work.stepId);
@@ -72,8 +86,10 @@ export class StartupCheckpoint {
       if (!expected?.length || expected.length !== steps.size || !expected.every(step => steps.has(step)))
         unfinished.add(id);
     }
+    const stateHash = hash(JSON.stringify(state));
     this.pending = JSON.stringify({ identity:this.identity(log), length:log.bytes.length,
-      digest:hash(log.bytes), unfinished:[...unfinished] });
+      digest:hash(log.bytes), stateHash, unfinished:[...unfinished] });
+    return prefix(log.bytes.length,stateHash,work=>!unfinished.has(work.requestId));
   }
 
   async publish() {

@@ -1,6 +1,6 @@
 // Phase 4: one durable admission point for registered local work.
 // This does not start a model, grant filesystem access, or enforce an OS sandbox.
-import type { StartupCheckpoint } from "./startupCheckpoint.ts";
+import type { StartupCheckpoint, VerifiedPrefix } from "./startupCheckpoint.ts";
 import { startupStageBatchSize } from "./task3StageBatch.ts";
 import { randomUUID } from "node:crypto";
 import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
@@ -890,9 +890,49 @@ function applySchedulerEvent(state: SchedulerSnapshot | null, event: SchedulerEv
   return next;
 }
 
+// Only for a previously verified, unchanged T3 workflow in an authenticated
+// prefix. Preserve intermediate slot occupancy for interleaved live requests.
+// Newly appended events always go through applySchedulerEvent.
+function restoreVerifiedStep(state: SchedulerSnapshot, index: SchedulerReplayIndex,
+  event: SchedulerEvent, prefix: VerifiedPrefix, restored: Set<string>): boolean {
+  const action = event.action;
+  if (action.type === "submit") {
+    if (!isTask3ScheduledWork(action.work) || !prefix.accepts(action.work)) return false;
+    const entry: ScheduledEntry = {work:action.work, status:"queued", claimKey:null,
+      evidenceRef:null, reason:null, actualCostUsd:null};
+    state.entries.push(entry);
+    index.entries.set(action.work.id,entry);
+    restored.add(action.work.id);
+    return true;
+  }
+  if (!("workId" in action) || !restored.has(action.workId)) return false;
+  const entry = index.entries.get(action.workId)!;
+  switch (action.type) {
+    case "claim":
+      entry.status = "running";
+      entry.claimKey = event.key;
+      index.active.add(entry);
+      break;
+    case "unknown":
+      entry.status = "needs_reconciliation";
+      entry.reason = action.reason;
+      break;
+    case "settle":
+    case "reconcile":
+      reject(action.outcome === "verified" && action.actualCostUsd === null, "unexpected checkpoint settlement");
+      entry.status = "verified";
+      entry.evidenceRef = action.evidenceRef;
+      entry.reason = null;
+      index.active.delete(entry);
+      break;
+    default: throw Error("Unexpected verified scheduler event");
+  }
+  return true;
+}
+
 const capacityTrace = new TaskExecutionTrace();
 type ReusableEvidence = (work: Task3ScheduledWork) => boolean;
-type Task3Baseline = Pick<SchedulerRead, "bytes" | "stamp" | "parentIdentity"> & { completed: ReadonlySet<string> };
+type Task3Baseline = Pick<SchedulerRead, "bytes" | "stamp" | "parentIdentity"> & { completed: ReadonlySet<string>; prefix?: VerifiedPrefix };
 type RunningTask3Baseline = Task3Baseline & { workId: string; key: string };
 
 // Only the two pre-service startup inspections share a completed-work baseline.
@@ -1190,9 +1230,9 @@ export class FileScheduler {
         }, true, auditAfterAuthority, journal, prior ?? (pass?.active ? pass.checkpoint : undefined));
         if (pass?.active && inspected && current.state) {
           const { bytes, stamp, parentIdentity } = current;
-          pass.checkpoint?.stage(this.registeredPath,current,current.state);
-          pass.captured = { bytes, stamp, parentIdentity, authority: this.task3Registration,
-            completed: completedOtherWork(current.state) };
+          const prefix = pass.checkpoint?.stage(this.registeredPath,current,current.state);
+          pass.captured = { bytes, stamp, parentIdentity, prefix, authority: this.task3Registration,
+            completed: prefix ? new Set() : completedOtherWork(current.state) };
         }
         if (inspected && auditAfterAuthority) await this.auditStableJournal(current, journal);
         return current;
@@ -1332,11 +1372,13 @@ export class FileScheduler {
     // Only immutable, previously settled work on the identical physical log
     // can avoid reopening unrelated external files during a selected status read or admission.
     let reusable: ReusableEvidence | undefined;
-    if (baseline && "reusable" in baseline) {
-      reusable = await baseline.reusable(this.registeredPath,captured);
+    let prefix: VerifiedPrefix | undefined;
+    if (baseline && "restore" in baseline) {
+      prefix = await baseline.restore(this.registeredPath,captured);
     } else if (baseline && captured.bytes === baseline.bytes && same(captured.stamp, baseline.stamp) &&
         captured.parentIdentity === baseline.parentIdentity) {
-      reusable = work => baseline.completed.has(work.id);
+      prefix = baseline.prefix;
+      if (!prefix) reusable = work => baseline.completed.has(work.id);
     }
     let replayed;
     if (auditReplay) {
@@ -1345,7 +1387,7 @@ export class FileScheduler {
       try {
         await auditReplay({ path: this.registeredPath, bytes: captured.bytes }, () => {
           reject(open && !pending, "scheduler audit replay callback repeated or expired");
-          pending = this.replay(captured.bytes, collectClosingChecks, independentTasks, reusable);
+          pending = this.replay(captured.bytes, collectClosingChecks, independentTasks, reusable, prefix);
           const completed = pending.then(() => {});
           void completed.catch(() => {});
           return completed;
@@ -1356,12 +1398,12 @@ export class FileScheduler {
         if (pending) await pending;
         throw error;
       } finally { open = false; }
-    } else replayed = await this.replay(captured.bytes, collectClosingChecks, independentTasks, reusable);
+    } else replayed = await this.replay(captured.bytes, collectClosingChecks, independentTasks, reusable, prefix);
     this.assertPath();
     return { ...replayed, ...captured };
   }
 
-  private async replay(data: string, collectClosingChecks = false, independentTasks = false, reusable?: ReusableEvidence) {
+  private async replay(data: string, collectClosingChecks = false, independentTasks = false, reusable?: ReusableEvidence, prefix?: VerifiedPrefix) {
     reject(!data || data.endsWith("\n"), "incomplete event log tail");
     let state: SchedulerSnapshot | null = null;
     let index = indexReplay([]);
@@ -1371,12 +1413,23 @@ export class FileScheduler {
     const deferred: Task3StepReview[] | undefined = independentTasks && closingChecks ? [] : undefined;
     const events: SchedulerEvent[] = [];
     const keys = new Set<string>();
+    const restored = prefix && new Set<string>();
+    let offset = 0;
     for (const line of data.split("\n")) {
+      if (prefix && offset === prefix.length) {
+        prefix.confirm(state);
+        prefix = undefined;
+      }
+      offset += line.length + 1;
       if (!line) continue;
       const event = JSON.parse(line) as SchedulerEvent;
       reject(!keys.has(event.key), "duplicate event key");
       keys.add(event.key);
       if (hasTask3EventMarker(event)) {
+        if (prefix && restored && state && restoreVerifiedStep(state,index,event,prefix,restored)) {
+          events.push(event);
+          continue;
+        }
         const before = this.captureTask3Context(event, state, index.entries);
         state = applySchedulerEvent(state, event, index);
         await this.checkTask3(event, before, closingChecks, deferred, reusable);
@@ -1398,6 +1451,7 @@ export class FileScheduler {
       }
       events.push(event);
     }
+    reject(!prefix, "missing scheduler checkpoint boundary");
     if (deferred?.length) await this.verifyTaskGroups(deferred);
     return { state, events, closingChecks };
   }
