@@ -932,25 +932,32 @@ function standaloneConfig(checkout: string, oidLength: number): string {
     (oidLength === 64 ? "[extensions]\n\tobjectFormat = sha256\n" : "");
 }
 
-async function approvedObjectClosure(repository: string, baseSha: string, entries: readonly Task3GitTreeEntry[]) {
+// A recursive listing with -t already includes every blob in Git order.
+// Derive the index inputs and object inventory from the same fresh observation.
+async function approvedObjectClosure(repository: string, baseSha: string) {
   const tree = oneGitLine((await runGit(repository, ["rev-parse", baseSha + "^{tree}"])).stdout, "base tree is invalid");
   check(OID_PATTERN.test(tree) && tree.length === baseSha.length, "base tree object format differs");
-  const ids = new Set([baseSha, tree]), files = new Map(entries.map(entry => [entry.path, entry])), trees = new Map([["", tree]]);
+  const ids = new Set([baseSha, tree]), trees = new Map([["", tree]]);
+  const files: Task3GitTreeEntry[] = [];
   const seen = new Set<string>();
   const data = (await runGit(repository, ["ls-tree", "-r", "-t", "-z", "--full-tree", baseSha], { maxStdout: MAX_TREE_OUTPUT_BYTES })).stdout;
-  for (const record of decodeUtf8(data, "base object closure is not UTF-8").split("\0").filter(Boolean)) {
+  check(data.length === 0 || data.at(-1) === 0, "base object closure is truncated");
+  const records = decodeUtf8(data, "base object closure is not UTF-8").split("\0");
+  records.pop(); // Only the final terminator may yield an empty record.
+  for (const record of records) {
     const match = /^(040000|100644|100755) (tree|blob) ([a-f0-9]+)\t([\s\S]+)$/.exec(record);
     check(match && OID_PATTERN.test(match[3]!) && match[3]!.length === baseSha.length, "base object closure is unsupported");
     const [, mode, type, oid, path] = match; validateRelativePath(path!);
     check(!seen.has(path!), "base object closure has duplicate paths"); seen.add(path!);
     if (mode === "040000") { check(type === "tree", "base object closure tree differs"); trees.set(path!, oid!); }
     else {
-      const file = files.get(path!); check(type === "blob" && file?.mode === mode && file.oid === oid, "base object closure file differs");
-      files.delete(path!);
+      check(type === "blob" && (mode === "100644" || mode === "100755"), "base object closure file differs");
+      files.push({ path: path!, mode, oid: oid! });
+      check(files.length <= MAX_TREE_ENTRIES, "base tree entry count exceeds bound");
     }
     ids.add(oid!); check(ids.size <= 2 * MAX_TREE_ENTRIES + 2, "base object closure exceeds bound");
   }
-  check(files.size === 0, "base object closure is incomplete"); return { ids: [...ids].sort(), trees };
+  return { ids: [...ids].sort(), trees, entries: validateTreeEntries(files, baseSha.length) };
 }
 
 async function readSnapshotIndex(path: string, pin: { identity: string; sha256: string }) {
@@ -1040,9 +1047,9 @@ export async function captureTask3StandaloneGit(repository: string, checkout: st
     6, "standalone Git identity is invalid");
   check(samePath(top!, target) && samePath(common!, join(target, ".git")) && samePath(git!, join(target, ".git")) &&
     head === baseSha && branch === "HEAD" && shallow === "true", "standalone Git identity differs");
-  const entries = await task3GitBaseTree(source, baseSha), expected = await approvedObjectClosure(source, baseSha, entries);
+  const expected = await approvedObjectClosure(source, baseSha);
   const indexPin = opening.files.find(row => row.path === join(target, ".git", "index")); check(indexPin, "standalone index missing");
-  const indexSha256 = task3SnapshotIndexDigest(await readSnapshotIndex(indexPin.path, indexPin), entries, expected.trees, baseSha.length);
+  const indexSha256 = task3SnapshotIndexDigest(await readSnapshotIndex(indexPin.path, indexPin), expected.entries, expected.trees, baseSha.length);
   const actual = decodeUtf8((await runGit(target, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
     { maxStdout: (2 * MAX_TREE_ENTRIES + 2) * 66 })).stdout, "standalone object inventory is invalid").trim().split(/\r?\n/).sort();
   check(JSON.stringify(actual) === JSON.stringify(expected.ids), "standalone Git contains missing or extra objects");
@@ -1063,12 +1070,11 @@ export async function createTask3StandaloneGit(options: {
   repository: string; checkout: string; baseSha: string; entries: readonly Task3GitTreeEntry[]; hooksRoot: string;
 }): Promise<void> {
   const repository = await gitRoot(options.repository, options.baseSha), entries = validateTreeEntries(options.entries, options.baseSha.length);
-  const approved = await task3GitBaseTree(repository, options.baseSha);
-  check(JSON.stringify(entries) === JSON.stringify(approved), "standalone tree differs from approved base");
+  const objects = await approvedObjectClosure(repository, options.baseSha);
+  check(JSON.stringify(entries) === JSON.stringify(objects.entries), "standalone tree differs from approved base");
   const destination = await canonicalDestination(options.checkout), hooks = await canonicalEmptyHooksRoot(options.hooksRoot);
   check(disjoint(repository, destination.path) && disjoint(destination.path, hooks.path) && disjoint(repository, hooks.path),
     "standalone checkout and hooks roots overlap");
-  const objects = await approvedObjectClosure(repository, options.baseSha, entries);
   const pack = (await runGit(repository, ["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object", "--window=0", "--depth=0"],
     { input: Buffer.from(objects.ids.join("\n") + "\n"), maxStdout: MAX_SNAPSHOT_PACK_BYTES, timeoutMs: CAT_FILE_TIMEOUT_MS, hooksRoot: hooks.path })).stdout;
   await mkdir(destination.path);

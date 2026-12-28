@@ -181,3 +181,26 @@ test("formal trial isolates edits; the scope check rejects sibling paths before 
     assert.equal(await readFile(join(f.repository, "docs", "日本語.txt"), "utf8"), "raw utf8\n");
   } finally { await f.close(); }
 });
+
+test("standalone inspections use one complete tree listing per boundary and reject a different approved file set", async t => {
+  const f = await fixture(), original = childProcess.spawn;
+  try {
+    await assert.rejects(createTask3StandaloneGit({ ...f.options, entries: f.entries.slice(1) }), /tree differs/);
+    await createTask3StandaloneGit(f.options);
+    let listings = 0;
+    t.mock.method(childProcess, "spawn", ((cmd: string, args: string[], options: Parameters<typeof original>[2]) => {
+      if (cmd === "git" && args.includes("ls-tree")) {
+        assert.ok(args.includes("-t") && args.includes("-r"));
+        listings++;
+      }
+      return original(cmd, args, options!);
+    }) as typeof original);
+    syncBuiltinESMExports();
+    const pins = await captureTask3StandaloneGit(f.repository, f.checkout, f.baseSha);
+    assert.equal(listings, 1);
+    await assertTask3StandaloneGitPinsUnchanged(f.repository, f.checkout, f.baseSha, pins);
+    assert.equal(listings, 2);
+  } finally {
+    t.mock.restoreAll(); syncBuiltinESMExports(); await f.close();
+  }
+});
