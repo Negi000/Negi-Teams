@@ -64,6 +64,15 @@ test("development page confirms the selected step and sends only review pins",as
   await elements.find(e=>e.textContent==="この計画の実行記録を照合する")!.onclick!();
   assert.deepEqual(requests,["summary","plan"]);
   assert.ok(elements.some(e=>e.textContent.endsWith("確認　chosen")));
+  let starting=true;
+  const saved=async()=>({ok:true,json:async()=>({view:"list",starting,rows:[row]})});
+  await runInNewContext(script,{document,fetch:saved});
+  assert.ok(elements.some(e=>e.textContent.includes("実行環境を準備中")));
+  assert.ok(!elements.some(e=>e.tag==="button"));
+  starting=false;
+  await refresh.onclick!();
+  assert.ok(elements.some(e=>e.textContent==="新規依頼・計画・実行管理を開く"));
+  assert.equal(posts,1);
   const views:string[]=[];
   const quick=async(_url:string,options:{headers:Record<string,string>})=>{
     const view=options.headers["X-Negi-Development-View"],cursor=options.headers["X-Negi-Development-Page"];

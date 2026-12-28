@@ -3,7 +3,7 @@ import { dotenvKeys, loadedEnvKeys } from "./env.ts";
 import { coreConfigurationPath, coreDefaultWorkspace, coreOutputPath, coreStateDirectory } from "./coreStatePaths.ts";
 import { DevelopmentExecution } from "./orchestration/developmentExecution.ts";
 import { StartupTrace } from "./startupTrace.ts";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, extname, normalize, relative, resolve, sep } from "node:path";
@@ -80,6 +80,7 @@ import { createTask3FileBridgeHttp } from "./orchestration/task3FileBridgeHttp.t
 import { readTask3ReviewEvidence } from "./orchestration/task3CheckoutVerification.ts";
 import { createTask3DecisionObserver } from "./orchestration/task3DecisionShadow.ts";
 import { Task3ExecutionHost } from "./orchestration/task3ExecutionHost.ts";
+import { startupIntake } from "./startupIntake.ts";
 import { createTask3PlanningHttp } from "./orchestration/task3PlanningHttp.ts";
 import { readTask3FollowUp } from "./orchestration/task3CheckoutVerification.ts";
 import { readTask3MobileProgress } from "./orchestration/task3MobileProgress.ts";
@@ -277,6 +278,34 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
           subscription:codexSubscription,connectionRoot:process.env.NEGI_CODEX_CONNECTION_ROOT,
           available:()=>!!task3Startup&&!task3StorageHeld()&&!shuttingDown}:undefined}:undefined);
   }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
+}
+const openParticipants = async () => process.env.EBI_PARTICIPANTS_DIR
+  ? (await import("./participants/http.ts")).startParticipants(
+      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790),
+      () => intake.stopped ? null : intake.ready ? {
+        planner: task3Startup?.planningService ?? undefined, execution: task3Execution ?? undefined,
+      } : { starting: true })
+  : undefined;
+let participants: Awaited<ReturnType<typeof openParticipants>>;
+const intake = startupIntake(authConfig, () => participants?.participantStore);
+const httpServer = createServer(serveHttp);
+const earlyIntake = HOST === "127.0.0.1" && !!storageHostLease && !!authConfig.token &&
+  !!process.env.EBI_PARTICIPANTS_DIR && storageMode === "indexed" && !storageMaintenance &&
+  process.env.NEGI_VERSIONED_TASKS === "saved-setup/1" && !!setupStartup &&
+  !configurationStartupHeld && !legacyProjectConfiguration;
+if (earlyIntake) {
+  // The normal shutdown routine needs services still being constructed.
+  process.on("SIGTERM", intake.stop);
+  process.on("SIGINT", intake.stop);
+  participants = await openParticipants();
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(PORT, HOST, () => {
+      httpServer.off("error", reject);
+      resolve();
+    });
+  });
+  startupTrace.point("intake-listening");
 }
 try{
   const inspectStartup = startupInspections();
@@ -1217,10 +1246,12 @@ function wantsHtml(req: IncomingMessage): boolean {
   return typeof accept === "string" && accept.includes("text/html");
 }
 
-const httpServer = createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+async function serveHttp(req: IncomingMessage, res: ServerResponse) {
+  if (intake.stopped) { res.writeHead(503); res.end(); return; }
+  let url: URL;
+  try { url = new URL(req.url ?? "/", "http://127.0.0.1"); }
+  catch { res.writeHead(400); res.end(); return; }
   const urlPath = url.pathname;
-  const loopback = isLoopback(req);
 
   // ---- ログイン導線（認証ゲートより前・常に到達可能）----
   // GET /login: トークン入力ページを返す。POST /login: 照合して Cookie を発行する。
@@ -1267,6 +1298,12 @@ const httpServer = createServer(async (req, res) => {
     return;
   }
 
+  await intake.serve(req, res, url);
+}
+
+async function serveApplication(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const urlPath = url.pathname;
+  const loopback = isLoopback(req);
   // Reviews require an authenticated browser cookie, even on loopback.
   if (await archiveOriginApi(req, res, url)) return;
   if (await storageApi(req, res, url)) return;
@@ -1339,7 +1376,7 @@ const httpServer = createServer(async (req, res) => {
     res.writeHead(404);
     res.end("Not Found（dev では Vite の 5173 番を使ってください）");
   }
-});
+}
 
 // ===== WebSocket =====
 // HTTP 入口と同じ二段判定でハンドシェイクをゲートする。ここを塞がないと WS だけ
@@ -1348,6 +1385,7 @@ const wss = new WebSocketServer({
   server: httpServer,
   path: "/ws",
   verifyClient: (info, cb) => {
+    if (!intake.ready) return cb(false, 503, "Unavailable");
     const req = info.req;
     const loopback = isLoopback(req);
     const query = new URL(req.url ?? "/ws", "http://127.0.0.1").searchParams;
@@ -2325,7 +2363,7 @@ async function startFixedEbi(): Promise<void> {
 
 /**
  * ebi-team.config.json の top-level "roles"（カスタム動的ロール）を読み、EBI_ROLES
- * レジストリへマージする。httpServer.listen() より前（＝ spawn 要求を一切受け付けられない
+ * レジストリへマージする。通常APIの有効化 より前（＝ spawn 要求を一切受け付けられない
  * 段階）で完了させ、role 解決が常にマージ後のレジストリを見るようにする。
  * config が無い/roles 未指定なら何もしない。検証失敗時は警告のみで起動は継続する
  * （公開版の既定 engineer のみでも成立するため、サーバごと落とさない）。
@@ -2346,7 +2384,7 @@ async function loadAndRegisterCustomRoles(): Promise<void> {
 /**
  * ebi-team.config.json の top-level "devChannelsAllowlist" を読み、spawnConfig.devChannelsAllowlist
  * （組込み BASE_ALLOWED_DEV_CHANNELS で初期化済み）へ「追加」マージする。重複は無視する。
- * httpServer.listen()／固定エビ自動起動より前に完了させ、以降の spawn が常にマージ後の
+ * 通常APIの有効化／固定エビ自動起動より前に完了させ、以降の spawn が常にマージ後の
  * 許可リストを見るようにする（Registry は spawnConfig 参照を保持する）。
  * config が無い/未指定なら何もしない。検証失敗時は警告のみで起動を継続する。
  */
@@ -2368,7 +2406,7 @@ async function loadAndApplyDevChannelsAllowlist(): Promise<void> {
 
 /**
  * ebi-team.config.json の top-level "defaultBackend" / "backends" を読み、サーバ既定へ反映する。
- * httpServer.listen()／固定エビ自動起動より前に完了させ、以降の spawn（および固定エビの
+ * 通常APIの有効化／固定エビ自動起動より前に完了させ、以降の spawn（および固定エビの
  * backend 解決）が常に config 反映後の既定を見るようにする。
  * config が無い/未指定なら何もしない。検証失敗時は警告のみで起動を継続する
  *（env EBI_BACKEND → claude の従来経路で動く）。
@@ -2421,12 +2459,9 @@ await startupTrace.measure("supervisor-settings",loadAndApplySupervisorEngine);
 const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegistry.restore());
 
 // ===== 起動 / 終了処理 =====
-const participants = process.env.EBI_PARTICIPANTS_DIR
-  ? (await import("./participants/http.ts")).startParticipants(
-      coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790), task3Startup?.planningService ?? undefined, task3Execution ?? undefined)
-  : undefined;
+if (!earlyIntake && !intake.stopped) participants = await openParticipants();
 let stopTransfer:(()=>void)|undefined;
-if(process.env.NEGI_T35_OFFER){
+if(!intake.stopped && process.env.NEGI_T35_OFFER){
   try{
     if(!participants || !task3Execution || !planningOverview)throw Error("T3 unavailable");
     const {serveTransfer}=await import("./orchestration/task3Transfer.ts");
@@ -2434,7 +2469,7 @@ if(process.env.NEGI_T35_OFFER){
     stopTransfer=await serveTransfer(offer,participants.participantStore,task3Execution);
   }catch{console.warn("[ebi-team] T3.5 の転送を保留しました。期限、証明書、実行環境を確認してください。");}
 }
-httpServer.listen(PORT, HOST, () => {
+function onStarted() {
   if(shuttingDown)return;
   startupTrace.point("http-listening");
   // Restore only the already-selected subscription, once, after HTTP is up.
@@ -2488,11 +2523,18 @@ httpServer.listen(PORT, HOST, () => {
   });
   // 固定エビの自動起動（非同期・失敗してもサーバは継続）。
   fixedEbiStartup = startFixedEbi();
-});
+}
+
+process.off("SIGTERM", intake.stop);
+process.off("SIGINT", intake.stop);
+if (!intake.activate(serveApplication)) shutdown();
+else if (earlyIntake) onStarted();
+else httpServer.listen(PORT, HOST, onStarted);
 
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  intake.stop();
   handoffPair?.close();
   stopTransfer?.();
   participants?.close();

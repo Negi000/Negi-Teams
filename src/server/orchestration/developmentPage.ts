@@ -17,7 +17,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18em;overflow:auto;ba
 textarea{box-sizing:border-box;width:100%;padding:.7em;font:14px/1.5 monospace;resize:vertical}
 section:empty{display:none}
 </style>
-<a href="/planning">Task3 の計画画面へ</a><h1>正式な開発依頼</h1>
+<a id="planning-link" href="/planning">Task3 の計画画面へ</a><h1>正式な開発依頼</h1>
 <p>内容と計画担当を確認してください。計画作成には担当の利用枠を使います。コードの実行には別の承認が必要です。</p>
 <button id="refresh">状態を更新</button><span role="status"></span><main></main>
 <script>
@@ -580,14 +580,20 @@ async function load(){
     if(listOnly)headers['X-Negi-Development-View']='list';
     const res=await fetch(api,{headers});
     if(!res.ok) throw Error();
-    const {view,rows,next,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {view,starting,rows,next,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    document.getElementById('planning-link').hidden=!!starting;
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(next||cursor!=='latest')note.textContent+='（表示中）';
     if(cursor!=='latest')add(main,'button','最新の履歴に戻る').onclick=()=>{cursor='latest';return load();};
     let copyRequest;
     if(view==='list'){
-      add(main,'p','保存済みの受付状況です。実行状況と権限は管理画面を開いたときに確認します。');
-      add(main,'button','新規依頼・計画・実行管理を開く').onclick=()=>{listOnly=false;return load();};
+      if(starting){
+        add(main,'p','実行環境を準備中です。保存済みの受付状況を表示しています。'+
+          '「状態を更新」で準備状況を確認できます。取得時刻 '+new Date().toLocaleTimeString());
+      }else{
+        add(main,'p','保存済みの受付状況です。実行状況と権限は管理画面を開いたときに確認します。');
+        add(main,'button','新規依頼・計画・実行管理を開く').onclick=()=>{listOnly=false;return load();};
+      }
     }else{
       add(main,'a','依頼一覧に戻る').href='/planning/development';
       const setup=add(main,'details','');

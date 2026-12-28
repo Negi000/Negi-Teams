@@ -43,6 +43,7 @@ function sameOrigin(req: IncomingMessage) {
   try { const origin = new URL(String(req.headers.origin)); return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host; } catch { return false; }
 }
 type DevelopmentServices = {
+  starting?: boolean;
   dirtyCheckout?:boolean;
   dirtyProjectIds?:readonly string[];
   pair?:import("./task3Pair.ts").Task3Pair;
@@ -62,7 +63,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  {pair,official,dirtyCheckout,dirtyProjectIds}:DevelopmentServices={}) {
+  {pair,official,dirtyCheckout,dirtyProjectIds,starting}:DevelopmentServices={}) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -253,7 +254,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
-      const cursor=req.headers["x-negi-development-page"];
+      const cursor=req.headers["x-negi-development-page"] ?? (starting ? "latest" : undefined);
       const focus=req.headers["x-negi-development-focus"];
       const uuid=z.string().uuid();
       if(req.method==="GET" && ((cursor!==undefined && cursor!=="latest" && !uuid.safeParse(cursor).success) ||
@@ -261,13 +262,14 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       const pageOptions=cursor?{before:cursor==="latest"?undefined:String(cursor),focus:focus as string|undefined}:undefined;
       // Display the saved intake only. Never open planner or execution authorities
       // here, including for a stale request, and return no action handles.
-      if(req.method==="GET" && store && pageOptions && req.headers["x-negi-development-view"]==="list"){
+      if(req.method==="GET" && store && pageOptions && (starting || req.headers["x-negi-development-view"]==="list")){
         try{
           const {rows,next}=store.developmentPage(true,pageOptions);
-          json(res,200,{view:"list",next,rows:rows.map(({selectionId,...row})=>row)});
+          json(res,200,{view:"list",...(starting ? {starting:true} : {}),next,rows:rows.map(({selectionId,...row})=>row)});
         }catch{json(res,503,{error:"依頼一覧を読み取れません。"});}
         return true;
       }
+      if(starting){json(res,503,{});return true;}
       let incompletePlans:true|undefined;
       const plans=operator && official && req.method==="GET"?
         await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;

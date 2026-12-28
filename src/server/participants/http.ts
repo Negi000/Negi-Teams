@@ -5,10 +5,23 @@ import { join } from "node:path";
 import { Participants, Fault } from "./store.ts";
 
 // This socket deliberately has no PTY, control API, WebSocket or static file routes.
-export function startParticipants(folder: string, port: number, planner?: Pick<Task3PlanningService,"authorityId"|"status">,
-  execution?: Pick<Task3ExecutionHost,"status">) {
+type Services = () => {
+  starting?: boolean;
+  planner?: Pick<Task3PlanningService,"authorityId"|"status">;
+  execution?: Pick<Task3ExecutionHost,"status">;
+} | null;
+
+export function startParticipants(folder: string, port: number, current?: Services) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid EBI_PARTICIPANTS_PORT");
   const store = new Participants(join(folder, "participants.sqlite"));
+  const server = participantServer(store, current);
+  server.listen(port, "127.0.0.1", () =>
+    console.log("[ebi-team] participants v1 listening on 127.0.0.1:" + port),
+  );
+  return server;
+}
+
+export function participantServer(store: Participants, current: Services = () => ({})) {
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "no-store");
@@ -33,7 +46,12 @@ export function startParticipants(folder: string, port: number, planner?: Pick<T
       } catch {
         throw new Fault(400, "invalid_json");
       }
-      const result = (value as {op?:unknown}|null)?.op==="developmentStatus"
+      const services = current();
+      if (!services) throw new Fault(503, "unavailable");
+      const { planner, execution } = services;
+      const status = (value as {op?:unknown}|null)?.op==="developmentStatus";
+      if (status && services.starting) throw new Fault(503, "unavailable");
+      const result = status
         ? await store.sharedProgress(token,value,planner,execution ? id=>execution.status(id,undefined,false) : undefined)
         : store.handle(token,value);
       res.end(JSON.stringify(result));
@@ -44,8 +62,5 @@ export function startParticipants(folder: string, port: number, planner?: Pick<T
     }
   });
   server.once("close", () => store.close());
-  server.listen(port, "127.0.0.1", () =>
-    console.log("[ebi-team] participants v1 listening on 127.0.0.1:" + port),
-  );
   return Object.assign(server, { participantStore: store });
 }
