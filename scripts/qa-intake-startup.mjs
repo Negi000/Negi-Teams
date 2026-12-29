@@ -202,15 +202,23 @@ async function indexed(browser) {
         const row = rows.find(row=>row.phase===phase && row.event==="point");
         if (row) return rows;
         if (server.child.exitCode!==null || server.child.signalCode!==null ||
-            (phase==="intake-listening" && rows.some(row=>row.phase==="http-listening")))
+            rows.some(row=>row.phase==="http-listening"))
           throw Error("Startup stopped before "+phase+" at "+rows.at(-1)?.phase);
         await delay(20);
       }
       throw Error("Timeout waiting for "+phase);
     };
-    await waitFor("intake-listening");
+    // The child's elapsedMs starts after static imports. Keep the parent's
+    // first observation separate, including process creation and the preload.
+    await waitFor("module-ready");
+    const firstTraceMs = ms(server.started);
+    const intake = await waitFor("intake-listening");
+    const setup = intake.find(row=>row.phase==="configuration-startup" && row.event==="finish");
+    const listening = intake.find(row=>row.phase==="intake-listening" && row.event==="point");
     const finished = waitFor("http-listening").then(rows=>({
-      normalApiMs:ms(server.started),failedPhases:rows.filter(r=>r.outcome==="threw").map(r=>r.phase),
+      normalApiMs:ms(server.started),firstTraceMs,
+      traceToSetupMs:setup?.elapsedMs,traceToIntakeMs:listening.elapsedMs,
+      failedPhases:rows.filter(r=>r.outcome==="threw").map(r=>r.phase),
       phases:rows.filter(r=>r.event==="finish" && r.durationMs>=100).map(r=>[r.phase,Math.round(r.durationMs)])
     }));
     await observe(page,server.base,token,server.started,finished);
