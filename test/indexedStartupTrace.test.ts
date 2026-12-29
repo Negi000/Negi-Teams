@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
-import { indexedStartupFixture } from "./helpers/indexedStartupFixture.ts";
-import { savedSetupCodexCatalog } from "../src/server/orchestration/modelRegistry.ts";
+import { indexedStartupFixture, prepareIndexedStartup } from "./helpers/indexedStartupFixture.ts";
 
 // Real ordinary server + Windows native storage, synthetic provider. No Task or
 // model turn is sent. Trace observation does not repeatedly audit storage while
@@ -33,25 +31,7 @@ test("ordinary indexed V2 startup separates HTTP listening from execution ready 
     }
   };
   try {
-    const accountRef = await f.project.accountReference("openai", "private-startup-fixture");
-    const catalog = savedSetupCodexCatalog([f.config.astra.model, f.config.sol.model].map(model =>
-      ({ model, efforts: ["medium"], inputModalities: ["text"] })), new Date().toISOString(), accountRef);
-    const apply = async (change: unknown) => {
-      const current = (await f.manager.current())!, preview = await f.manager.preview(change, current.hash, [catalog]);
-      await f.manager.save(change, current.hash, preview.configuration.hash, randomUUID(), [catalog]);
-    };
-    for (const [role, model] of [["coordinator", f.config.astra.model], ["implementer", f.config.sol.model]] as const) {
-      await apply({ kind: "register_profile", profile: { id: role, version: 1, adapterId: catalog.adapterId,
-        adapterVersion: catalog.adapterVersion, providerId: "openai", accountRef, model, effort: "medium", requiredInputModalities: ["text"] } });
-      const current = (await f.manager.current())!;
-      assert.equal(current.schema, "negi-project-configuration/2");
-      if (current.schema !== "negi-project-configuration/2") throw Error("registry missing");
-      const profile = current.modelRegistry.profiles.find(row => row.id === role)!;
-      await apply({ kind: "set_role_binding", binding: { scope: { kind: "global" }, role,
-        profileId: profile.id, profileVersion: profile.version, profileHash: profile.hash } });
-    }
-    await f.prepare();
-    await writeFile(f.providerState, JSON.stringify({ accountId: "private-startup-fixture", threads: {}, nextThread: 0, nextTurn: 0 }));
+    await prepareIndexedStartup(f);
     await record("prepared", { root: f.root });
     const start = performance.now();
     server = await f.launch({ mode: "indexed", built: process.env.NEGI_STARTUP_TRACE_QA_BUILT === "1",

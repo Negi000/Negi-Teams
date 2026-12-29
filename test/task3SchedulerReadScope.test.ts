@@ -985,7 +985,9 @@ test("startup external reads follow pending and appended work as completed histo
     const store={readStartupCheckpoint:()=>marker,saveStartupCheckpoint:(value:string)=>{marker=value;}};
     const run=async()=>{
       const ids=new Set<string>();
+      let servedAt = 0;
       const source=new FileScheduler(path).usingTask3Step(async({work})=>{
+        if (!ids.size) setImmediate(()=>{servedAt=ids.size;});
         ids.add(work.requestId);
         currentStartupCheckpoint()?.workflow(work.requestId,[work.stepId]);
         return true;
@@ -993,6 +995,8 @@ test("startup external reads follow pending and appended work as completed histo
       const scheduler=new FileScheduler(path,{task3Source:source}).usingJournal(journal(calls()));
       const checkpoint=new StartupCheckpoint(store,key,"boot",path);
       await startupInspections()(()=>scheduler.inspectStableState(async()=>{}),checkpoint);
+      if (count >= 100 && !checkpoint.restoredSteps)
+        assert.ok(servedAt > 0 && servedAt < ids.size,"startup must service I/O during the replay");
       return {checked:ids.size,restored:checkpoint.restoredSteps};
     };
     const encode=(events:unknown[])=>events.map(e=>JSON.stringify(e)).join("\n")+"\n";

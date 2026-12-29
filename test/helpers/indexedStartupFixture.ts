@@ -8,6 +8,7 @@ import { LocalProjectSetup } from "../../src/server/orchestration/projectSetup.t
 import { LocalProjectConfiguration } from "../../src/server/orchestration/projectConfiguration.ts";
 import { LocalStorageConsole } from "../../src/server/orchestration/storageConsole.ts";
 import { LocalTaskService } from "../../src/server/orchestration/taskService.ts";
+import { savedSetupCodexCatalog } from "../../src/server/orchestration/modelRegistry.ts";
 import { setup } from "./taskAuthoringFixture.ts";
 
 // A real child process speaking a synthetic provider protocol. No model access.
@@ -74,7 +75,7 @@ export async function indexedStartupFixture(verification?: Parameters<typeof set
     const prepare=async()=>{for(const operation of ["authority-initialize","stage-adopt","runtime-adopt"] as const){const p=await console.preview(operation);await console.apply(p.decision)}};
     const providerState=join(f.root,"provider-state.json");
     const launch=async(options:{mode?:string;maintenance?:boolean;built?:boolean;port?:number;
-      preload?:string;env?:Record<string,string>}={})=>{
+      preload?:string;env?:Record<string,string>;observeStartup?:boolean}={})=>{
       const wire=join(f.root,randomUUID()+".wire.jsonl"),preload=join(f.root,randomUUID()+".preload.mjs");await writeFile(wire,"");
       const modulePath=resolve(options.built?"dist/server/server/master/appServerProcess.js":"src/server/master/appServerProcess.ts");
       await writeFile(preload,`import { AppServerProcess } from ${JSON.stringify(pathToFileURL(modulePath).href)};\n`+
@@ -88,12 +89,13 @@ export async function indexedStartupFixture(verification?: Parameters<typeof set
         NEGI_STORAGE_MAINTENANCE:options.maintenance?"1":"0",EBI_IDLE_NOTIFY:"off",EBI_CONTEXT_GUARD:"off"};
       delete env.NEGI_STORAGE_MODE;if(options.mode!==undefined)env.NEGI_STORAGE_MODE=options.mode;
       Object.assign(env,options.env);
-      const args=["--import",import.meta.resolve("tsx"),"--import",pathToFileURL(preload).href,resolve(options.built?"dist/server/server/index.js":"src/server/index.ts")];
+      const args=[...(options.built && options.observeStartup ? [] : ["--import",import.meta.resolve("tsx")]),"--import",pathToFileURL(preload).href,resolve(options.built?"dist/server/server/index.js":"src/server/index.ts")];
+      const started=performance.now();
       const child=spawn(process.execPath,args,{cwd:serverHome,env,windowsHide:true,stdio:["ignore","pipe","pipe"]});let output="",closed=false;
       child.stdout!.on("data",bytes=>{output+=bytes});child.stderr!.on("data",bytes=>{output+=bytes});
       const exited=new Promise<void>(accept=>child.once("close",()=>{closed=true;accept()}));
       const stop=async()=>{if(!closed)child.kill();await exited};
-      const base=`http://127.0.0.1:${port}`,headers={cookie:"ebi_auth=indexed-fixture-token"};
+      const base=`http://127.0.0.1:${port}`,headers={cookie:"ebi_auth="+env.EBI_AUTH_TOKEN};
       const status=async()=>{const r=await fetch(base+"/api/storage",{headers});if(!r.ok)throw Error("Storage HTTP unavailable");return r.json()};
       const until=async(test:(v:Awaited<ReturnType<typeof status>>)=>boolean)=>{
         const deadline=Date.now()+120_000;let lastState:unknown=null;
@@ -105,10 +107,31 @@ export async function indexedStartupFixture(verification?: Parameters<typeof set
           if(Date.now()>deadline)throw Error("Server state timeout: "+JSON.stringify(lastState)+"\n"+output);
           await new Promise(accept=>setTimeout(accept,100));}
       };
-      try{await until(()=>true)}catch(error){await stop();throw error}
-      return{child,base,headers,wire,status,until,stop,output:()=>output,messages:async()=> (await readFile(wire,"utf8")).trim().split("\n").filter(Boolean).map(row=>JSON.parse(row))};
+      if(!options.observeStartup)try{await until(()=>true)}catch(error){await stop();throw error}
+      return{child,base,headers,wire,status,until,stop,started,output:()=>output,messages:async()=> (await readFile(wire,"utf8")).trim().split("\n").filter(Boolean).map(row=>JSON.parse(row))};
     };
     return{...f,project,manager,bundle,registration,console,prepare,launch,providerState,serverConfig:config,
       close:async(retain=false)=>{if(retain)await f.tasks.close();else await f.close()}};
   } catch(error){await f.close();throw error}
+}
+
+export async function prepareIndexedStartup(f: Awaited<ReturnType<typeof indexedStartupFixture>>) {
+  const accountRef = await f.project.accountReference("openai", "private-startup-fixture");
+  const catalog = savedSetupCodexCatalog([f.config.astra.model, f.config.sol.model].map(model =>
+    ({ model, efforts: ["medium"], inputModalities: ["text"] })), new Date().toISOString(), accountRef);
+  const apply = async (change: unknown) => {
+    const current = (await f.manager.current())!, preview = await f.manager.preview(change, current.hash, [catalog]);
+    await f.manager.save(change, current.hash, preview.configuration.hash, randomUUID(), [catalog]);
+  };
+  for (const [role, model] of [["coordinator", f.config.astra.model], ["implementer", f.config.sol.model]] as const) {
+    await apply({ kind: "register_profile", profile: { id: role, version: 1, adapterId: catalog.adapterId,
+      adapterVersion: catalog.adapterVersion, providerId: "openai", accountRef, model, effort: "medium", requiredInputModalities: ["text"] } });
+    const current = (await f.manager.current())!;
+    if (current.schema !== "negi-project-configuration/2") throw Error("registry missing");
+    const profile = current.modelRegistry.profiles.find(row => row.id === role)!;
+    await apply({ kind: "set_role_binding", binding: { scope: { kind: "global" }, role,
+      profileId: profile.id, profileVersion: profile.version, profileHash: profile.hash } });
+  }
+  await f.prepare();
+  await writeFile(f.providerState, JSON.stringify({ accountId: "private-startup-fixture", threads: {}, nextThread: 0, nextTurn: 0 }));
 }

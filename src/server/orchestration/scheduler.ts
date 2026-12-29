@@ -7,7 +7,7 @@ import { TaskExecutionTrace } from "../taskExecutionTrace.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
+import { setImmediate, setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { verifyMasterTurnDirectory } from "./masterTurnRecords.ts";
 import { runtimeStoragePaths } from "./runtimeStoragePaths.ts";
@@ -1414,6 +1414,7 @@ export class FileScheduler {
     const events: SchedulerEvent[] = [];
     const keys = new Set<string>();
     const restored = prefix && new Set<string>();
+    const startup = startupPass.getStore()?.active;
     let offset = 0;
     for (const line of data.split("\n")) {
       if (prefix && offset === prefix.length) {
@@ -1422,6 +1423,9 @@ export class FileScheduler {
       }
       offset += line.length + 1;
       if (!line) continue;
+      // Awaiting already-resolved verifiers only drains microtasks. Give the
+      // intake socket a turn without releasing the journal or exposing state.
+      if (startup && events.length && events.length % 64 === 0) await setImmediate();
       const event = JSON.parse(line) as SchedulerEvent;
       reject(!keys.has(event.key), "duplicate event key");
       keys.add(event.key);
