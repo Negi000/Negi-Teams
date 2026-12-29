@@ -107,8 +107,6 @@ export async function openVersionedTaskStartup(options: {
   const registration = checkedRegistration(setup.root, options.registration), root = join(setup.root,"task-state");
   const runtime = new RuntimeJournalInventory({ root: join(root, "master-conversations"), turnRoot: registration.turnRoot,
     schedulerPath: registration.schedulerPath });
-  // Do not create proof state or bootstrap a missing native inventory on a hold.
-  check((await (options.trace ? options.trace.measure("versioned-runtime-audit",()=>runtime.audit()) : runtime.audit())).state === "clean", "runtime inventory requires reconciliation");
   const selected = (projectId: string, role: "coordinator" | "implementer"): ExecutionProfileVersion => {
     const binding = current.modelRegistry.bindings.find(b => b.role === role && b.scope.kind === "project" && b.scope.projectId === projectId) ??
       current.modelRegistry.bindings.find(b => b.role === role && b.scope.kind === "global");
@@ -132,9 +130,14 @@ export async function openVersionedTaskStartup(options: {
     catalogs: () => admittedCatalog ? [admittedCatalog] : [], knowledgeProofDirectory, modelGenerations });
   // Existing revision history must authenticate before any writable authority
   // opens. Missing proof stores are an error only if replay needs those proofs.
-  const existingParticipants = await existingVersionedSchedulerParticipants({ ...options, coordinator, drafts, modelGenerations });
-  if(options.trace)await options.trace.measure("versioned-storage-admission",()=>options.admitStorage(existingParticipants));
-  else await options.admitStorage(existingParticipants);
+  const existingParticipants = await runtime.withStartupInspection(async () => {
+    const audit = await (options.trace ? options.trace.measure("versioned-runtime-audit", () => runtime.audit()) : runtime.audit());
+    check(audit.state === "clean", "runtime inventory requires reconciliation");
+    const participants = await existingVersionedSchedulerParticipants({ ...options, coordinator, drafts, modelGenerations });
+    if (options.trace) await options.trace.measure("versioned-storage-admission", () => options.admitStorage(participants));
+    else await options.admitStorage(participants);
+    return participants;
+  });
   const reviews = await (options.trace ? options.trace.measure("versioned-reviews-open",()=>options.openReviews()) : options.openReviews());
   const openProofs = ()=>HumanReviewProofStore.open(join(setup.root, "authoring", "approvals"));
   const proofs = await (options.trace ? options.trace.measure("versioned-proofs-open",openProofs) : openProofs());

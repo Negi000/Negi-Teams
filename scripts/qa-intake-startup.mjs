@@ -83,8 +83,9 @@ async function serve(folder, token) {
     assert.equal(state.entries.filter(row=>row.status==="verified").length,count);
     assert.equal(state.entries.at(-1).status,"queued");
   });
-  await inspect(read,checkpoint);
+  const verified = await inspect(read,checkpoint);
   await inspect(read);
+  await verified?.publish();
   const loading = performance.now();
   const {createTask3PlanningHttp} = await import("../dist/server/server/orchestration/task3PlanningHttp.js");
   const applicationImportMs = ms(loading);
@@ -241,7 +242,9 @@ async function indexed(browser) {
         traceToSetupMs:setup?.elapsedMs,traceToIntakeMs:listening.elapsedMs,
         recoveryImportMs:rows[recovery].durationMs,applicationImportMs:rows[application].durationMs,
         failedPhases:rows.filter(r=>r.outcome==="threw").map(r=>r.phase),
-        phases:rows.filter(r=>r.event==="finish" && r.durationMs>=100).map(r=>[r.phase,Math.round(r.durationMs)])
+        phases:rows.filter(r=>r.event==="finish" && (r.durationMs>=100 || r.phase.startsWith("tasks-") ||
+          r.phase.startsWith("versioned-") || r.phase==="task3-authoring-open" || r.phase==="indexed-storage-admission"))
+          .map(r=>[r.phase,Math.round(r.durationMs)])
       };
     });
     await observe(page,server.base,token,server.started,finished);

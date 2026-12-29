@@ -925,13 +925,20 @@ test("restart authenticates the prefix, revisits paused workflows and new events
         if(fail==="after")throw Error("outer admission failed");
       };
       if(plain)await inspect();
-      else await startupInspections()(inspect,new StartupCheckpoint(store,key,context,path));
+      else {
+        const before = store.readStartupCheckpoint();
+        const verified = await startupInspections()(inspect,new StartupCheckpoint(store,key,context,path));
+        assert.equal(store.readStartupCheckpoint(), before);
+        if (fail === "release") throw Error("guard release failed");
+        await verified?.publish();
+      }
       assert.equal(counts.audits,2);
       assert.equal(counts.appendIntents,0);
       return {snapshot,marker:store.readStartupCheckpoint()};
     } finally {store.close();}
   };
   await assert.rejects(run("boot","after"),/outer admission failed/);
+  await assert.rejects(run("boot","release"),/guard release failed/);
   const cold=await run();
   assert.ok(cold.marker);
   assert.equal(seen.size,3);
@@ -994,7 +1001,8 @@ test("startup external reads follow pending and appended work as completed histo
       },read=>read(),{independentTasks:true});
       const scheduler=new FileScheduler(path,{task3Source:source}).usingJournal(journal(calls()));
       const checkpoint=new StartupCheckpoint(store,key,"boot",path);
-      await startupInspections()(()=>scheduler.inspectStableState(async()=>{}),checkpoint);
+      const verified = await startupInspections()(()=>scheduler.inspectStableState(async()=>{}),checkpoint);
+      await verified?.publish();
       if (count >= 100 && !checkpoint.restoredSteps)
         assert.ok(servedAt > 0 && servedAt < ids.size,"startup must service I/O during the replay");
       return {checked:ids.size,restored:checkpoint.restoredSteps};
@@ -1047,8 +1055,9 @@ test("verified prefix preserves reservations, reconciliation and capacity across
       visits++;
       assert.deepEqual(state,reference);
     });
-    await pair(inspect,checkpoint);
+    const verified = await pair(inspect,checkpoint);
     await pair(inspect);
+    await verified?.publish();
     assert.equal(visits,2);
     assert.equal(checkpoint.restoredSteps,expected);
   };

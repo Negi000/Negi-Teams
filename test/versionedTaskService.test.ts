@@ -44,7 +44,7 @@ import { withConfigurationAdmission } from "../src/server/orchestration/configur
 import { correctionRestoreSchedulerVerifier, readCorrectionRestoreOperation } from "../src/server/orchestration/taskCorrectionRestoreStore.ts";
 import { TaskModelCorrectionRestoreActions } from "../src/server/orchestration/taskModelCorrectionRestoreActions.ts";
 import type { ProjectConfiguration } from "../src/server/orchestration/projectConfiguration.ts";
-import type { TaskExecutionOwner } from "../src/server/orchestration/taskExecutionOwner.ts";
+import { TaskExecutionOwner } from "../src/server/orchestration/taskExecutionOwner.ts";
 
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const now = () => new Date().toISOString();
@@ -1979,11 +1979,45 @@ test("V2 restart catches up both durable human decisions when no Task listener r
   assert.equal(f.trace.filter(value => value === "launch").length, 1);
 }));
 
-test("V2 restart reads terminal state without automatic retry, including known failure holds", async () => fixture(async f => {
+test("V2 startup never queues an attempt with unresolved process ownership", async t => fixture(async f => {
+  const owner = t.mock.method(TaskExecutionOwner, "acquireRecoverableVersioned", async () => { throw Error("owner unavailable"); });
+  await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
+  const held = await eventually(() => f.service.snapshot(f.runId), view => view.status === "needs_reconciliation");
+  assert.equal(held.attempts.length, 1);
+  await f.service.close();
+  const read = t.mock.method(f.scheduler, "read");
+  const restarted = await f.open();
+  assert.equal(read.mock.callCount(), 0);
+  await restarted.pump();
+  assert.equal((await restarted.snapshot(f.runId)).status, "needs_reconciliation");
+  assert.ok(read.mock.callCount() > 0);
+  assert.equal(owner.mock.callCount(), 1);
+  assert.ok(!f.trace.includes("launch"));
+}));
+
+test("V2 startup still consults the shared queue for never-dispatched work", async t => fixture(async f => {
+  await f.scheduler.append({ key: "capacity-zero", at: now(), action: { type: "set_capacity",
+    capacity: { maxConcurrent: 1, planners: 1, workers: 0 }, sourceRef: "fixture" } });
+  await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
+  await f.service.close();
+  const read = t.mock.method(f.scheduler, "read");
+  const restarted = await f.open();
+  assert.ok(read.mock.callCount() > 0);
+  const view = await restarted.snapshot(f.runId);
+  assert.ok(["queued", "ready_for_worker"].includes(view.status));
+  assert.equal(view.attempts.length, 0);
+  assert.ok(!f.trace.includes("launch"));
+}));
+
+test("V2 restart reads terminal state without automatic retry or a queue recovery scan", async t => fixture(async f => {
   await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
   const done = await eventually(() => f.service.snapshot(f.runId), view => view.status === "ready_for_review");
   assert.equal(done.attempts.length, 1); await f.service.close();
-  const restarted = await f.open(); assert.equal((await restarted.snapshot(f.runId)).status, "ready_for_review");
+  const read = t.mock.method(f.scheduler, "read");
+  const restarted = await f.open();
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal((await restarted.snapshot(f.runId)).status, "ready_for_review");
+  assert.ok(read.mock.callCount() > 0, "an explicit status read must still check the scheduler");
   await restarted.pump(); assert.equal(f.trace.filter(value => value === "launch").length, 1);
 }, "passed"));
 

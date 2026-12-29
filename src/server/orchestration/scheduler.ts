@@ -955,7 +955,9 @@ export function startupInspections() {
       await startupPass.run(pass, inspect);
       if (first && calls === 1) {
         saved = pass.captured;
-        if (saved) await checkpoint?.publish();
+        // Only the host knows when both startup guards have closed cleanly.
+        // Return a staged observation without advancing durable recovery state.
+        if (saved) return checkpoint;
       }
     } finally {
       pass.active = false;

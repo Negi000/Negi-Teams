@@ -244,8 +244,11 @@ export class VersionedTaskService {
       if (!await service.request(run) || await service.marker(run, "stop") || await service.marker(run, "failure")) continue;
       try {
         const options = await service.options(run), { state } = await readVersionedTask(options);
+        // Only never-dispatched work can rejoin the queue. An authenticated
+        // terminal or attempted run needs no scheduler scan for this decision.
+        if (state && (state.attempts.length || !["queued", "ready_for_worker"].includes(state.status))) continue;
         const entry = (await scheduler.read()).state?.entries.find(item => item.work.id === run.config.runId);
-        if ((!state || !state.attempts.length && ["queued", "ready_for_worker"].includes(state.status)) && (!entry || entry.status === "queued") &&
+        if ((!entry || entry.status === "queued") &&
           await read(join(run.config.outputDir, "execution-owner.json")) === null && await read(join(run.config.outputDir, "execution-guard.lock")) === null) {
           await withTaskPreflightLock(service.root, run.config.runId, run.configSha256, () => prepareVersionedTask(options));
           service.ready.add(run.config.runId);

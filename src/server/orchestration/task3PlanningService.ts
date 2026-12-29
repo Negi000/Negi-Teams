@@ -9,6 +9,7 @@ import { parseTask3PlanningRequest, task3PlanningHoldMessages, task3PlanningProj
   type Task3PlanningHostHold,
   type Task3BridgeImagePin, type Task3PlanningRequest, type Task3PlanningStatus } from "../../shared/task3Planning.ts";
 import { readTask3ContinuationHead } from "./task3WorktreeGit.ts";
+import { initializeTask3Store } from "./task3StoreOpening.ts";
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { ProjectTaskStatusRead } from "./scheduler.ts";
 import type { MasterConversationAuthority } from "./masterConversations.ts";
@@ -115,7 +116,7 @@ export class Task3PlanningService {
   private releaseFailure: unknown = null;
   private constructor(private readonly options: Options, private readonly requests: Task3PlanningRequests) {}
   static async open(options: Options) {
-    const requests = await options.configuration.withStableHistory(() => Task3PlanningRequests.open(
+    const requests = await initializeTask3Store(options.configuration, () => Task3PlanningRequests.open(
       join(options.configuration.setup.root, "authoring", "task3-planning-requests")));
     return new Task3PlanningService(options, requests);
   }

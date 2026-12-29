@@ -8,6 +8,7 @@ import { decodeIndexedInventoryRead, IndexedInventoryRead, type IndexedInventory
   type InventoryReadOrder, type InventoryStageRead } from "../src/server/orchestration/indexedInventoryRead.ts";
 import { MasterConversationAuthority, MasterConversationHeldError } from "../src/server/orchestration/masterConversations.ts";
 import { MasterConversationInventory } from "../src/server/orchestration/masterConversationInventory.ts";
+import { masterStorageReadyForShutdown, masterStorageTicket } from "../src/server/orchestration/masterStorageGuard.ts";
 import { RuntimeJournalInventory } from "../src/server/orchestration/runtimeJournalInventory.ts";
 import { FileScheduler, type SchedulerEvent } from "../src/server/orchestration/scheduler.ts";
 
@@ -66,6 +67,30 @@ async function setup(dir: string) {
     reader: new IndexedInventoryRead({ ...defaults, schedulerPath }),
     authority: new MasterConversationAuthority({ ...defaults, stageStorage: "indexed", runtimeStorage: "indexed" }) };
 }
+
+test("startup holds one native guard through independent audits and releases it on rejection", windows, async () => fixture(async f => {
+  const original = await readFile(f.schedulerPath);
+  await f.runtime.withStartupInspection(async () => {
+    const ticket = masterStorageTicket(f.root);
+    assert.ok(ticket);
+    assert.equal((await f.runtime.audit()).state, "clean");
+    let inspected = false;
+    await f.authority.assertStartupSafe(f.cwd, state => {
+      assert.ok(state);
+      assert.deepEqual(masterStorageTicket(f.root), ticket);
+      inspected = true;
+    });
+    assert.ok(inspected);
+  });
+  assert.ok(masterStorageReadyForShutdown());
+  await assert.rejects(f.runtime.withStartupInspection(async () => {
+    assert.equal((await f.runtime.audit()).state, "clean");
+    await writeFile(f.schedulerPath, Buffer.concat([original, Buffer.from("partial")]));
+    await f.authority.assertStartupSafe(f.cwd);
+  }), MasterConversationHeldError);
+  assert.ok(masterStorageReadyForShutdown());
+  assert.deepEqual(await readFile(f.schedulerPath), Buffer.concat([original, Buffer.from("partial")]));
+}));
 
 test("native paired reads match standalone signed audits, preserve bytes and report pending without repair", windows, async () => fixture(async f => {
   const files = [f.stage.databasePath, f.runtime.databasePath, f.runtime.registrationPath, f.schedulerPath, join(f.root, "signing-key.json")];

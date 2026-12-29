@@ -71,6 +71,12 @@ export class RuntimeJournalInventory {
   withStorage<T>(run: () => Promise<T>): Promise<T> {
     return withMasterStorageGuard(this.root, run, { createIfMissing: false });
   }
+  /** Keep the initial audit and the following read-only admission under one
+   * native guard. Each nested reader still validates its own current evidence.
+   * Release must finish before any service opens writable stores. */
+  withStartupInspection<T>(inspect: () => Promise<T>): Promise<T> {
+    return withMasterStorageGuard(this.root, inspect, { createIfMissing: false, reuseHelper: true });
+  }
   private async invoke(action: string, extra: Record<string, unknown> = {}, confirm?: () => Promise<void>): Promise<Record<string, unknown>> {
     const frozen = structuredClone(extra);
     check(!confirm || action === "auditScheduler", "replay confirmation is limited to scheduler reads");

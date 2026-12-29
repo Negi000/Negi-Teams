@@ -33,6 +33,7 @@ import type { MasterOrigin } from "../../shared/conversations.ts";
 import { readMasterTurnOrigin } from "./masterTurnRecords.ts";
 import { inspectTaskExecutionOwner, TaskExecutionOwner } from "./taskExecutionOwner.ts";
 import { LocalTaskReconciliation, type InspectTaskProvider, type TaskReconciliationView } from "./taskReconciliation.ts";
+import { StartupTrace } from "../startupTrace.ts";
 import { RuntimeJournalInventory } from "./runtimeJournalInventory.ts";
 import { TaskPreflightRecovery, withTaskPreflightLock, type PreflightRecoveryView } from "./taskPreflightRecovery.ts";
 import type { VaultTaskContract } from "./vaultTaskContract.ts";
@@ -133,6 +134,7 @@ export interface TaskServiceStorageOptions { storage?: "indexed";preflightClosur
   initialResultRecovery?: "host";
   /** Trusted complete V2 participant, absent in production until all gates pass. */
   versionedTasks?: VersionedTaskServiceParticipant;
+  startupTrace?: StartupTrace;
   /** Host-owned startup admission on this service's actual registered scheduler. */
   inspectIndexedStartup?: (scheduler: FileScheduler, inspect: (state: SchedulerSnapshot | null) => void) => Promise<void>;
   task3History?: Task3SchedulerParticipants }
@@ -271,14 +273,19 @@ export class LocalTaskService {
         verifyCorrectionRestore: correctionRestoreSchedulerVerifier(options.versionedTasks.proofs) } : {}) });
     // Check the fixed registration before creating any Task proof/result state.
     // Missing/partial indexed storage is a hold, never an implicit bootstrap.
-    if (inventory) {
-      if ((await inventory.audit()).state !== "clean") throw new Error("Task runtime storage requires reconciliation");
-    } else await scheduler.assertStorageCompatible();
+    const trace = options.startupTrace ?? new StartupTrace(false);
     const inspectStartup = options.inspectIndexedStartup;
-    const capacityMatches = inspectStartup && await scheduler.inspectStartupSubscription(capacity, inspect => inspectStartup(scheduler, inspect));
+    let capacityMatches = false;
+    if (inventory) {
+      const inspect = async () => {
+        if ((await trace.measure("tasks-runtime-audit", () => inventory.audit())).state !== "clean") throw new Error("Task runtime storage requires reconciliation");
+        return inspectStartup ? scheduler.inspectStartupSubscription(capacity, read => inspectStartup(scheduler, read)) : false;
+      };
+      capacityMatches = inspectStartup ? await inventory.withStartupInspection(inspect) : await inspect();
+    } else await scheduler.assertStorageCompatible();
     await mkdir(root, { recursive: true });
     const operationProofs = await HumanReviewProofStore.open(join(root, "operation-proofs"));
-    if (!capacityMatches) await scheduler.ensureSubscriptionConfiguration(capacity);
+    if (!capacityMatches) await trace.measure("tasks-capacity-init", () => scheduler.ensureSubscriptionConfiguration(capacity));
     const results = await TaskResultStore.open(join(root, "task-results"));
     const reconciliation=await LocalTaskReconciliation.open(join(root,"reconciliation-proofs"),runtime.inspectProvider);
     if(options.preflightClosure!==undefined&&options.preflightClosure!=="close_unsubmitted/1")throw Error("Preflight closure activation invalid");
@@ -289,9 +296,9 @@ export class LocalTaskService {
       // Install the native facade and its source/storage guards before review
       // recovery can publish a result or restored queued work can run.
       const { reviews, ...participant } = options.versionedTasks;
-      service.versioned = await VersionedTaskService.open(root, scheduler, participant,
+      service.versioned = await trace.measure("tasks-recovery", () => VersionedTaskService.open(root, scheduler, participant,
         (config, existing) => service.validateVersionedRegistration(config, existing), () => service.wake(),
-        id => service.publishResult(id), true, options.initialResultRecovery !== "host");
+        id => service.publishResult(id), true, options.initialResultRecovery !== "host"));
       if(options.holdExecutionScheduling)service.versioned.holdExecutionScheduling();
       if (reviews) {
         try { await service.connectReviews(reviews); }

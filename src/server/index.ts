@@ -217,6 +217,7 @@ if(process.env.NEGI_T3_OFFICIAL_REVIEW){
 }
 try{
   const inspectStartup = startupInspections();
+  let verifiedStartup: InstanceType<typeof StartupCheckpoint> | undefined;
   // Capture the trusted catalog before opening any runtime service, so its
   // read-only maintenance registration survives a later storage failure.
   taskCatalog=taskConfigPath?await readServiceConfig(taskConfigPath):setupStartup?.tasks??null;
@@ -255,7 +256,7 @@ try{
             ? new StartupCheckpoint(participants.participantStore,history.task3Authority.registrations,
               JSON.stringify([bootConfiguration!.hash,officialConfigDigest]),registration.schedulerPath)
             : undefined;
-          await inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout),checkpoint);
+          verifiedStartup = await inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout),checkpoint);
         },
         registerRun:(...args)=>{if(!taskService||executionHeld())throw Error("V2 Task registration is held");return taskService.registerVersionedRun(...args)}}));
       reviewService=versionedStartup.reviews;
@@ -267,12 +268,16 @@ try{
     const reviews=reviewConfigPath?await readServiceConfig(reviewConfigPath):setupStartup?.reviews;
     if(reviews&&!reviewService)reviewService=await startupTrace.measure("reviews-open",()=>LocalReviewService.open(reviews));
     if(taskCatalog)taskService=await startupTrace.measure("tasks-open",()=>LocalTaskService.open(taskCatalog,undefined,
-      {...taskStorageForStartup(storageMode,{saved:!!setupStartup,legacyConfigured:legacyProjectConfiguration}),
+      {...taskStorageForStartup(storageMode,{saved:!!setupStartup,legacyConfigured:legacyProjectConfiguration}), startupTrace,
          holdExecutionScheduling:executionRuntimeHeld||setupStartup?.legacyAuthoringAvailable===false,
          ...preflightClosureForStartup(process.env.NEGI_PREFLIGHT_CLOSURE),
          ...(versionedStartup?{versionedTasks:versionedStartup.participant,task3History:versionedStartup.task3History,initialResultRecovery:"host" as const,
-           inspectIndexedStartup:(scheduler,inspect)=>startupTrace.measure("indexed-storage-admission",()=>
-             inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout,{scheduler,inspect})))}:{})}));
+           inspectIndexedStartup:(scheduler,inspect)=>startupTrace.measure("indexed-storage-admission",async()=>{
+             await inspectStartup(()=>storageConsole!.assertIndexedExecutionAllowed(setupStartup!.config.checkout,{scheduler,inspect}));
+           })}:{})}));
+    // A failed second inspection or native guard release must leave the last
+    // successful startup checkpoint untouched.
+    await verifiedStartup?.publish();
     // V2 open already connected this exact Review participant before recovery.
     // Keep the legacy/different-participant connection and fresh result recovery.
     if(taskService&&reviewService&&versionedStartup?.participant.reviews!==reviewService)await startupTrace.measure("reviews-connect",()=>taskService!.connectReviews(reviewService!));

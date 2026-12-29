@@ -1,5 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { withTask3StartupStores } from "./task3StoreOpening.ts";
 import type { LocalProjectConfiguration } from "./projectConfiguration.ts";
 import { MasterConversationAuthority } from "./masterConversations.ts";
 import type { PlannerProvenanceParticipant } from "../master/codexAppServerBrain.ts";
@@ -61,16 +62,32 @@ export async function existingTask3SchedulerHistory(configuration: LocalProjectC
   new Task3StepScheduler(authority, scheduler);
   return { task3Source: scheduler, task3Authority: authority };
 }
-/** Called only after the normal saved-setup/storage startup admission. No
- * maintenance reader should invoke this writer initialization. */
-export async function openTask3AuthoringStartup(options: { configuration: LocalProjectConfiguration;
+async function openPlannerProofs(setupRoot: string) {
+  const root = join(setupRoot, "authoring", "task3-planner-proofs");
+  await directory(setupRoot); await directory(dirname(root));
+  let prior = true;
+  try { await lstat(root); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") prior = false; else throw error; }
+  if (prior) { await directory(root); return HumanReviewProofStore.openExisting(root); }
+  const created = await HumanReviewProofStore.open(root); await directory(root); return created;
+}
+
+type StartupOptions = { configuration: LocalProjectConfiguration;
   conversations: MasterConversationAuthority; turnRoot: string; masterId: string;
   legacyPlanner: PlannerProvenanceParticipant; assertWritable: () => void;
   official?:OfficialHistory; plannerReadsShareStorage?: true;
   planning?: { root: string; conversations: (masterId: string) => MasterConversationAuthority;
     createAdapter: (context: Task3PlannerAdapterContext, account?: ManagedSubscriptionTaskAccount) => MasterBrain;
     hostHold?: () => Task3PlanningHostHold | null; subscription?: Pick<CodexSubscriptionConnection, "status" | "withSelectedAccount"> &
-      Partial<Pick<CodexSubscriptionConnection, "taskPlanningCatalog">> } }) {
+      Partial<Pick<CodexSubscriptionConnection, "taskPlanningCatalog">> } };
+
+/** Called only after the normal saved-setup/storage startup admission. No
+ * maintenance reader should invoke this writer initialization. */
+export async function openTask3AuthoringStartup(options: StartupOptions) {
+  options.assertWritable();
+  return withTask3StartupStores(options.configuration, () => openStores(options));
+}
+
+async function openStores(options: StartupOptions) {
   options.assertWritable();
   let closed = false;
   const sessions = new Set<Task3PlannerSession>();
@@ -82,14 +99,7 @@ export async function openTask3AuthoringStartup(options: { configuration: LocalP
     assertWritable();
     if (options.planning?.hostHold?.()) throw new PlanningHostUnavailableError();
   };
-  const root = join(options.configuration.setup.root, "authoring", "task3-planner-proofs");
-  const proofs = await options.configuration.withStableHistory(async () => {
-    await directory(options.configuration.setup.root); await directory(dirname(root));
-    let prior = true;
-    try { await lstat(root); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") prior = false; else throw error; }
-    if (prior) { await directory(root); return HumanReviewProofStore.openExisting(root); }
-    const created = await HumanReviewProofStore.open(root); await directory(root); return created;
-  });
+  const proofs = await openPlannerProofs(options.configuration.setup.root);
   const makePlanner = (choice: ConstructorParameters<typeof Task3PlannerSourceProvenance>[0]["choice"]) => new Task3PlannerSourceProvenance({
     configuration: options.configuration, conversations: options.conversations, turnRoot: options.turnRoot, masterId: options.masterId,
     proofs, choice, reviewAvailable: true, projectConversations: options.planning?.conversations });

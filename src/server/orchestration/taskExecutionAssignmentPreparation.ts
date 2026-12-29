@@ -5,6 +5,7 @@ import { link, lstat, mkdir, open, readdir, realpath, unlink } from "node:fs/pro
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HumanReviewProofStore } from "./humanReviewProof.ts";
+import { initializeTask3Store } from "./task3StoreOpening.ts";
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
 import type { Original as Task3SavedPlannerSource } from "./task3PreparationInputs.ts";
@@ -88,7 +89,7 @@ export class TaskExecutionAssignmentPreparation {
       for (const path of [dirname(root), root, inputRoot]) { await mkdir(path, { recursive: false }).catch(error => { if (error.code !== "EEXIST") throw error; }); await directory(path); }
       return new TaskExecutionAssignmentPreparation(root, inputRoot, await HumanReviewProofStore.open(join(root, "approvals")), configuration, verifier);
     };
-    return mode === "existing" ? openStore() : configuration.withStableHistory(openStore);
+    return mode === "existing" ? openStore() : initializeTask3Store(configuration, openStore);
   }
   private path(id: string, pending = false) { return join(this.root, task3PreparationRequestId(id) + (pending ? ".pending.json" : ".json")); }
   private async pending() { return (await readdir(this.root)).filter(name => name.endsWith(".pending.json")); }

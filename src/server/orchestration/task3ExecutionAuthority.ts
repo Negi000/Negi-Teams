@@ -6,6 +6,7 @@ import { link, lstat, mkdir, open, readdir, realpath, unlink } from "node:fs/pro
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HumanReviewProofStore, type HumanReviewReceipt } from "./humanReviewProof.ts";
+import { initializeTask3Store } from "./task3StoreOpening.ts";
 import type { LocalProjectConfiguration, ProjectConfiguration } from "./projectConfiguration.ts";
 import type { ProjectSettings } from "./projectSetup.ts";
 import type { SavedExecutionSettings } from "./savedProjectConfigurationEvidence.ts";
@@ -146,7 +147,7 @@ export class Task3ExecutionAuthority {
       }
       return service;
     };
-    return mode === "existing" ? openAuthority() : configuration.withStableHistory(openAuthority);
+    return mode === "existing" ? openAuthority() : initializeTask3Store(configuration, openAuthority);
   }
   private async fence() {
     for (const [path, pin] of this.identities) { const info = await directory(path); check(info.dev === pin.dev && info.ino === pin.ino, "authority directory replaced"); }
