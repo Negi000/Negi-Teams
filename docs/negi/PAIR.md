@@ -23,6 +23,41 @@ Teams の「正式な開発依頼」画面（`/planning/development`）で「開
 
 正式な依頼を保存している Teams Core を共有元とする。共有元は `EBI_PARTICIPANTS_DIR`、両端末は `EBI_AUTH_TOKEN` を設定する。各端末でローカルの Teams にログインする。進捗を読むだけなら閲覧側に依頼のコピーも Codex のログインも不要。
 
+#### 進捗専用のペアを新しく作る
+
+既に転送用ペアがあれば[その設定を再利用](#端末ペアを設定済みの場合)できる。進捗だけを共有する場合は Node.js 24 と OpenSSL 3 を使う。WindowsではGitに付属する `openssl.exe` も使える。各端末で管理者本人だけが読める保存先を用意し、リポジトリや同期ドライブの外に置く。
+
+1. 両端末でそれぞれ下のコマンドを実行する。例の `100.64.0.10` は**どちらも共有元WindowsのTailscale IPv4**に置き換える。ポートと共有するプロジェクトIDは両端末で揃える。出力先の末尾のフォルダは新規に作成される。
+
+   Windows（PowerShell）
+
+   ```powershell
+   node scripts/progress-pair.mjs init "$HOME/negi-progress" send 100.64.0.10 39855 negi-navi negi-teams
+   ```
+
+   Pi（シェル）
+
+   ```sh
+   node scripts/progress-pair.mjs init "$HOME/negi-progress" receive 100.64.0.10 39855 negi-navi negi-teams
+   ```
+
+2. 相手を確認できる経路で各端末の `public.json` だけを交換し、相手の公開ファイルを自分の `$HOME/peer-public.json` として保存する。`local.key` は端末内に保管する。両端末で次を実行し、表示された相手のSHA-256を、相手の初期化時に表示された値と照合する。
+
+   ```sh
+   node scripts/progress-pair.mjs link "$HOME/negi-progress" "$HOME/peer-public.json"
+   ```
+
+3. 共有元の起動環境で `NEGI_T35_PROGRESS` に生成された `progress.json` の絶対パスを指定し、待機中にTeamsを再起動する。PiでTeamsを常用している場合はPi側でも同様に指定する。既存の設定や証明書は上書きされない。証明書の有効期間は365日。更新時は新しいフォルダで同じ手順を行い、両端末の設定先を変更する。
+
+**Piで進捗だけを見る場合**　サーバーをビルド済みのTeamsで、Pi専用のログイン値を保護された環境変数 `EBI_AUTH_TOKEN` に設定してから起動する。Windowsの認証情報やDBは不要。常用Coreを同じポートで起動している場合はそちらを使う。
+
+```sh
+export NEGI_T35_PROGRESS="$HOME/negi-progress/progress.json"
+node dist/server/server/progressViewer.js
+```
+
+Pi上のブラウザで `http://127.0.0.1:8787/planning/development` にログインする。閲覧画面は外部に公開しない。共有を終了するには閲覧画面のプロセスを止め、共有元で `NEGI_T35_PROGRESS` を解除してTeamsを再起動する。
+
 #### 端末ペアを設定済みの場合
 
 両端末の Teams を `c2b42cb` 以降に更新する。各端末で `NEGI_T35_PAIR` が指す JSON に、次の例の `progress` 項目を追加する。元の設定は残す。共有元は `send`、閲覧側は `receive`。両端末で同じプロジェクトIDと進捗用ポートを指定する。ID の並び順は自由。転送用とは別の空きポートを選ぶ。
