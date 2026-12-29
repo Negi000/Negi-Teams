@@ -3,11 +3,11 @@ import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
 import { PairBlocked } from "./task3Pair.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
-import { developmentPage } from "./developmentPage.ts";
+import { developmentPageOptions, json, planningSession, sendDevelopmentList, sendDevelopmentPage } from "./developmentIntake.ts";
 import { z } from "zod";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {LocalDestination} from "./task3Destination.ts";
-import { isLoopback, parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
+import { isLoopback, type AuthConfig } from "../auth.ts";
 import { Task3PlanningRejected, type Task3PlanningService } from "./task3PlanningService.ts";
 import { parsePlanningImagePin, planningRequestId } from "./task3PlanningRequests.ts";
 import { task3PlanningPageHtml } from "./task3PlanningPage.ts";
@@ -25,10 +25,6 @@ function acceptsLocalRequest(catalog: Awaited<ReturnType<Task3PlanningService["c
 }
 
 type Service = Pick<Task3PlanningService, "catalog" | "submit" | "status"> & Partial<Pick<Task3PlanningService, "closeMissing" | "authorityId" | "overview">>;
-function json(res: ServerResponse, status: number, value: unknown) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-  res.end(JSON.stringify(value));
-}
 class BodyError extends Error { constructor(readonly status: number) { super("Invalid planning request body"); } }
 async function body(req: IncomingMessage, limit=80_000): Promise<unknown> {
   if (typeof req.headers["content-type"] !== "string" || !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"])) throw new BodyError(415);
@@ -43,7 +39,6 @@ function sameOrigin(req: IncomingMessage) {
   try { const origin = new URL(String(req.headers.origin)); return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host; } catch { return false; }
 }
 type DevelopmentServices = {
-  starting?: boolean;
   dirtyCheckout?:boolean;
   dirtyProjectIds?:readonly string[];
   pair?:import("./task3Pair.ts").Task3Pair;
@@ -63,7 +58,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  {pair,official,dirtyCheckout,dirtyProjectIds,starting}:DevelopmentServices={}) {
+  {pair,official,dirtyCheckout,dirtyProjectIds}:DevelopmentServices={}) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -95,21 +90,14 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     const followUp = page && url.search ? task3FollowUpQuery(url.searchParams) : null;
     const bridgePin = page && url.search ? task3BridgeInputQuery(url.searchParams) : null;
     const reuse = page && url.search ? task3PlanningReuseQuery(url.searchParams) : null;
-    const cookie = parseCookie(req.headers.cookie, "ebi_auth");
-    if (!auth.token || !cookie || !tokenMatches(cookie, auth.token)) {
-      if (page && req.method === "GET" && (!url.search || followUp || bridgePin || reuse)) {
-        res.writeHead(302, { Location: "/login?returnTo=" + encodeURIComponent(url.pathname + url.search), "Cache-Control": "no-store" }); res.end();
-      }
-      else json(res, 401, { error: "ログインしてください。" });
-      return true;
-    }
+    const returnTo = page && (!url.search || followUp || bridgePin || reuse) ? url.pathname + url.search : undefined;
+    if (!planningSession(req, res, auth, returnTo)) return true;
     if(dirtyCheckout && req.method!=="GET"){
       json(res,503,{error:"未コミットの変更があるため、履歴の閲覧のみ可能です。"});return true;
     }
     if (url.search && !followUp && !bridgePin && !reuse) { json(res, 404, { error: "画面または依頼がありません。" }); return true; }
     if (development && !url.search && req.method === "GET") {
-      res.writeHead(200, {"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Frame-Options":"DENY"});
-      res.end(developmentPage);
+      sendDevelopmentPage(res);
       return true;
     }
     // Only the destination's authenticated local UI can inspect registered file contents.
@@ -254,22 +242,12 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
-      const cursor=req.headers["x-negi-development-page"] ?? (starting ? "latest" : undefined);
-      const focus=req.headers["x-negi-development-focus"];
-      const uuid=z.string().uuid();
-      if(req.method==="GET" && ((cursor!==undefined && cursor!=="latest" && !uuid.safeParse(cursor).success) ||
-          !uuid.optional().safeParse(focus).success)){json(res,400,{});return true;}
-      const pageOptions=cursor?{before:cursor==="latest"?undefined:String(cursor),focus:focus as string|undefined}:undefined;
-      // Display the saved intake only. Never open planner or execution authorities
-      // here, including for a stale request, and return no action handles.
-      if(req.method==="GET" && store && pageOptions && (starting || req.headers["x-negi-development-view"]==="list")){
-        try{
-          const {rows,next}=store.developmentPage(true,pageOptions);
-          json(res,200,{view:"list",...(starting ? {starting:true} : {}),next,rows:rows.map(({selectionId,...row})=>row)});
-        }catch{json(res,503,{error:"依頼一覧を読み取れません。"});}
+      const pageOptions = req.method === "GET" ? developmentPageOptions(req) : undefined;
+      if (pageOptions === null) { json(res, 400, {}); return true; }
+      if (store && pageOptions && req.headers["x-negi-development-view"] === "list") {
+        sendDevelopmentList(res, store, pageOptions, false);
         return true;
       }
-      if(starting){json(res,503,{});return true;}
       let incompletePlans:true|undefined;
       const plans=operator && official && req.method==="GET"?
         await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;

@@ -1,138 +1,36 @@
 // .env を最初に読み込む（他 import が module-level で process.env を読む前に適用）。
 import { dotenvKeys, loadedEnvKeys } from "./env.ts";
 import { coreConfigurationPath, coreDefaultWorkspace, coreOutputPath, coreStateDirectory } from "./coreStatePaths.ts";
-import { DevelopmentExecution } from "./orchestration/developmentExecution.ts";
+import type * as Tasks from "./taskStartupServices.ts";
+import type * as App from "./applicationServices.ts";
 import { StartupTrace } from "./startupTrace.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, extname, normalize, relative, resolve, sep } from "node:path";
-import { WebSocketServer, WebSocket } from "ws";
-import {
-  Registry,
-  hasControlBridge,
-  isNotifyMode,
-  supportsChannelInject,
-  type DeliverOutcome,
-  type WorktreeMeta,
-} from "./registry.ts";
-import { Mailbox } from "./mailbox.ts";
-import { configureDeliveryLog, deliveryLogPath, logDelivery } from "./deliveryLog.ts";
-import { buildAckFatalMessage, decideAckFailureAction } from "./ackRespawn.ts";
-import { buildFinalReportRelayText } from "./finalReport.ts";
+import type { DeliverOutcome, WorktreeMeta } from "./registry.ts";
 import type { Agent, SpawnConfig, AgentHandlers, LaunchParams } from "./agent.ts";
-import {
-  BASE_ALLOWED_DEV_CHANNELS,
-  DEFAULT_BACKEND_ID,
-  EBI_CONTROL_MCP_NAME,
-  applyEnvDenyList,
-  buildLaunchArgs,
-  getBackend,
-  initialInjectFor,
-  resolveBackend,
-  resolveBackendId,
-  type BackendId,
-  type BackendLaunchInput,
-  type ControlMcpSpec,
-} from "./backends/index.ts";
-import { addWorktree, removeWorktree } from "./git.ts";
-import { Supervisor } from "./supervisor.ts";
-import {
-  loadFixedEbi,
-  supervisorEngineFrom,
-  loadRawCustomRoles,
-  loadDevChannelsAllowlist,
-  loadBackendSettings,
-  validatePermissionMode,
-  DEFAULT_PERMISSION_MODE,
-  EMPTY_BACKEND_SETTINGS,
-  type BackendSettings,
-  type FixedEbiSpec,
-} from "./config.ts";
-import { EBI_ROLES, resolveRole, registerCustomRoles, unknownRoleError } from "./roles.ts";
-import { isRunningFromSrc, mcpConfigPathFor, type McpConfigRole } from "./mcpConfigPath.ts";
-import { needsPreflight, runPreflight } from "./backendPreflight.ts";
-import {
-  FixedEbiManager,
-  applyMasterBackendFailsafe,
-  applyMasterMcpConfig,
-  applyMasterUiOverride,
-} from "./fixedEbi.ts";
-import { MasterSession, sanitizeReplyRef } from "./master/session.ts";
-import { CodexAppServerBrain } from "./master/codexAppServerBrain.ts";
-import { registeredTaskTools } from "./orchestration/taskDispatchTools.ts";
-import { codexMasterLaunchOptions } from "./master/codexMasterLaunch.ts";
-import { LocalReviewService } from "./orchestration/reviewService.ts";
-import { createReviewHttp } from "./orchestration/reviewHttp.ts";
-import { LocalKnowledgeService } from "./orchestration/knowledgeService.ts";
-import { createKnowledgeHttp } from "./orchestration/knowledgeHttp.ts";
-import { LocalPolicyService } from "./orchestration/policyService.ts";
-import { createPolicyHttp } from "./orchestration/policyHttp.ts";
-import { LocalIntegrationReviewService } from "./orchestration/integrationReviewService.ts";
-import { LocalTaskService,preflightClosureForStartup } from "./orchestration/taskService.ts";
-import { createTaskHttp } from "./orchestration/taskHttp.ts";
-import { LocalTaskAuthoringService } from "./orchestration/taskAuthoring.ts";
-import { createTaskAuthoringHttp } from "./orchestration/taskAuthoringHttp.ts";
-import { createVersionedTaskAuthoringHttp } from "./orchestration/versionedTaskAuthoringHttp.ts";
-import { openTask3AuthoringStartup } from "./orchestration/task3AuthoringStartup.ts";
-import { createTask3AuthoringHttp } from "./orchestration/task3AuthoringHttp.ts";
-import { createTask3FileBridgeHttp } from "./orchestration/task3FileBridgeHttp.ts";
-import { readTask3ReviewEvidence } from "./orchestration/task3CheckoutVerification.ts";
-import { createTask3DecisionObserver } from "./orchestration/task3DecisionShadow.ts";
-import { Task3ExecutionHost } from "./orchestration/task3ExecutionHost.ts";
+import type { BackendId, BackendLaunchInput, ControlMcpSpec } from "./backends/index.ts";
+import type { BackendSettings, FixedEbiSpec } from "./config.ts";
+import type { McpConfigRole } from "./mcpConfigPath.ts";
 import { startupIntake } from "./startupIntake.ts";
-import { createTask3PlanningHttp } from "./orchestration/task3PlanningHttp.ts";
-import { readTask3FollowUp } from "./orchestration/task3CheckoutVerification.ts";
-import { readTask3MobileProgress } from "./orchestration/task3MobileProgress.ts";
-import { TransferService } from "./orchestration/fileBridge.ts";
-import { previewDriveTransfer, readDriveExchangeDestination, readDriveTransferReceipts } from "./orchestration/fileBridgeDrive.ts";
-import { FileBridgeMuseResults } from "./orchestration/fileBridgeMuse.ts";
-import { FileBridgeDotsResults } from "./orchestration/fileBridgeDotsResults.ts";
-import { createDotsReviewResultsHttp } from "./orchestration/fileBridgeDotsResultsHttp.ts";
-import { createFileBridgeHttp } from "./orchestration/fileBridgeHttp.ts";
-import { masterStorageReadyForShutdown } from "./orchestration/masterStorageGuard.ts";
-import { createCodexTask3PlannerAdapter } from "./orchestration/task3PlannerSession.ts";
-import { createTask3ResidentPlannerLaunch, verifyTask3ResidentPlannerRuntime, type VerifiedTask3ResidentPlannerRuntime } from "./master/task3ResidentPlannerRuntime.ts";
-import { task3PlannerTools } from "./orchestration/task3PlannerTools.ts";
-import { initialModelSettingsSource, existingVersionedSchedulerParticipants, openVersionedTaskStartup, versionedTaskStartupEnabled } from "./orchestration/versionedTaskStartup.ts";
-import { createConversationHttp } from "./orchestration/conversationHttp.ts";
-import { LocalIntegrationExecutionService } from "./orchestration/integrationExecution.ts";
-import { createIntegrationHttp } from "./orchestration/integrationHttp.ts";
+import type { VerifiedTask3ResidentPlannerRuntime } from "./master/task3ResidentPlannerRuntime.ts";
 import { LocalProjectSetup } from "./orchestration/projectSetup.ts";
 import { acquireStorageHostLease, storageHostLeaseRoot } from "./orchestration/storageHostLease.ts";
 import { LocalProjectConfiguration, type ConfigurationAdmission, type ProjectConfiguration } from "./orchestration/projectConfiguration.ts";
-import { savedSetupCodexCatalog, type ProviderCatalog } from "./orchestration/modelRegistry.ts";
+import type { ProviderCatalog } from "./orchestration/modelRegistry.ts";
 import { LiveCodexExecutionCatalog } from "./orchestration/codexExecutionCatalog.ts";
-import { readSetupTask3Catalogs } from "./orchestration/setupTask3Catalogs.ts";
-import { createProjectSetupHttp } from "./orchestration/projectSetupHttp.ts";
-import { createResidentDiagnosticHttp } from "./orchestration/residentDiagnosticHttp.ts";
 import { startConfirmedSetupMaster, projectSetupMasterStartupMessage, residentToolIsolationHeld, officialApprovalAvailable } from "./orchestration/projectSetupStartup.ts";
 import { createHash } from "node:crypto";
-import { StartupCheckpoint } from "./orchestration/startupCheckpoint.ts";
-import { startupInspections } from "./orchestration/scheduler.ts";
-import { LocalStorageConsole } from "./orchestration/storageConsole.ts";
-import { startupHoldMessage, taskStartupHoldReason, type TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
-import { createStorageHttp } from "./orchestration/storageHttp.ts";
-import { createMasterTurnProviderInspector } from "./orchestration/masterTurnProviderInspection.ts";
+import type { TaskStartupHoldReason } from "./orchestration/taskStartupHold.ts";
 import { composeAccountIdentityService } from "./orchestration/accountIdentityService.ts";
-import { createAccountIdentityHttp } from "./orchestration/accountIdentityHttp.ts";
 import { type CodexSubscriptionConnection, configuredCodexConnection } from "./orchestration/codexSubscription.ts";
 import { createCodexSubscriptionHttp } from "./orchestration/codexSubscriptionHttp.ts";
 import { accountRuntimeLocation } from "./master/accountRuntimePackage.ts";
 import { directoryChain } from "./master/accountCandidatePaths.ts";
-import { LocalArchiveOrigin } from "./orchestration/storageArchiveOrigin.ts";
-import { createStorageArchiveOriginHttp } from "./orchestration/storageArchiveOriginHttp.ts";
 import { parseStorageMode, taskStorageForStartup, type StorageMode } from "./orchestration/storageStartup.ts";
-import { ChatAttachmentStore, MAX_ATTACHMENTS_PER_TURN } from "./chatAttachments.ts";
-import { shareChatImage } from "./chatImages.ts";
-import { configureFixedEbiLog, fixedEbiLogPath, logFixedEbi } from "./fixedEbiLog.ts";
-import { NoticeBuffer, DEFAULT_NOTICE_BUFFER_SIZE } from "./noticeBuffer.ts";
-import { createControlApi, type GeneralizedSpawnParams } from "./control.ts";
-import { UsageStore } from "./usageStore.ts";
-import { configureUsageHistory, usageHistoryPath } from "./usageHistory.ts";
-import { ContextGuard, contextGuardConfigFromEnv, type GuardNotice } from "./contextGuard.ts";
-import { ViewerRegistry } from "./viewerRegistry.ts";
-import { startPtmxWatch } from "./ptmxWatch.ts";
+import type { GeneralizedSpawnParams } from "./control.ts";
+import type { GuardNotice } from "./contextGuard.ts";
 import {
   loadAuthConfig,
   isLoopback,
@@ -146,15 +44,7 @@ import {
   delay,
   FAILURE_DELAY_MS,
 } from "./auth.ts";
-import {
-  type ClientMessage,
-  type ServerMessage,
-  type AgentStatus,
-  type SpawnMessage,
-  type SubscribeMessage,
-  type UnsubscribeMessage,
-  type ChatHistoryMessage,
-} from "../shared/protocol.ts";
+import type { ClientMessage, ServerMessage, AgentStatus, SpawnMessage, SubscribeMessage, UnsubscribeMessage, ChatHistoryMessage } from "../shared/protocol.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const startupTrace = new StartupTrace(process.env.NEGI_STARTUP_TRACE === "1");
@@ -194,7 +84,7 @@ let bootConfiguration:ProjectConfiguration|null=null,configurationStartupHeld=fa
 let shuttingDown = false;
 let fixedEbiStartup: Promise<void> | undefined;
 let task3Startup:Awaited<ReturnType<typeof openTask3AuthoringStartup>>|null=null;
-let task3Execution:Task3ExecutionHost|null=null;
+let task3Execution:Tasks.Task3ExecutionHost|null=null;
 let task3OwnerRoot:string|null=null;
 let task3PlannerRuntime:VerifiedTask3ResidentPlannerRuntime|null=null;
 let setupModelCatalog:ProviderCatalog|null=null;
@@ -238,16 +128,16 @@ let residentIsolationHeld=false;
 let setupModelsVerified=!setupStartup&&!configurationStartupHeld;
 let setupActivationError:string|null=configurationStartupHeld?"設定・作業場所の起動条件を確認できません。プロジェクト設定で保存状態を確認してください。":null;
 const reviewConfigPath = process.env.NEGI_REVIEW_CONFIG;
-let reviewService: LocalReviewService | null = null;
+let reviewService: Tasks.LocalReviewService | null = null;
 const taskConfigPath = process.env.NEGI_TASK_CONFIG;
-let taskService: LocalTaskService | null = null;
-let taskAuthoringService:LocalTaskAuthoringService|null=null;
+let taskService: Tasks.LocalTaskService | null = null;
+let taskAuthoringService:Tasks.LocalTaskAuthoringService|null=null;
 let versionedStartup:Awaited<ReturnType<typeof openVersionedTaskStartup>>|null=null;
 const integrationConfigPath = process.env.NEGI_INTEGRATION_CONFIG;
-let integrationReviewService: LocalIntegrationReviewService | null = null;
+let integrationReviewService: Tasks.LocalIntegrationReviewService | null = null;
 const knowledgeConfigPath = process.env.NEGI_KNOWLEDGE_CONFIG;
-let integrationExecutionService:LocalIntegrationExecutionService|null=null;
-let knowledgeService:LocalKnowledgeService|null=null;
+let integrationExecutionService:Tasks.LocalIntegrationExecutionService|null=null;
+let knowledgeService:Tasks.LocalKnowledgeService|null=null;
 let taskCatalog:unknown=null,storageStartupHeld=false;
 let storageStartupHoldReason:TaskStartupHoldReason|null=null;
 const task3StorageHeld=()=>configurationStartupHeld||storageStartupHeld||storageMaintenance||executionRuntimeHeld;
@@ -255,35 +145,13 @@ const executionHeld=()=>task3StorageHeld()||!!setupStartup&&!setupModelsVerified
 const storageHost=()=>({maintenance:storageMaintenance&&!storageModeInvalid,executionHeld:executionHeld(),startupError:setupActivationError,
   startupHoldReason:storageStartupHoldReason,
   storageMode:storageModeInvalid?"invalid" as const:storageMode,indexedSetupAvailable:!!setupStartup&&!configurationStartupHeld&&!legacyProjectConfiguration});
-let storageConsole:LocalStorageConsole|null=null;
+let storageConsole:Tasks.LocalStorageConsole|null=null;
 let initialModelSource:Awaited<ReturnType<typeof initialModelSettingsSource>>|null|undefined;
 const readServiceConfig=async(path:string,limit=256_000)=>{
   if(!isAbsolute(path)||!authConfig.token)throw Error("Service requires an absolute config path and EBI_AUTH_TOKEN");
   const bytes=await readFile(path);if(bytes.length>limit)throw Error("Service config exceeds local size limit");
   return JSON.parse(bytes.toString("utf8")) as unknown;
 };
-let officialConfigDigest = "";
-let officialReview:Awaited<ReturnType<typeof import("./orchestration/task3OfficialReview.ts").openOfficialReview>>|undefined;
-if(process.env.NEGI_T3_OFFICIAL_REVIEW){
-  try{
-    const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
-    const config = await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW);
-    officialConfigDigest = createHash("sha256").update(JSON.stringify(config)).digest("hex");
-    officialReview=await openOfficialReview(config,
-      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
-      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?sameSetup=>officialApprovalAvailable({
-        shuttingDown,storageHeld:task3StorageHeld(),legacyHeld:executionHeld(),sameSetup,residentIsolationHeld,
-        historicalCliOnly:setupStartup?.legacyAuthoringAvailable===false && setupStartup.executionRuntimeAvailable &&
-          !setupStartup.dirtyCheckout && !setupActivationError,
-        task3Ready:!!task3Startup && task3Execution?.readyForOfficialApproval===true
-      }):undefined,
-      projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup,
-        applied:async(project,id,receipt)=>await task3Execution?.appliedOfficialPlan(project,id,receipt)===true,
-        planner:codexSubscription && process.env.NEGI_CODEX_CONNECTION_ROOT?{
-          subscription:codexSubscription,connectionRoot:process.env.NEGI_CODEX_CONNECTION_ROOT,
-          available:()=>!!task3Startup&&!task3StorageHeld()&&!shuttingDown}:undefined}:undefined);
-  }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
-}
 const openParticipants = async () => process.env.EBI_PARTICIPANTS_DIR
   ? (await import("./participants/http.ts")).startParticipants(
       coreOutputPath(process.env.EBI_PARTICIPANTS_DIR), Number(process.env.EBI_PARTICIPANTS_PORT ?? 8790),
@@ -311,6 +179,40 @@ if (earlyIntake) {
     });
   });
   startupTrace.point("intake-listening");
+}
+// Keep the listener on saved receipts until both recovery and the full
+// application are ready. Normal startup without early intake uses the same order.
+const {
+  LocalReviewService, LocalKnowledgeService, LocalIntegrationReviewService, LocalTaskService,
+  preflightClosureForStartup, LocalTaskAuthoringService, openTask3AuthoringStartup,
+  Task3ExecutionHost, createCodexTask3PlannerAdapter, createTask3ResidentPlannerLaunch,
+  verifyTask3ResidentPlannerRuntime, task3PlannerTools, initialModelSettingsSource,
+  existingVersionedSchedulerParticipants, openVersionedTaskStartup, versionedTaskStartupEnabled,
+  LocalIntegrationExecutionService, StartupCheckpoint, startupInspections, LocalStorageConsole,
+  startupHoldMessage, taskStartupHoldReason,
+} = await startupTrace.measure("recovery-import", () => import("./taskStartupServices.ts"));
+
+let officialConfigDigest = "";
+let officialReview:Awaited<ReturnType<typeof import("./orchestration/task3OfficialReview.ts").openOfficialReview>>|undefined;
+if(process.env.NEGI_T3_OFFICIAL_REVIEW){
+  try{
+    const {openOfficialReview}=await import("./orchestration/task3OfficialReview.ts");
+    const config = await readServiceConfig(process.env.NEGI_T3_OFFICIAL_REVIEW);
+    officialConfigDigest = createHash("sha256").update(JSON.stringify(config)).digest("hex");
+    officialReview=await openOfficialReview(config,
+      process.env.NEGI_T3_OFFICIAL_PREPARATION==="1"?()=>!task3StorageHeld()&&!shuttingDown:undefined,
+      process.env.NEGI_T3_OFFICIAL_APPROVAL==="1"?sameSetup=>officialApprovalAvailable({
+        shuttingDown,storageHeld:task3StorageHeld(),legacyHeld:executionHeld(),sameSetup,residentIsolationHeld,
+        historicalCliOnly:setupStartup?.legacyAuthoringAvailable===false && setupStartup.executionRuntimeAvailable &&
+          !setupStartup.dirtyCheckout && !setupActivationError,
+        task3Ready:!!task3Startup && task3Execution?.readyForOfficialApproval===true
+      }):undefined,
+      projectConfiguration?{configuration:projectConfiguration,available:()=>!!task3Execution && !!task3Startup,
+        applied:async(project,id,receipt)=>await task3Execution?.appliedOfficialPlan(project,id,receipt)===true,
+        planner:codexSubscription && process.env.NEGI_CODEX_CONNECTION_ROOT?{
+          subscription:codexSubscription,connectionRoot:process.env.NEGI_CODEX_CONNECTION_ROOT,
+          available:()=>!!task3Startup&&!task3StorageHeld()&&!shuttingDown}:undefined}:undefined);
+  }catch{console.warn("[ebi-team] 公式計画の照合設定を確認してください。");}
 }
 try{
   const inspectStartup = startupInspections();
@@ -431,6 +333,33 @@ try{
   setupActivationError=startupHoldMessage(storageStartupHoldReason,startupTrace.failurePhase(error),!!setupStartup?.dirtyCheckout);
 }
 openingTaskReaders=false;
+
+const {
+  DevelopmentExecution, WebSocketServer, WebSocket, Registry, hasControlBridge, isNotifyMode,
+  supportsChannelInject, Mailbox, configureDeliveryLog, deliveryLogPath, logDelivery,
+  buildAckFatalMessage, decideAckFailureAction, buildFinalReportRelayText, BASE_ALLOWED_DEV_CHANNELS,
+  DEFAULT_BACKEND_ID, EBI_CONTROL_MCP_NAME, applyEnvDenyList, buildLaunchArgs, getBackend,
+  initialInjectFor, resolveBackend, resolveBackendId, addWorktree, removeWorktree, Supervisor,
+  loadFixedEbi, supervisorEngineFrom, loadRawCustomRoles, loadDevChannelsAllowlist,
+  loadBackendSettings, validatePermissionMode, DEFAULT_PERMISSION_MODE, EMPTY_BACKEND_SETTINGS,
+  EBI_ROLES, resolveRole, registerCustomRoles, unknownRoleError, isRunningFromSrc, mcpConfigPathFor,
+  needsPreflight, runPreflight, FixedEbiManager, applyMasterBackendFailsafe, applyMasterMcpConfig,
+  applyMasterUiOverride, MasterSession, sanitizeReplyRef, CodexAppServerBrain, registeredTaskTools,
+  codexMasterLaunchOptions, createReviewHttp, createKnowledgeHttp, LocalPolicyService,
+  createPolicyHttp, createTaskHttp, createTaskAuthoringHttp, createVersionedTaskAuthoringHttp,
+  createTask3AuthoringHttp, createTask3FileBridgeHttp, readTask3ReviewEvidence, readTask3FollowUp,
+  createTask3DecisionObserver, createTask3PlanningHttp, readTask3MobileProgress, TransferService,
+  previewDriveTransfer, readDriveExchangeDestination, readDriveTransferReceipts,
+  FileBridgeMuseResults, FileBridgeDotsResults, createDotsReviewResultsHttp, createFileBridgeHttp,
+  masterStorageReadyForShutdown, createConversationHttp, createIntegrationHttp,
+  savedSetupCodexCatalog, readSetupTask3Catalogs, createProjectSetupHttp,
+  createResidentDiagnosticHttp, createStorageHttp, createMasterTurnProviderInspector,
+  createAccountIdentityHttp, LocalArchiveOrigin, createStorageArchiveOriginHttp, ChatAttachmentStore,
+  MAX_ATTACHMENTS_PER_TURN, shareChatImage, configureFixedEbiLog, fixedEbiLogPath, logFixedEbi,
+  NoticeBuffer, DEFAULT_NOTICE_BUFFER_SIZE, createControlApi, UsageStore, configureUsageHistory,
+  usageHistoryPath, ContextGuard, contextGuardConfigFromEnv, ViewerRegistry, startPtmxWatch,
+} = await startupTrace.measure("application-import", () => import("./applicationServices.ts"));
+
 if(setupStartup?.dirtyCheckout&&!storageStartupHeld)setupActivationError="作業フォルダに未コミットの変更があります。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。";
 else if(executionRuntimeHeld&&!storageStartupHeld)setupActivationError="設定済みのCodex実行ファイルが見つかりません。履歴は閲覧できますが、実行は保留しています。";
 if(Boolean(process.env.NEGI_RESTORE_ARCHIVE)!==Boolean(process.env.NEGI_RESTORE_SHA256))
@@ -546,7 +475,7 @@ if(projectConfiguration&&bootConfiguration){
 }
 const taskApi=createTaskHttp(taskService,authConfig,taskAuthoringService!==null,integrationExecutionService!==null,fileBridge!==null);
 const knowledgeApi = createKnowledgeHttp(knowledgeService, authConfig);
-let policyService: LocalPolicyService | null = null;
+let policyService: App.LocalPolicyService | null = null;
 if (process.env.NEGI_POLICY_CONFIG && authConfig.token && !executionHeld() &&
     process.env.NEGI_POLICY_SIGNING_SECRET && process.env.NEGI_POLICY_SIGNING_SECRET.length >= 32 &&
     !dotenvKeys().some(key => key.toUpperCase() === "NEGI_POLICY_SIGNING_SECRET")) {
@@ -745,7 +674,7 @@ const VIEWERS_PATH = coreOutputPath(process.env.EBI_VIEWERS_PATH ?? join(stateDi
 const viewerRegistry = new ViewerRegistry({ storePath: VIEWERS_PATH });
 
 // ===== 接続中の WebSocket クライアント集合 =====
-const clients = new Set<WebSocket>();
+const clients = new Set<App.WebSocket>();
 
 // broadcast した notice の直近履歴。新規接続時に replay して「開いた時には消えている」を防ぐ
 // （固定エビの再起動 / crashloop 停止通知は起動から十数秒で流れ終わるため）。
@@ -762,9 +691,9 @@ const noticeBuffer = new NoticeBuffer(
 // output はこの集合に含まれる agent の分だけ各接続へ送る。
 // MVP ではクライアントが表示中の全 agent を購読するため実挙動は全配信と同じだが、
 // 将来 per-pane に絞れるようサーバ側にフィルタの土台を入れておく。
-const subscriptions = new WeakMap<WebSocket, Set<string>>();
+const subscriptions = new WeakMap<App.WebSocket, Set<string>>();
 
-function subsOf(ws: WebSocket): Set<string> {
+function subsOf(ws: App.WebSocket): Set<string> {
   let set = subscriptions.get(ws);
   if (!set) {
     set = new Set<string>();
@@ -773,7 +702,7 @@ function subsOf(ws: WebSocket): Set<string> {
   return set;
 }
 
-function send(ws: WebSocket, msg: ServerMessage): void {
+function send(ws: App.WebSocket, msg: ServerMessage): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
 
@@ -857,7 +786,7 @@ function observeContextGuard(ebiId: string): void {
 // ui:"chat" の master は PTY を一切起動せず、MasterBrain（ヘッドレス CLI）を抱えた
 // MasterSession で動く。ui 未指定/terminal のときはこの変数が null のままで、
 // 既存の PTY 経路と**完全に同一**の外形になる（設計書 §6.1）。
-let masterSession: MasterSession | null = null;
+let masterSession: App.MasterSession | null = null;
 taskService?.subscribeResults(results => {
   broadcast({ type: "taskResults", results: results.slice(-20).reverse() });
   for (const result of results) masterSession?.notifyTaskResult(result);
@@ -976,7 +905,7 @@ async function startMasterChatSession(spec: FixedEbiSpec, setupOptions?:ReturnTy
 }
 
 /** 接続直後の chat 復元（state ＋ 直近の会話）。chat master が居ないときは何もしない。 */
-function sendChatSnapshot(ws: WebSocket): void {
+function sendChatSnapshot(ws: App.WebSocket): void {
   const session = masterSession;
   if (!session) return;
   send(ws, { type: "chatState", id: session.id, state: session.state, pending: session.pendingCount, threadId: session.currentThreadId });
@@ -985,7 +914,7 @@ function sendChatSnapshot(ws: WebSocket): void {
 }
 
 const conversationRequestsInFlight = new Set<string>();
-async function sendConversationStatus(ws: WebSocket, id: string, requestId: string, fallback?: string): Promise<void> {
+async function sendConversationStatus(ws: App.WebSocket, id: string, requestId: string, fallback?: string): Promise<void> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId) ||
       storageMode !== "indexed" || !storageConsole?.supportsMaster(id)) {
     send(ws, { type: "error", text: "会話の確認要求または登録が不正です。" }); return;
@@ -1005,7 +934,7 @@ async function sendConversationStatus(ws: WebSocket, id: string, requestId: stri
 }
 
 /** chat 系 WS メッセージの宛先解決。id 違い/未起動は error を返して null。 */
-function chatSessionFor(ws: WebSocket, id: string): MasterSession | null {
+function chatSessionFor(ws: App.WebSocket, id: string): App.MasterSession | null {
   const session = masterSession;
   if (!session || session.id !== id) {
     send(ws, { type: "error", text: `チャット対象の master が見つかりません: ${id}` });
@@ -1015,7 +944,7 @@ function chatSessionFor(ws: WebSocket, id: string): MasterSession | null {
 }
 
 /** `chatHistory`（過去ログのページング）。 */
-function handleChatHistory(ws: WebSocket, msg: ChatHistoryMessage): void {
+function handleChatHistory(ws: App.WebSocket, msg: ChatHistoryMessage): void {
   const session = chatSessionFor(ws, msg.id);
   if (!session) return;
   const snap = session.snapshot({
@@ -1457,7 +1386,7 @@ function idsOf(msg: SubscribeMessage | UnsubscribeMessage): string[] {
   return ids;
 }
 
-function handleClientMessage(ws: WebSocket, msg: ClientMessage): void {
+function handleClientMessage(ws: App.WebSocket, msg: ClientMessage): void {
   if(managedTasksOnly&&["spawn","input","setMode","summarize"].includes(msg.type)){
     send(ws,{type:"error",text:managedTaskNotice});return;
   }
@@ -1695,7 +1624,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage): void {
  * worktree 無効時は従来どおり cwd 直指定で起動する。
  * 失敗時は WS へ error を返す。
  */
-async function handleSpawn(ws: WebSocket, msg: SpawnMessage): Promise<void> {
+async function handleSpawn(ws: App.WebSocket, msg: SpawnMessage): Promise<void> {
   try {
     await spawnAgent({
       id: msg.id,
@@ -2271,7 +2200,7 @@ async function summarizeAgent(
  * claude が無い（supervisor 無効）ときは API を呼ばず notice を返す。
  * 成功時のみ `summary` を要求元の接続へ返す。失敗時は notice。
  */
-async function handleSummarize(ws: WebSocket, id: string): Promise<void> {
+async function handleSummarize(ws: App.WebSocket, id: string): Promise<void> {
   if (!supervisor.enabled) {
     send(ws, {
       type: "notice",

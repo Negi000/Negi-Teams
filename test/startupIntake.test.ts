@@ -1,11 +1,40 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { startupIntake } from "../src/server/startupIntake.ts";
 import { participantServer } from "../src/server/participants/http.ts";
 import { Participants } from "../src/server/participants/store.ts";
 import { createTask3PlanningHttp } from "../src/server/orchestration/task3PlanningHttp.ts";
+
+test("a fresh server reaches its auth gate without loading execution, planning or PTY modules", async t => {
+  // Use a fresh module cache and a deliberately incomplete setup. The real
+  // entry point must stop before binding a socket or opening any storage.
+  const dir = await mkdtemp(join(tmpdir(), "negi-intake-imports-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const probe = `
+    import { registerHooks } from "node:module";
+    import assert from "node:assert/strict";
+    const loaded = new Set();
+    registerHooks({ load(url, context, next) {
+      loaded.add(url.split("/").at(-1).split("?")[0]);
+      return next(url, context);
+    }});
+    await assert.rejects(import(process.argv[1]), /NEGI_SETUP_ROOT requires EBI_AUTH_TOKEN/);
+    assert(loaded.has("startupIntake.ts"));
+    for (const name of ["applicationServices", "task3PlanningHttp", "task3ExecutionHost", "taskService", "agent"])
+      assert(!loaded.has(name + ".ts"), "Loaded before intake: " + name);
+  `;
+  execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", probe,
+    new URL("../src/server/index.ts", import.meta.url).href], {
+    cwd: dir, windowsHide: true, timeout: 30000,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, TEMP: dir, TMP: dir, NEGI_SETUP_ROOT: dir },
+  });
+});
 
 async function listen(t: TestContext, server: Server) {
   server.listen(0, "127.0.0.1");
@@ -33,6 +62,10 @@ test("while execution is blocked, only authenticated saved rows and independent 
   const api = base+"/api/planning/development";
   const headers = { cookie:"ebi_auth=operator" };
   assert.equal((await fetch(api)).status,401);
+  assert.equal((await fetch(api,{headers:{cookie:"ebi_auth=wrong"}})).status,401);
+  assert.equal((await fetch(api+"?extra=1",{headers})).status,503);
+  assert.equal((await fetch(api,{headers:{...headers,"X-Negi-Development-Page":"bad"}})).status,400);
+  assert.equal((await fetch(api,{headers:{...headers,"X-Negi-Development-Focus":"bad"}})).status,400);
   assert.equal((await fetch(base+"/planning/development",{redirect:"manual"})).status,302);
   assert.match(await (await fetch(base+"/planning/development",{headers})).text(), /実行環境を準備中/);
   for(const path of ["/control/spawn","/api/planning/development/create","/api/planning/development","/api/task-plans/v3/start"]){
@@ -55,6 +88,8 @@ test("while execution is blocked, only authenticated saved rows and independent 
   const full = createTask3PlanningHttp(null,auth,undefined,undefined,undefined,undefined,()=>store);
   assert(gate.activate(async(req,res,url)=>{assert(await full(req,res,url));}));
   assert(!gate.activate(async()=>assert.fail()));
+  assert.equal((await fetch(api)).status,401);
+  assert.equal((await fetch(api,{headers:{...headers,"X-Negi-Development-Page":"bad"}})).status,400);
   const after = await (await fetch(api,{headers:{...headers,"X-Negi-Development-View":"list",
     "X-Negi-Development-Page":"latest"}})).json();
   assert.equal(after.starting,undefined);

@@ -13,11 +13,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Participants } from "../dist/server/server/participants/store.js";
 import { startupIntake } from "../dist/server/server/startupIntake.js";
-import { createTask3PlanningHttp } from "../dist/server/server/orchestration/task3PlanningHttp.js";
-import { HumanReviewProofStore } from "../dist/server/server/orchestration/humanReviewProof.js";
-import { FileScheduler, currentStartupCheckpoint, startupInspections } from "../dist/server/server/orchestration/scheduler.js";
-import { StartupCheckpoint } from "../dist/server/server/orchestration/startupCheckpoint.js";
-import { task3SchedulerEvent } from "../dist/server/server/orchestration/task3SchedulerWork.js";
 
 const count = 1000, goal = "起動確認用の依頼";
 const ms = start => Math.round(performance.now() - start);
@@ -31,6 +26,8 @@ function seed(folder) {
 }
 
 async function history(folder) {
+  const {task3SchedulerEvent} = await import("../dist/server/server/orchestration/task3SchedulerWork.js");
+  const {HumanReviewProofStore} = await import("../dist/server/server/orchestration/humanReviewProof.js");
   const at = "2026-10-23T00:00:00Z", events = [{key:"init",at,action:{type:"configure",maxConcurrent:2,budgetUsd:0}}];
   const accountRef = "account-" + "d".repeat(64);
   for (let n = 0; n <= count; n++) {
@@ -61,6 +58,14 @@ async function serve(folder, token) {
   });
   process.send({base:"http://127.0.0.1:"+server.address().port});
   const started = performance.now(), path = join(folder,"scheduler.jsonl");
+  // Mirror the server's startup order. Loading these modules at the top of
+  // this script would charge the early listener for the full planning API.
+  const [{HumanReviewProofStore}, {StartupCheckpoint}, {FileScheduler, currentStartupCheckpoint, startupInspections}] = await Promise.all([
+    import("../dist/server/server/orchestration/humanReviewProof.js"),
+    import("../dist/server/server/orchestration/startupCheckpoint.js"),
+    import("../dist/server/server/orchestration/scheduler.js")
+  ]);
+  const recoveryImportMs = ms(started);
   const signer = await HumanReviewProofStore.openExisting(join(folder,"proofs"));
   const checkpoint = new StartupCheckpoint(store,signer,"fixture",path);
   const seen = new Set();
@@ -80,9 +85,12 @@ async function serve(folder, token) {
   });
   await inspect(read,checkpoint);
   await inspect(read);
+  const loading = performance.now();
+  const {createTask3PlanningHttp} = await import("../dist/server/server/orchestration/task3PlanningHttp.js");
+  const applicationImportMs = ms(loading);
   const full = createTask3PlanningHttp(null,auth,undefined,undefined,undefined,undefined,()=>store);
   assert(intake.activate(async (req,res,url)=>{if(!await full(req,res,url)){res.writeHead(404);res.end();}}));
-  process.send({auditMs:ms(started),checked:seen.size,restored:checkpoint.restoredSteps});
+  process.send({auditMs:ms(started),recoveryImportMs,applicationImportMs,checked:seen.size,restored:checkpoint.restoredSteps});
 }
 
 // Browser and probe run outside the busy server. A single outstanding probe
@@ -215,12 +223,20 @@ async function indexed(browser) {
     const intake = await waitFor("intake-listening");
     const setup = intake.find(row=>row.phase==="configuration-startup" && row.event==="finish");
     const listening = intake.find(row=>row.phase==="intake-listening" && row.event==="point");
-    const finished = waitFor("http-listening").then(rows=>({
-      normalApiMs:ms(server.started),firstTraceMs,
-      traceToSetupMs:setup?.elapsedMs,traceToIntakeMs:listening.elapsedMs,
-      failedPhases:rows.filter(r=>r.outcome==="threw").map(r=>r.phase),
-      phases:rows.filter(r=>r.event==="finish" && r.durationMs>=100).map(r=>[r.phase,Math.round(r.durationMs)])
-    }));
+    const finished = waitFor("http-listening").then(rows=>{
+      const index = (phase,event) => rows.findIndex(r=>r.phase===phase && r.event===event);
+      const recovery = index("recovery-import","finish"), application = index("application-import","finish");
+      assert(index("intake-listening","point") < index("recovery-import","start") &&
+        index("recovery-import","start") < recovery && recovery < index("application-import","start") &&
+        index("application-import","start") < application && application < index("http-listening","point"));
+      return {
+        normalApiMs:ms(server.started),firstTraceMs,
+        traceToSetupMs:setup?.elapsedMs,traceToIntakeMs:listening.elapsedMs,
+        recoveryImportMs:rows[recovery].durationMs,applicationImportMs:rows[application].durationMs,
+        failedPhases:rows.filter(r=>r.outcome==="threw").map(r=>r.phase),
+        phases:rows.filter(r=>r.event==="finish" && r.durationMs>=100).map(r=>[r.phase,Math.round(r.durationMs)])
+      };
+    });
     await observe(page,server.base,token,server.started,finished);
     const turns = (await server.messages()).filter(row=>row.method==="turn/start");
     assert.equal(turns.length,0);
