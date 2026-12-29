@@ -86,6 +86,8 @@ Rustは両対象の公式ターゲットがあり、バイナリ配布とCPU負�
 
 [Rustの対象一覧](https://doc.rust-lang.org/rustc/platform-support.html)にある `x86_64-pc-windows-msvc` と `aarch64-unknown-linux-gnu` を対象とする。言語の対応とCLI・ネイティブ依存・隔離機能の対応は個別に確認する。[NodeのSQLite](https://nodejs.org/docs/latest-v24.x/api/sqlite.html)の同期処理と、[SQLite WAL](https://sqlite.org/wal.html)の同一ホスト制約も維持する。
 
+[T3.5の進捗復元の比較](DATA-ACCESS.md#未完了の担当と変更分の復元)では、Piで履歴10万件、未完了2件の場合も未完了分と差分の読み取りはそれぞれ数ミリ秒だった。この処理はTypeScriptと既存SQLiteを継続する。Windowsの同条件比較と、T3の署名付き台帳全体の処理は別に評価する。
+
 ## 性能目標と移行順
 
 以下は開発目標で保証値ではない。WindowsとPiで同じ条件を記録し、少数回の実機確認は個別値、反復できる隔離試験は中央値と95パーセンタイルを残す。
