@@ -584,8 +584,9 @@ function displayProgress(sync){
   const labels={waiting:'受け取り待ち',offered:'転送中・受領確認待ち',received:'受信済み・次の工程待ち',
     claimed:'工程の結果待ち',review:'全工程終了・検証待ち',verified:'検証済み・受け入れ待ち',
     accepted:'受け入れ済み',published:'公開済み',cancelled:'引き継ぎ取消済み',redirected:'引き継ぎ先を変更済み'};
+  const approvals={requested:'元の端末で承認待ち',granted:'承認済み・移行先で再開待ち',expired:'承認期限切れ・再確認が必要'};
   const controller=new AbortController();
-  let timer,tag,checked='',retry=1000,version=-1;
+  let timer,tag,checked='',last='',retry=1000,version=-1;
   stopProgress=()=>{controller.abort();clearTimeout(timer);};
   async function update(){
     if(controller.signal.aborted)return;
@@ -609,18 +610,22 @@ function displayProgress(sync){
         tag=result.headers.get('ETag');
         const owner=p.host?'　'+p.host+' ／ '+p.agent:'';
         const count=p.total?'　'+p.completed+' / '+p.total+' 工程完了':'';
-        summary.textContent=labels[p.phase]+count+owner;
+        const label=p.phase==='received' && p.stepApproval?approvals[p.stepApproval]:labels[p.phase];
+        last=label+count+owner;
+        summary.textContent=last;
         if(['cancelled','redirected','published'].includes(p.phase)){
           state.textContent='同期終了　'+new Date().toLocaleTimeString();
           return;
         }
       }else if(!tag)throw Error();
+      else if(summary.textContent!==last)summary.textContent=last;
       checked=new Date().toLocaleTimeString();
       state.textContent='同期中　最終確認 '+checked;
       retry=1000;
     }catch{
       if(controller.signal.aborted)return;
-      if(!checked)summary.textContent='進捗を取得できません。';
+      const stale=checked?'前回の記録　'+last:'進捗を取得できません。';
+      if(summary.textContent!==stale)summary.textContent=stale;
       state.textContent='最新状態は未確認です。自動で再接続します。'+(checked?' 最終確認 '+checked:'');
       retry=Math.min(retry*2,15000);
     }

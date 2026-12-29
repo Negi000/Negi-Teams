@@ -39,8 +39,9 @@ const label=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
 const progressSchema=z.strictObject({
   phase:z.enum(["waiting","offered","received","claimed","review","verified","accepted","published","cancelled","redirected"]),
   version:z.number().int().nonnegative(),completed:z.number().int().nonnegative(),total:z.number().int().nonnegative(),
-  host:label.optional(),agent:label.optional()
-}).refine(p=>p.completed<=p.total && (!!p.host===!!p.agent));
+  host:label.optional(),agent:label.optional(),
+  stepApproval:z.enum(["requested","granted","expired"]).optional()
+}).refine(p=>p.completed<=p.total && (!!p.host===!!p.agent) && (!p.stepApproval || p.phase==="received"));
 
 export function progressLink(c:Pick<Common,"scope"|"checkpoint"|"expires">){
   const {pin,target,epoch,repositoryId}=c.scope;
@@ -92,7 +93,10 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
       if(req.method==="GET" && req.url==="/v1/progress"){
         check(progressAllowed?.() && store.transferProgress && (req.headers["content-length"]??"0")==="0"
           && req.headers["x-progress-id"]===progressLink(c).id);
-        const reply=progressReply(store.transferProgress(c.scope,evidence),req.headers["if-none-match"]);
+        // First-generation receivers reject unknown fields. Only send the
+        // additional state to receivers that explicitly support it.
+        const includeApproval=req.headers["x-negi-step-approval"]==="1";
+        const reply=progressReply(store.transferProgress(c.scope,evidence,includeApproval),req.headers["if-none-match"]);
         if(!reply){res.writeHead(304).end();return;}
         const body=Buffer.from(JSON.stringify(reply.progress));
         res.writeHead(200,{"Content-Length":body.length,"Content-Type":"application/json","ETag":reply.tag}).end(body);
@@ -199,7 +203,7 @@ export function discoverTransfer(c:Peer){
 export async function readTransferProgress(c:Peer & Common,previous?:string){
   live(c);
   const value=await readPeer(c,"/v1/progress",{"x-checkpoint":c.checkpoint,
-    "x-progress-id":progressLink(c).id,...(previous?{"If-None-Match":previous}:{})});
+    "x-progress-id":progressLink(c).id,"x-negi-step-approval":"1",...(previous?{"If-None-Match":previous}:{})});
   live(c);
   if(value===undefined){check(previous);return null;}
   return progressReply(value,previous);

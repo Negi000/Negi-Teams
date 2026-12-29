@@ -15,6 +15,7 @@ import { Participants } from "../dist/server/server/participants/store.js";
 import { createPair } from "../dist/server/server/orchestration/task3Pair.js";
 import { createTask3PlanningHttp } from "../dist/server/server/orchestration/task3PlanningHttp.js";
 import { transferEvidence } from "../dist/server/server/orchestration/task3Transfer.js";
+import { proposalApproval } from "../dist/server/server/orchestration/transferProposal.js";
 import { createWorkflowTemplate } from "../dist/server/server/orchestration/executionAssignment.js";
 
 const [, ,mode,file,pw,binary]=process.argv;
@@ -91,13 +92,30 @@ try{
   }
   await visible("受信済み");
   await visible("pi ／ codex");
-  if(mode==="send"){await delay(4000);hold=true;}
+  // A request and a grant change the view, not the workflow version.
+  let approval;
+  if(mode==="send"){
+    await delay(2500);
+    const {taskId}=scope.pin;
+    const proposal={version:2,path:"fixture.txt",before:proof,after:null,result:checkpoint,
+      expires:Date.now()+60000,commitment:"e".repeat(64)};
+    approval=proposalApproval(taskId,db.resumeTransfer(taskId,evidence,{action:"preview"}),proposal);
+    db.requestTransferReview(taskId,evidence,proposal,approval);
+  }
+  await visible("元の端末で承認待ち");
+  if(mode==="send"){
+    await delay(2500);
+    const {taskId}=scope.pin;
+    const {ticket}=db.transferReview(taskId,"auth").review;
+    db.approveTransferReview("auth",{taskId,version:2,ticket,approval});
+  }
+  await visible("承認済み・移行先で再開待ち");
+  if(mode==="send"){await delay(3000);hold=true;}
   await visible("最新状態は未確認");
   assert((await panel.textContent()).includes("1 / 2 工程完了"));
   if(mode==="send"){
     // Simulate a previously authorized step finishing while access is held.
-    const {taskId}=scope.pin,approval="e".repeat(64);
-    db.decideTransfer({taskId,version:2,action:"approve",approval,result:checkpoint,proof});
+    const {taskId}=scope.pin;
     const claim=db.resumeTransfer(taskId,evidence,{action:"claim",version:2,checkpoint,approval});
     db.resumeTransfer(taskId,evidence,{action:"finish",version:claim.version,claim:claim.claim,result:checkpoint});
     await delay(4000);

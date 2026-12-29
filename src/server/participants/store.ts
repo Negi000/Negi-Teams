@@ -1,6 +1,6 @@
 import { planningStageLabels, type PlanningStage } from "../orchestration/officialPlanningStage.ts";
 import {acceptTransferResult,finishPublication} from "../orchestration/transferLedger.ts";
-import {reviewSchema,requestReview,stageReview,reviewStatus,authorizeReview} from "../orchestration/transferReview.ts";
+import {reviewSchema,requestReview,stageReview,reviewStatus,stepApprovalState,authorizeReview} from "../orchestration/transferReview.ts";
 import { acceptReturn, transferSchema, transferState, transferProgress, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
@@ -356,8 +356,13 @@ export class Participants {
     return this.atomic(()=>transfer(this.db,core,scope,owner,checkpoint,evidence,action,steps,peer,workflow));
   }
 
-  transferProgress(scope:HandoffScope,evidence:string){
-    return this.atomic(()=>transferProgress(this.db,scope,evidence),true);
+  transferProgress(scope:HandoffScope,evidence:string,includeApproval=true){
+    return this.atomic(()=>{
+      const progress=transferProgress(this.db,scope,evidence);
+      if(!includeApproval || progress.phase!=="received")return progress;
+      const stepApproval=stepApprovalState(this.db,scope.pin.taskId,progress.version);
+      return stepApproval?{...progress,stepApproval}:progress;
+    },true);
   }
 
   transferStatus(taskId:string){return transferState(this.db,taskId);}

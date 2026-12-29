@@ -78,6 +78,19 @@ export function requestReview(db:DatabaseSync,taskId:string,evidence:string,p:Pr
   return {approval,expires};
 }
 
+// A request and its approval share the same workflow version. Project only
+// the state for that step. Never load the ticket, proof or proposal contents.
+export function stepApprovalState(db:DatabaseSync,taskId:string,version:number){
+  const row=db.prepare(`SELECT
+    (SELECT expires FROM transfer_reviews WHERE taskId=? AND version=?) AS requested,
+    (SELECT expires FROM transfer_approvals WHERE taskId=? AND version=?) AS granted`)
+    .get(taskId,version,taskId,version)!;
+  const now=Date.now();
+  if(Number(row.granted)>now)return "granted";
+  if(Number(row.requested)>now)return "requested";
+  if(row.granted!==null || row.requested!==null)return "expired";
+}
+
 export function reviewStatus(db:DatabaseSync,taskId:string,authority:string){
   const r=transferState(db,taskId);
   if(!r || r.scope.pin.authority!==authority)return;

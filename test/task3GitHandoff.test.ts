@@ -160,7 +160,7 @@ test("handoff exposes only recognized Codex model and effort from the signed edi
 });
 
 test("mTLS pull, interrupted receipt, durable source fencing and verified restart",async t=>{
-  const {serveTransfer,receiveTransfer}=await import("../src/server/orchestration/task3Transfer.ts");
+  const {serveTransfer,receiveTransfer,readTransferProgress,progressLink}=await import("../src/server/orchestration/task3Transfer.ts");
   const {Participants}=await import("../src/server/participants/store.ts");
   const {createServer}=await import("node:net");
   const {X509Certificate}=await import("node:crypto");
@@ -283,7 +283,6 @@ esac
     assert.deepEqual(await sender.progress(link.id),initial);
     assert.equal(await receiver.progress(link.id,initial!.tag),null);
     await assert.rejects(receiver.progress("0".repeat(64)));
-    const {readTransferProgress}=await import("../src/server/orchestration/task3Transfer.ts");
     const remote={...client,expires:link.expires};
     await assert.rejects(readTransferProgress({...remote,scope:{...scope,epoch:scope.epoch+1}}));
     await assert.rejects(readTransferProgress({...remote,peerSha256:other.hash}));
@@ -316,7 +315,8 @@ esac
     assert.equal(receiver.receiver(),undefined);
   }finally{sender.close();}
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
-    {requestTransferReview(...args){
+    {transferProgress:(...args)=>db.transferProgress(...args),
+    requestTransferReview(...args){
       const reply=db.requestTransferReview(...args);
       if(lostReview){lostReview=false;throw Error("lost review response");}
       return reply;
@@ -334,7 +334,7 @@ esac
       async handoffPolicy(){return verificationPolicy(["edited example"],verification);},
       async handoffPacket(s,c){calls++;return {workflow,packet:await exportGitHandoff(s,source,c),boundary:[
       {id:"inspect",completed:true,access:"read-only"},{id:"edit",completed:false,access:"workspace-write"},
-      {id:"check",completed:false,access:"read-only"}]};}});
+      {id:"check",completed:false,access:"read-only"}]};}},()=>true);
   release.push(close);
   await assert.rejects(discoverTransfer(client));
   const {createTask3PlanningHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
@@ -504,6 +504,25 @@ esac
   assert.equal((await localPost("request",selection)).status,409);
   const pending=(await status()).review;
   assert.ok(pending);
+  const requested=await readTransferProgress(client);
+  assert.ok(requested);
+  assert.deepEqual(requested.progress,{version:2,phase:"received",host:scope.target.host,agent:scope.target.agent,
+    completed:1,total:3,stepApproval:"requested"});
+  assert.equal(await readTransferProgress(client,requested.tag),null);
+  const currentEvidence=db.transferStatus(scope.pin.taskId)!.evidence;
+  // The original receiver parses strict JSON and does not request the extra field.
+  const {get}=await import("node:https");
+  const [legacyCert,legacyKey,legacyCA]=await Promise.all([client.cert,client.key,client.ca].map(path=>readFile(path)));
+  const legacy=await new Promise<string>((resolve,reject)=>{
+    get({hostname:client.hostname,port:client.port,path:"/v1/progress",agent:false,
+      cert:legacyCert,key:legacyKey,ca:legacyCA,headers:{"x-checkpoint":client.checkpoint,
+        "x-progress-id":progressLink(client).id}},res=>{
+      let data="";
+      res.on("data",part=>data+=part).on("end",()=>resolve(data)).on("error",reject);
+    }).on("error",reject);
+  });
+  const {stepApproval,...basic}=requested.progress;
+  assert.deepEqual(JSON.parse(legacy),basic);
   db.close();db=new Participants(path);
   const request=await (await localPost("request",selection)).json();
   assert.equal(request.approval,selection.approval);
@@ -538,6 +557,16 @@ esac
   assert.equal(await post({...paired,approval:staged.approval}),409);
   assert.deepEqual((await Promise.all([post(paired),post(paired)])).sort(),[200,409]);
   assert.equal((await status()).authorizedUntil,staged.expires);
+  const allowed=await readTransferProgress(client,requested.tag);
+  assert.ok(allowed);
+  assert.deepEqual(allowed.progress,{...requested.progress,stepApproval:"granted"});
+  assert.notEqual(requested.tag,allowed.tag);
+  // Same version. Expiry alone must change the status, with no renewal.
+  const clock=t.mock.method(Date,"now",()=>staged.expires);
+  try{
+    assert.deepEqual(db.transferProgress(scope,currentEvidence),{...allowed.progress,stepApproval:"expired"});
+  }finally{clock.mock.restore();}
+  assert.equal((await status()).authorizedUntil,staged.expires);
   assert.throws(()=>db.stageTransferReview(preview));
   await assert.rejects(requestResumeReview(edit));
   await assert.rejects(executeResume(edit,preview.approval));
@@ -546,6 +575,9 @@ esac
   assert.equal((await localPost("execute",selection)).status,409); // finish interrupted
   const unconfirmed=await (await localPost("status")).json();
   assert.equal(unconfirmed.phase,"claimed");
+  const started=await readTransferProgress(client,allowed.tag);
+  assert.equal(started?.progress.phase,"claimed");
+  assert.equal(started?.progress.stepApproval,undefined);
   assert.equal((await localPost("execute",selection)).status,409);
   const result=await (await localPost("recover",{version:unconfirmed.version})).json();
   assert.equal(result.next.id,"check");
