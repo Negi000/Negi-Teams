@@ -415,11 +415,12 @@ if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI
     }else handoffPair=createPair(peer,held,task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の端末ペア設定を確認してください。");}
 }
+let progressBoard:import("./orchestration/projectProgress.ts").ProjectProgress|undefined;
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,official:officialReview,dirtyCheckout:setupStartup?.dirtyCheckout,dirtyProjectIds:setupStartup?.dirtyProjectIds});
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,board:()=>progressBoard,official:officialReview,dirtyCheckout:setupStartup?.dirtyCheckout,dirtyProjectIds:setupStartup?.dirtyProjectIds});
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;
@@ -2404,6 +2405,13 @@ const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegi
 
 // ===== 起動 / 終了処理 =====
 if (!earlyIntake && !intake.stopped) participants = await openParticipants();
+if(!intake.stopped && process.env.NEGI_T35_PROGRESS){
+  try{
+    const {openProjectProgress}=await import("./orchestration/projectProgress.ts");
+    progressBoard=await openProjectProgress(await readServiceConfig(process.env.NEGI_T35_PROGRESS),
+      participants?.participantStore,()=>!intake.ready||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld);
+  }catch{console.warn("[ebi-team] 進捗一覧の共有を開始できません。対象プロジェクト、証明書、接続先を確認してください。");}
+}
 let stopTransfer:(()=>void)|undefined;
 if(!intake.stopped && process.env.NEGI_T35_OFFER){
   try{
@@ -2479,6 +2487,7 @@ function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
   intake.stop();
+  progressBoard?.close();
   handoffPair?.close();
   stopTransfer?.();
   participants?.close();

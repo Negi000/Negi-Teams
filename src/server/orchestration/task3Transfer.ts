@@ -2,11 +2,9 @@
 // the participant or management server. Reviews use relative paths only.
 import {z} from "zod";
 import {parseProposal} from "./transferProposal.ts";
-import { createServer, request } from "node:https";
-import { checkServerIdentity, type TLSSocket } from "node:tls";
-import { isIP } from "node:net";
-import { createHash } from "node:crypto";
-import { readFile, lstat } from "node:fs/promises";
+import { request } from "node:https";
+import { type Peer, credentials, listenPeer, readPeer, sha, verifyPeer } from "./peerTransport.ts";
+import { lstat } from "node:fs/promises";
 import type { Participants } from "../participants/store.ts";
 import type { Task3ExecutionHost } from "./task3ExecutionHost.ts";
 import { exportGitHandoff, inspectGitHandoff, restoreGitHandoff, type HandoffScope } from "./task3GitHandoff.ts";
@@ -24,13 +22,6 @@ function live(c:Common){
     /^[0-9a-f]{64}$/.test(c.checkpoint)&&/^[0-9a-f]{64}$/.test(c.peerSha256)&&
     Number.isInteger(c.port)&&c.port>0&&c.port<=65535&&Number.isSafeInteger(c.scope.epoch)&&c.scope.epoch>=1);
 }
-type Peer=Pick<Common,"ca"|"cert"|"key"|"peerSha256"|"port"> & {hostname:string};
-async function credentials(c:Pick<Common,"ca"|"cert"|"key">){
-  const [ca,cert,key]=await Promise.all([c.ca,c.cert,c.key].map(path=>readFile(path)));
-  return {ca,cert,key,minVersion:"TLSv1.3" as const,rejectUnauthorized:true};
-}
-const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
-
 export function transferEvidence(c:Pick<Offer,"owner"|"checkpoint"|"peerSha256">){
   return sha(JSON.stringify(["negi-transfer/1",c.owner.host,c.owner.agent,c.checkpoint,c.peerSha256]));
 }
@@ -62,26 +53,18 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
     host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff"|"assertHandoffIdle">>,
     progressAllowed?:()=>boolean){
   const c=structuredClone(input);
-  const [a,b]=c.bind.split(".").map(Number);
-  check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
   check(c.owner.host!==c.scope.target.host &&
     [c.owner.host,c.owner.agent,c.scope.target.host,c.scope.target.agent].every(v=>
       typeof v==="string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v)));
   live(c);
-  const tls=await credentials(c);
   const evidence=transferEvidence(c);
   let busy=false,closed=false;
-  const server=createServer({...tls,requestCert:true,handshakeTimeout:5000,requestTimeout:10000,
-    headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{
-    const socket=req.socket as TLSSocket;
-    res.setHeader("Connection","close");
-    res.setHeader("Cache-Control","no-store");
+  const stop=await listenPeer(c,async(req,res)=>{
     if(busy){res.writeHead(409).end();return;}
     busy=true;
     try{
       live(c);
-      check(!closed && socket.authorized && sha(socket.getPeerCertificate().raw)===c.peerSha256 &&
-        !req.headers["transfer-encoding"]);
+      check(!closed);
       if(c.discoverable===true && req.method==="GET" && req.url==="/v1/offer"){
         check((req.headers["content-length"]??"0")==="0");
         const body=Buffer.from(JSON.stringify({scope:c.scope,checkpoint:c.checkpoint,expires:c.expires}));
@@ -122,7 +105,7 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
       if(req.method==="GET" && req.url==="/v1/packet"){
         const {packet:data,boundary,workflow}=await host.handoffPacket(c.scope,c.checkpoint);
         live(c);
-        check(!closed && !socket.destroyed && data.length<=limit);
+        check(!closed && !req.socket.destroyed && data.length<=limit);
         host.assertHandoffIdle?.();
         const state=store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"offer",boundary,c.peerSha256,workflow);
         if(state==="transferred"){res.writeHead(204).end();return;}
@@ -145,7 +128,7 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
           String(state.version)===req.headers["x-version"]);
         const policy=await host.handoffPolicy(c.scope);
         live(c);
-        check(!closed && !socket.destroyed);
+        check(!closed && !req.socket.destroyed);
         const report=req.headers["x-action"]==="verified";
         check(report ? req.method==="POST" && req.headers["x-policy"]===policy &&
           req.headers["x-current"]===state.checkpoint && typeof req.headers["x-digest"]==="string" : req.method==="GET");
@@ -174,24 +157,12 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         check(store.transferExecution(c.scope,c.owner,c.checkpoint,evidence,"accept")==="transferred");
         res.writeHead(204).end();
       }
-    }catch{res.writeHead(403).end();}
-    finally{busy=false;}
-  });
-  server.maxConnections=4;
-  server.setTimeout(120000,s=>s.destroy());
-  await new Promise<void>((resolve,reject)=>{
-    server.once("error",reject);
-    server.listen(c.port,c.bind,()=>resolve());
-  });
-  const close=()=>{closed=true;clearInterval(timer);server.close();server.closeAllConnections();};
+    }finally{busy=false;}
+  },120000);
+  const close=()=>{closed=true;clearInterval(timer);stop();};
   const timer=setInterval(()=>{if(Date.now()>=c.expires)close();},1000);
   timer.unref();
   return close;
-}
-
-function verifyPeer(c:Peer):typeof checkServerIdentity {
-  return (name,cert)=>checkServerIdentity(name,cert) ??
-    (sha(cert.raw)===c.peerSha256?undefined:Error("unexpected transfer peer"));
 }
 
 // Only a locally configured peer can discover the currently offered checkpoint.
@@ -207,27 +178,6 @@ export async function readTransferProgress(c:Peer & Common,previous?:string){
   live(c);
   if(value===undefined){check(previous);return null;}
   return progressReply(value,previous);
-}
-
-async function readPeer(c:Peer,path:"/v1/offer"|"/v1/progress",headers?:Record<string,string>):Promise<unknown>{
-  const tls=await credentials(c);
-  return new Promise((resolve,reject)=>{
-    const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
-      checkServerIdentity:verifyPeer(c),method:"GET",path,headers,signal:AbortSignal.timeout(path==="/v1/progress"?4000:10000)},res=>{
-      void (async()=>{
-        if(path==="/v1/progress" && res.statusCode===304){res.resume();return;}
-        const size=Number(res.headers["content-length"]);
-        check(res.statusCode===200 && Number.isSafeInteger(size) && size>0 && size<=(path==="/v1/progress"?2048:65536));
-        const chunks:Buffer[]=[];
-        let total=0;
-        for await(const chunk of res){total+=chunk.length;check(total<=size);chunks.push(chunk);}
-        check(res.complete && total===size);
-        return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-      })().then(resolve,e=>{res.destroy();reject(e);});
-    });
-    req.on("error",reject);
-    req.end();
-  });
 }
 
 async function connect(input:Destination){

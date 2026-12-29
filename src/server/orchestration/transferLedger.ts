@@ -62,18 +62,23 @@ function verify(db:DatabaseSync,s:HandoffScope){
 // One authorized handoff only. The workflow can advance without changing
 // owner and publication can close the assignment without another workflow event.
 export function transferProgress(db:DatabaseSync,scope:HandoffScope,evidence:string){
-  const {taskId,project,revision}=scope.pin;
+  const {taskId,project}=scope.pin;
   const run=transferState(db,taskId);
   if(!run){
     verify(db,scope);
     return {phase:"waiting",version:0,completed:0,total:0};
   }
   check(run.evidence===evidence && isDeepStrictEqual(run.scope,scope));
+  if(run.phase==="cancelled" || run.phase==="redirected")return summarizeTransfer(run);
+  verify(db,scope);
+  return summarizeTransfer(run,workHead(db,project,taskId));
+}
+
+export function summarizeTransfer(run:Run,work?:ReturnType<typeof workHead>){
+  const {scope}=run;
   const state={version:run.version,completed:Math.max(0,run.cursor),total:run.steps.length};
   if(run.phase==="cancelled" || run.phase==="redirected")return {...state,phase:run.phase};
-  verify(db,scope);
-  const work=workHead(db,project,taskId);
-  check(work && work.revision===revision);
+  check(work && work.revision===scope.pin.revision);
   if(run.phase==="offered"){
     check(work.phase==="ready" && work.epoch===scope.epoch && same(work,run.owner));
   }else{

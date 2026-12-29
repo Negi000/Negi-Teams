@@ -1,10 +1,10 @@
 import { planningStageLabels, type PlanningStage } from "../orchestration/officialPlanningStage.ts";
 import {acceptTransferResult,finishPublication} from "../orchestration/transferLedger.ts";
 import {reviewSchema,requestReview,stageReview,reviewStatus,stepApprovalState,authorizeReview} from "../orchestration/transferReview.ts";
-import { acceptReturn, transferSchema, transferState, transferProgress, transfer, decideTransfer, resumeTransfer,
+import { acceptReturn, transferSchema, transferState, transferProgress, summarizeTransfer, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
-import { editConflict, EditOccupied, ensureContinuity, openWork, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
+import { editConflict, EditOccupied, ensureContinuity, openWork, workHead, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
 import { developmentText, type DevelopmentPin } from "../orchestration/developmentExecution.ts";
 import { quoteSchema, quotes } from "./quotes.ts";
 import { Meetings, meetingSchema } from "./meetings.ts";
@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS developmentRequests(
   UNIQUE(epoch,submissionId)
 );
 CREATE INDEX IF NOT EXISTS developmentOpen ON developmentRequests(state);
+CREATE INDEX IF NOT EXISTS developmentProject ON developmentRequests(project);
+CREATE INDEX IF NOT EXISTS developmentPendingProject ON developmentRequests(project,expiresAt) WHERE state='pending';
 CREATE TABLE IF NOT EXISTS officialPlanningDiagnostics(
   planningId TEXT PRIMARY KEY, stage TEXT NOT NULL
 );
@@ -354,6 +356,56 @@ export class Participants {
       evidence:string, action:"offer"|"accept",steps?:Step[],peer?:string,workflow?:import("../orchestration/executionAssignment.ts").WorkflowTemplateVersion) {
     const core=this.transferCore();
     return this.atomic(()=>transfer(this.db,core,scope,owner,checkpoint,evidence,action,steps,peer,workflow));
+  }
+
+  // Operator display only. Read the allowed projects in one snapshot, without
+  // refreshing receipts, claiming work or opening a planner / execution host.
+  projectProgress(projects:readonly string[]){
+    return this.atomic(()=>{
+      const now=this.clock();
+      const select=this.db.prepare(`WITH visible(id,priority) AS (
+        SELECT rowid,2 FROM developmentRequests INDEXED BY developmentOpen
+          WHERE project=$project AND state='planning'
+        UNION ALL SELECT rowid,1 FROM developmentRequests INDEXED BY developmentPendingProject
+          WHERE project=$project AND state='pending' AND expiresAt>$now
+        UNION ALL SELECT r.rowid,3 FROM continuity_heads h INDEXED BY continuity_open
+          JOIN developmentRequests r ON r.taskId=h.task AND r.project=h.project
+          WHERE h.project=$project AND h.phase!='closed'
+        UNION ALL SELECT rowid,0 FROM (SELECT rowid FROM developmentRequests
+          WHERE project=$project ORDER BY rowid DESC LIMIT 5)
+      )
+      SELECT r.taskId,r.revision,r.phase,e.generation,
+        CASE WHEN r.state='pending' AND r.expiresAt<=$now THEN 'expired'
+          WHEN r.state='pending' AND r.epoch!='local-owner' AND NOT EXISTS
+            (SELECT 1 FROM members m WHERE m.epoch=r.epoch AND m.revoked=0 AND m.expiresAt>$now) THEN 'revoked'
+          ELSE r.state END AS displayState
+        FROM visible v JOIN developmentRequests r ON r.rowid=v.id
+        LEFT JOIN developmentExecutions e ON e.taskId=r.taskId
+        GROUP BY v.id HAVING min(v.priority)=0 OR displayState!='revoked'
+        ORDER BY CASE WHEN displayState='revoked' THEN 0 ELSE max(v.priority) END DESC,v.id DESC LIMIT 31`);
+      return projects.map(project=>{
+        const rows=select.all({$project:project,$now:now});
+        const tasks=rows.slice(0,30).map(row=>{
+          const taskId=String(row.taskId);
+          const stage=row.displayState==="closed" ? (row.generation?"registered":row.phase) :
+            row.displayState==="planning" && row.phase==="needs-reconciliation" ? row.phase : row.displayState;
+          const work=workHead(this.db,project,taskId);
+          if(!work)return {taskId,stage};
+          if(work.revision!==row.revision)throw Error("progress revision mismatch");
+          const owner={host:work.host,agent:work.agent};
+          const run=transferState(this.db,taskId);
+          if(!run || run.scope.pin.generation!==row.generation || work.phase==="uncertain")
+            return {taskId,stage:work.phase,owner};
+          const pin=run.scope.pin;
+          if(pin.project!==project || pin.taskId!==taskId || pin.revision!==row.revision)
+            throw Error("progress scope mismatch");
+          const {phase,completed,total}=summarizeTransfer(run,work);
+          const approval=phase==="received"?stepApprovalState(this.db,taskId,run.version):undefined;
+          return {taskId,stage:phase==="cancelled"?"recalled":phase,owner,completed,total,approval};
+        });
+        return {project,tasks,more:rows.length>30};
+      });
+    },true);
   }
 
   transferProgress(scope:HandoffScope,evidence:string,includeApproval=true){

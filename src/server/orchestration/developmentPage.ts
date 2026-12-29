@@ -16,6 +16,22 @@ article>small{display:block}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18em;overflow:auto;background:white;padding:.75em;unicode-bidi:plaintext}
 textarea{box-sizing:border-box;width:100%;padding:.7em;font:14px/1.5 monospace;resize:vertical}
 section:empty{display:none}
+.board{border:1px solid #c4d9d0;background:#e5f0eb;border-radius:1em;padding:1em}
+.board h2,.board h3{margin:0;font-size:1.1em}
+.board p{font-size:.9em;margin:.5em 0 .85em}
+.board small{color:#41665c}
+.board.stale,.board.stale>small,.attention{color:#89410b}
+.board.stale{background:#fff4df;border-color:#e6c398}
+.projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18em),1fr));gap:.75em}
+.project{background:white;min-width:0;border-radius:.75em;padding:1em}
+.project h3{display:flex;justify-content:space-between;gap:.5em;align-items:baseline}
+.project h3 small{flex:none;font-size:.8em;font-weight:400}
+.project details{border-top:1px solid #e0ebe6;margin-top:.6em;padding-top:.6em}
+.project summary{cursor:pointer;font-size:.95em}
+.project summary small{display:block;margin-left:1.25em}
+.project code{color:#40625b;margin-right:.6em}
+.project span{font-weight:600}
+@media(max-width:480px){body{margin:1em auto;padding:0 .8em}.board{padding:.8em}.project{padding:.8em}}
 </style>
 <a id="planning-link" href="/planning">Task3 の計画画面へ</a><h1>正式な開発依頼</h1>
 <p>内容と計画担当を確認してください。計画作成には担当の利用枠を使います。コードの実行には別の承認が必要です。</p>
@@ -572,7 +588,52 @@ function officialPanel(plan){
 }
 // Keep the editor and approval forms intact. A synchronized summary is
 // never substituted for the current version required by an action.
-let stopProgress,loadNumber=0;
+let loadNumber=0;
+const progressLabels={waiting:'受け取り待ち',offered:'転送中・受領確認待ち',received:'受信済み・次の工程待ち',
+  claimed:'工程の結果待ち',review:'全工程終了・検証待ち',verified:'検証済み・受け入れ待ち',
+  accepted:'受け入れ済み',published:'公開済み',cancelled:'引き継ぎ取消済み',redirected:'引き継ぎ先を変更済み'};
+const approvals={requested:'元の端末で承認待ち',granted:'承認済み・移行先で再開待ち',expired:'承認期限切れ・再確認が必要'};
+const watchers=[];
+function watchProgress(path,headers,state,show,clear,stale){
+  const controller=new AbortController();
+  let timer,tag,checked='',retry=1000;
+  watchers.push(()=>{controller.abort();clearTimeout(timer);});
+  async function update(){
+    if(controller.signal.aborted)return;
+    if(document.hidden){timer=setTimeout(update,1000);return;}
+    try{
+      const result=await fetch(api+path,{headers:tag?{...headers,'If-None-Match':tag}:headers,signal:controller.signal,cache:'no-store'});
+      if(controller.signal.aborted)return;
+      if([401,403,404].includes(result.status)){
+        clear();
+        state.textContent=result.status===403?'共有が許可されていません。両端末の共有対象と証明書を確認してください。':
+          '同期は終了しました。「状態を更新」で接続を確認してください。';
+        return;
+      }
+      if(result.status!==304){
+        if(!result.ok)throw Error();
+        const data=await result.json();
+        if(controller.signal.aborted)return;
+        if(show(data)===false){
+          state.textContent='同期終了　'+new Date().toLocaleTimeString();
+          return;
+        }
+        tag=result.headers.get('ETag');
+      }else if(!tag)throw Error();
+      stale(false);
+      checked=new Date().toLocaleTimeString();
+      state.textContent='同期中　最終確認 '+checked;
+      retry=1000;
+    }catch{
+      if(controller.signal.aborted)return;
+      stale(true);
+      state.textContent='最新状態は未確認です。自動で再接続します。'+(checked?' 最終確認 '+checked:'');
+      retry=Math.min(retry*2,15000);
+    }
+    timer=setTimeout(update,retry);
+  }
+  void update();
+}
 function displayProgress(sync){
   const panel=add(main,'section','');
   panel.dataset.sync='progress';
@@ -581,62 +642,75 @@ function displayProgress(sync){
   summary.setAttribute('role','status');
   const state=add(panel,'small','');
   add(panel,'small','　依頼ID　'+sync.taskId);
-  const labels={waiting:'受け取り待ち',offered:'転送中・受領確認待ち',received:'受信済み・次の工程待ち',
-    claimed:'工程の結果待ち',review:'全工程終了・検証待ち',verified:'検証済み・受け入れ待ち',
-    accepted:'受け入れ済み',published:'公開済み',cancelled:'引き継ぎ取消済み',redirected:'引き継ぎ先を変更済み'};
-  const approvals={requested:'元の端末で承認待ち',granted:'承認済み・移行先で再開待ち',expired:'承認期限切れ・再確認が必要'};
-  const controller=new AbortController();
-  let timer,tag,checked='',last='',retry=1000,version=-1;
-  stopProgress=()=>{controller.abort();clearTimeout(timer);};
-  async function update(){
-    if(controller.signal.aborted)return;
-    if(document.hidden){timer=setTimeout(update,1000);return;}
-    try{
-      const headers={'X-Negi-Progress-ID':sync.id};
-      if(tag)headers['If-None-Match']=tag;
-      const result=await fetch(api+'/progress',{headers,signal:controller.signal,cache:'no-store'});
-      if(controller.signal.aborted)return;
-      if([401,403,404].includes(result.status)){
-        summary.textContent='同期は終了しました。';
-        state.textContent='「状態を更新」で接続を確認してください。';
-        return;
+  let last='',version=-1;
+  watchProgress('/progress',{'X-Negi-Progress-ID':sync.id},state,p=>{
+    if(!progressLabels[p.phase]||p.version<version)throw Error();
+    version=p.version;
+    const owner=p.host?'　'+p.host+' ／ '+p.agent:'';
+    const count=p.total?'　'+p.completed+' / '+p.total+' 工程完了':'';
+    last=(approvals[p.stepApproval]||progressLabels[p.phase])+count+owner;
+    summary.textContent=last;
+    return !['cancelled','redirected','published'].includes(p.phase);
+  },()=>{summary.textContent='同期は終了しました。';},old=>{
+    const text=old?(last?'前回の記録　'+last:'進捗を取得できません。'):last;
+    if(summary.textContent!==text)summary.textContent=text;
+  });
+}
+function displayBoard(){
+  const panel=add(main,'section','');
+  panel.className='board';
+  add(panel,'h2','共有プロジェクトの進捗');
+  const state=add(panel,'small','接続中…');
+  add(panel,'p','計画待ち・計画中・担当中の依頼と、各プロジェクトの直近5件です。');
+  const grid=add(panel,'div','');
+  grid.className='projects';
+  grid.setAttribute('aria-live','polite');
+  const labels={...progressLabels,pending:'計画担当の選択待ち',planning:'計画受付中','needs-reconciliation':'計画の照合が必要',
+    completed:'計画作成済み',registered:'実行登録済み',failed:'計画作成失敗',interrupted:'計画作成中断','not-sent':'計画未送信',
+    expired:'受付期限切れ',cancelled:'依頼取消済み',revoked:'参加権限失効',active:'担当中',ready:'受け取り待ち',
+    uncertain:'担当の照合が必要',closed:'担当終了',recalled:'引き継ぎ取消済み'};
+  const cards=new Map();
+  watchProgress('/projects',{},state,groups=>{
+    const keep=new Set(groups.map(g=>g.project));
+    for(const [id,card] of cards)if(!keep.has(id)){card.remove();cards.delete(id);}
+    for(const group of groups){
+      let card=cards.get(group.project);
+      if(!card){
+        card=add(grid,'div','');
+        card.className='project';
+        cards.set(group.project,card);
       }
-      if(result.status!==304){
-        if(!result.ok)throw Error();
-        const p=await result.json();
-        if(controller.signal.aborted)return;
-        if(!labels[p.phase]||p.version<version)throw Error();
-        version=p.version;
-        tag=result.headers.get('ETag');
-        const owner=p.host?'　'+p.host+' ／ '+p.agent:'';
-        const count=p.total?'　'+p.completed+' / '+p.total+' 工程完了':'';
-        const label=p.phase==='received' && p.stepApproval?approvals[p.stepApproval]:labels[p.phase];
-        last=label+count+owner;
-        summary.textContent=last;
-        if(['cancelled','redirected','published'].includes(p.phase)){
-          state.textContent='同期終了　'+new Date().toLocaleTimeString();
-          return;
-        }
-      }else if(!tag)throw Error();
-      else if(summary.textContent!==last)summary.textContent=last;
-      checked=new Date().toLocaleTimeString();
-      state.textContent='同期中　最終確認 '+checked;
-      retry=1000;
-    }catch{
-      if(controller.signal.aborted)return;
-      const stale=checked?'前回の記録　'+last:'進捗を取得できません。';
-      if(summary.textContent!==stale)summary.textContent=stale;
-      state.textContent='最新状態は未確認です。自動で再接続します。'+(checked?' 最終確認 '+checked:'');
-      retry=Math.min(retry*2,15000);
+      const key=JSON.stringify(group);
+      if(card.summary===key)continue;
+      card.summary=key;
+      const opened=new Set(Array.from(card.querySelectorAll('details[open]'),e=>e.dataset.task));
+      card.replaceChildren();
+      const heading=add(card,'h3',group.project);
+      add(heading,'small',group.tasks.length+(group.more?' 件以上':' 件'));
+      if(!group.tasks.length)add(card,'small','まだ依頼がありません。');
+      for(const t of group.tasks){
+        const row=add(card,'details','');
+        row.dataset.task=t.taskId;
+        row.open=opened.has(t.taskId);
+        const line=add(row,'summary','');
+        add(line,'code',t.taskId.slice(0,8));
+        const label=add(line,'span',approvals[t.approval]||labels[t.stage]);
+        if(['requested','expired'].includes(t.approval)||['needs-reconciliation','uncertain','failed','verified'].includes(t.stage))
+          label.className='attention';
+        const owner=t.owner?t.owner.host+' ／ '+t.owner.agent:'';
+        const count=t.total?t.completed+' / '+t.total+' 工程完了':'';
+        if(owner||count)add(line,'small',[owner,count].filter(Boolean).join('　'));
+        add(row,'small','依頼ID　'+t.taskId);
+        if(t.stage==='registered')add(row,'p','実行の進み具合は共有元の実行管理で確認してください。');
+      }
+      if(group.more)add(card,'p','表示は30件までです。残りは共有元の依頼一覧で確認してください。');
     }
-    timer=setTimeout(update,retry);
-  }
-  void update();
+  },()=>{cards.clear();grid.replaceChildren();},old=>{panel.classList.toggle('stale',old);});
 }
 let cursor='latest', listOnly=typeof location==='undefined'||!location.hash;
 async function load(){
   const current=++loadNumber;
-  stopProgress?.();
+  for(const stop of watchers.splice(0))stop();
   note.textContent='照合中…';main.replaceChildren();
   try {
     const headers={'X-Negi-Development-Page':cursor,'X-Negi-Development-History':'summary'};
@@ -645,10 +719,17 @@ async function load(){
     if(listOnly)headers['X-Negi-Development-View']='list';
     const res=await fetch(api,{headers});
     if(!res.ok) throw Error();
-    const {view,starting,rows,next,sync,assignmentsUnavailable,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {view,starting,rows,next,sync,board,boardOnly,assignmentsUnavailable,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     if(current!==loadNumber)return;
+    if(board)displayBoard();
     if(sync)displayProgress(sync);
     document.getElementById('planning-link').hidden=!!starting;
+    if(boardOnly){
+      document.getElementById('planning-link').hidden=true;
+      document.querySelector('body > p').textContent='この端末では、共有元の依頼の進捗を確認できます。';
+      note.textContent='共有進捗の閲覧のみ';
+      return;
+    }
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(next||cursor!=='latest')note.textContent+='（表示中）';
     if(cursor!=='latest')add(main,'button','最新の履歴に戻る').onclick=()=>{cursor='latest';return load();};
@@ -705,8 +786,17 @@ async function load(){
       }
     }
     const stages=${JSON.stringify(planningStageLabels)};
+    const counts=new Map(),items=[];
+    if(view==='list')for(const r of rows)counts.set(r.project,(counts.get(r.project)||0)+1);
+    if(counts.size>1){
+      const filter=add(add(main,'label','保存済みの依頼　'),'select','');
+      add(filter,'option','全プロジェクト（'+rows.length+' 件）').value='';
+      for(const [name,n] of counts)add(filter,'option',name+'（'+n+' 件）').value=name;
+      filter.onchange=()=>{for(const [project,box] of items)box.hidden=!!filter.value&&filter.value!==project;};
+    }
     for(const r of rows){
       const box=add(main,'article','');
+      if(counts.size>1)items.push([r.project,box]);
       const taskLink=typeof location!=="undefined" && location.hash==="#task-"+encodeURIComponent(r.taskId);
       if(taskLink || (r.planningId && typeof location!=="undefined" && location.hash==="#plan-"+encodeURIComponent(r.planningId))){
         box.id=taskLink?"task-"+r.taskId:"plan-"+r.planningId;

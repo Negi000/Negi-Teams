@@ -1,5 +1,6 @@
 import { EditOccupied } from "./workContinuity.ts";
 import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
+import { PeerDenied } from "./peerTransport.ts";
 import { PairBlocked } from "./task3Pair.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
@@ -39,6 +40,7 @@ function sameOrigin(req: IncomingMessage) {
   try { const origin = new URL(String(req.headers.origin)); return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host; } catch { return false; }
 }
 type DevelopmentServices = {
+  board?:()=>import("./projectProgress.ts").ProjectProgress|undefined;
   dirtyCheckout?:boolean;
   dirtyProjectIds?:readonly string[];
   pair?:import("./task3Pair.ts").Task3Pair;
@@ -58,7 +60,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
   readArchiveFollowUp?: (pin: Task3FollowUpPin) => Promise<Task3FollowUpContext>, fileBridge?: Pick<TransferService, "planningInput">,
   participantStore?: () => Participants | undefined, destination?:LocalDestination,
   execution?:Pick<import("./task3ExecutionHost.ts").Task3ExecutionHost,"recordHandoffAcceptance"|"handoffApplication"|"readOnly">,
-  {pair,official,dirtyCheckout,dirtyProjectIds}:DevelopmentServices={}) {
+  {pair,board,official,dirtyCheckout,dirtyProjectIds}:DevelopmentServices={}) {
   async function bridgeContext(pin: Task3BridgeInputPin) {
     const item = await fileBridge?.planningInput(pin.taskId, pin.manifestSha256, pin.artifactId);
     if (!item || item.bytes > (item.kind === "png" ? maxTask3BridgeImageBytes : maxTask3BridgeInputBytes)) return undefined;
@@ -119,6 +121,19 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
           json(res,409,{code:"compiler-mismatch",error:"準備時と検証プログラムの場所または内容が異なります。"});
         else json(res,409,{error:"署名・設定・仕様・基準コミットの一致を確認できません。"});
       }
+      return true;
+    }
+    const projects=operator?board?.():undefined;
+    if(url.pathname===root+"/development/projects"){
+      const previous=req.headers["if-none-match"];
+      if(!projects)json(res,404,{});
+      else if(req.method!=="GET")json(res,405,{});
+      else if(previous!==undefined && !/^"[0-9a-f]{64}"$/.test(previous))json(res,400,{});
+      else try{
+        const reply=await projects.read(previous);
+        if(!reply)res.writeHead(304,{"Cache-Control":"no-store"}).end();
+        else {res.setHeader("ETag",reply.tag);json(res,200,reply.groups);}
+      }catch(error){json(res,error instanceof PeerDenied?403:503,{});}
       return true;
     }
     const local=operator?(destination??pair?.receiver()):undefined;
@@ -258,14 +273,16 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       const pageOptions = req.method === "GET" ? developmentPageOptions(req) : undefined;
       if (pageOptions === null) { json(res, 400, {}); return true; }
       if (store && pageOptions && req.headers["x-negi-development-view"] === "list") {
-        sendDevelopmentList(res, store, pageOptions, {starting:false, operator, sync});
+        sendDevelopmentList(res, store, pageOptions, {starting:false, operator, sync, board:!!projects});
         return true;
       }
       let incompletePlans:true|undefined;
       const plans=operator && official && req.method==="GET"?
         await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;
-      if(!store && (local||peer?.mode==="receive"||plans!==undefined) && req.method==="GET"){
-        json(res,200,{rows:[],destination:local?.info,peer,sync,plans,incompletePlans});return true;
+      if(!store && (projects||local||peer?.mode==="receive"||plans!==undefined) && req.method==="GET"){
+        json(res,200,{rows:[],destination:local?.info,peer,sync,plans,incompletePlans,
+          board:projects?true:undefined,boardOnly:projects&&!local&&!peer&&plans===undefined?true:undefined});
+        return true;
       }
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
       try {
@@ -329,7 +346,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,sync,plans,incompletePlans,dirtyCheckout,
+          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,sync,board:projects?true:undefined,plans,incompletePlans,dirtyCheckout,
             dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});
