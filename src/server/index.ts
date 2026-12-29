@@ -36,14 +36,7 @@ import {
   loadAuthConfig,
   isLoopback,
   authorize,
-  tokenMatches,
-  buildAuthCookie,
-  loginPageHtml,
-  checkRateLimit,
-  recordFailure,
-  recordSuccess,
-  delay,
-  FAILURE_DELAY_MS,
+  serveLogin,
 } from "./auth.ts";
 import type { ClientMessage, ServerMessage, AgentStatus, SpawnMessage, SubscribeMessage, UnsubscribeMessage, ChatHistoryMessage } from "../shared/protocol.ts";
 
@@ -1201,49 +1194,8 @@ async function serveHttp(req: IncomingMessage, res: ServerResponse) {
   catch { res.writeHead(400); res.end(); return; }
   const urlPath = url.pathname;
 
-  // ---- ログイン導線（認証ゲートより前・常に到達可能）----
-  // GET /login: トークン入力ページを返す。POST /login: 照合して Cookie を発行する。
-  if (urlPath === "/login" && (req.method ?? "GET") === "GET") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(loginPageHtml(url.searchParams.get("returnTo") ?? "/"));
-    return;
-  }
-  if (urlPath === "/login" && req.method === "POST") {
-    // レート制限（ブルートフォース対策）。ブロック中は 429。
-    const rl = checkRateLimit(req);
-    if (rl.blocked) {
-      res.writeHead(429, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)),
-      });
-      res.end(JSON.stringify({ error: "too many attempts" }));
-      return;
-    }
-    let token = "";
-    try {
-      const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(c as Buffer);
-      const parsed = JSON.parse(Buffer.concat(chunks).toString() || "{}");
-      token = typeof parsed?.token === "string" ? parsed.token : "";
-    } catch {
-      token = "";
-    }
-    // token 未設定運用（authConfig.token=null）ではログインは常に失敗させる
-    // （非 loopback は安全側デフォルトで拒否のため、cookie を配っても意味がない）。
-    if (authConfig.token && tokenMatches(token, authConfig.token)) {
-      recordSuccess(req);
-      res.writeHead(200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Set-Cookie": buildAuthCookie(authConfig.token),
-      });
-      res.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    recordFailure(req);
-    await delay(FAILURE_DELAY_MS);
-    res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ error: "invalid token" }));
-    return;
+  if (urlPath === "/login" && (req.method === "GET" || req.method === "POST")) {
+    return serveLogin(req, res, url, authConfig);
   }
 
   await intake.serve(req, res, url);

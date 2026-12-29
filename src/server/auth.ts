@@ -10,7 +10,7 @@
 //   すべて拒否する（bind を広げても認証が無い状態では外部に一切開かない）。
 // - トークン照合は定数時間比較（timingSafeEqual）。失敗には軽いレート制限＋固定ディレイ。
 
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { material3Styles, negiBrand } from "../shared/material3.ts";
 import { conversationTarget } from "../shared/conversations.ts";
 import { task3BridgeInputPath, task3BridgeInputQuery, task3FollowUpQuery, task3OverviewQuery, task3PlanningRequestId,
@@ -282,4 +282,50 @@ html,body{min-height:100%;}.negi-ui{min-height:100svh;display:grid;place-items:c
 </script>
 </body>
 </html>`;
+}
+
+/** Shared by Core and the local progress viewer. Only handles GET and POST /login. */
+export async function serveLogin(req: IncomingMessage, res: ServerResponse, url: URL, authConfig: AuthConfig) {
+  if (req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(loginPageHtml(url.searchParams.get("returnTo") ?? "/"));
+    return;
+  }
+  if (req.method === "POST") {
+    // レート制限（ブルートフォース対策）。ブロック中は 429。
+    const rl = checkRateLimit(req);
+    if (rl.blocked) {
+      res.writeHead(429, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)),
+      });
+      res.end(JSON.stringify({ error: "too many attempts" }));
+      return;
+    }
+    let token = "";
+    try {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const parsed = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+      token = typeof parsed?.token === "string" ? parsed.token : "";
+    } catch {
+      token = "";
+    }
+    // token 未設定運用（authConfig.token=null）ではログインは常に失敗させる
+    // （非 loopback は安全側デフォルトで拒否のため、cookie を配っても意味がない）。
+    if (authConfig.token && tokenMatches(token, authConfig.token)) {
+      recordSuccess(req);
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Set-Cookie": buildAuthCookie(authConfig.token),
+      });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    recordFailure(req);
+    await delay(FAILURE_DELAY_MS);
+    res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: "invalid token" }));
+    return;
+  }
 }
