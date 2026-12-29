@@ -91,6 +91,17 @@ export function openWork(db:DatabaseSync, project?:string) {
   });
 }
 
+// Use the composite key for a paired device. It may not read the project feed.
+export function workHead(db:DatabaseSync,project:string,taskId:string) {
+  const row=db.prepare(`SELECT e.*,h.phase FROM continuity_heads h
+    JOIN continuity_events e USING(project,seq,task) WHERE h.project=? AND h.task=?`)
+    .get(project,taskId) as (RecordRow & {phase:Phase})|undefined;
+  if(!row)return;
+  const work=event(row);
+  check(work.phase===row.phase,"progress head mismatch");
+  return work;
+}
+
 export type ProgressCursor = {project:string;seq:number;anchor:string};
 function cursor(project:string,row?:RecordRow): ProgressCursor {
   return {project,seq:row?.seq??0,anchor:row?

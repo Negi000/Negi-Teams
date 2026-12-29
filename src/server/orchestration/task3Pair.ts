@@ -3,7 +3,7 @@ import {z} from "zod";
 import type {Participants} from "../participants/store.ts";
 import type {Task3ExecutionHost} from "./task3ExecutionHost.ts";
 import {createDestination,discoveredOffer,type LocalDestination} from "./task3Destination.ts";
-import {discoverTransfer,serveTransfer,transferEvidence} from "./task3Transfer.ts";
+import {discoverTransfer,serveTransfer,transferEvidence,progressLink,progressReply,readTransferProgress} from "./task3Transfer.ts";
 import {reviewPath} from "./transferProposal.ts";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
@@ -35,9 +35,20 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
     return path.parse(matches[0].repository);
   }
   let active:{taskId:string;expires:number;stop:()=>void}|undefined;
+  let sync:{link:ReturnType<typeof progressLink>;read:(previous?:string)=>Promise<ReturnType<typeof progressReply>>}|undefined;
   let destination:LocalDestination|undefined;
   let busy=false,closed=false;
   const blocked=()=>closed||held();
+  function progressInfo(){
+    if(!blocked() && sync && sync.link.expires>Date.now())return sync.link;
+  }
+  async function progress(id:string,previous?:string){
+    const current=sync;
+    check(current && id===progressInfo()?.id);
+    const reply=await current.read(previous);
+    check(current===sync && id===progressInfo()?.id);
+    return reply;
+  }
   function info(){
     if(blocked())return;
     return {mode:c.mode,project:c.project,target:c.target,
@@ -62,7 +73,9 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
         if(profiles.filter(p=>p.active && p.project===pin.project && p.repository===c.repository &&
           allowedPaths.every(a=>p.allowedPaths.some(root=>a===root||a.startsWith(root+"/")))).length!==1)throw new PairBlocked("profile-mismatch");
         const checkout=join(c.checkoutRoot,pin.taskId+"-"+scope.epoch);
-        destination=createDestination({...c,checkout,scope,checkpoint,expires},blocked,connection,profiles);
+        const offer={...c,checkout,scope,checkpoint,expires};
+        destination=createDestination(offer,blocked,connection,profiles);
+        sync={link:progressLink(offer),read:previous=>readTransferProgress(offer,previous)};
         return;
       }
       const {taskId,planningId,generation}=send.parse(input);
@@ -83,11 +96,14 @@ export function createPair(raw:unknown,held:()=>boolean,host:Host|null,connectio
       check(!blocked() && store.executionSource(planningId)?.generation===generation);
       if(!prior)store.assertEditAvailable(c.project,offer.scope.allowedPaths,repositoryId);
       const expires=Date.now()+60*60_000;
-      const stop=await serveTransfer({...c,...offer,expires,discoverable:true},store,host);
+      const config={...c,...offer,expires,discoverable:true};
+      const stop=await serveTransfer(config,store,host,()=>!blocked());
       if(blocked()){stop();throw Error("Pair closed");}
       active={taskId,expires,stop};
+      const evidence=transferEvidence(config);
+      sync={link:progressLink(config),read:async previous=>progressReply(store.transferProgress(offer.scope,evidence),previous)};
     }finally{busy=false;}
   }
-  return {repository:{project:c.project,repositoryId:c.repositoryId},info,receiver,start,close(){closed=true;active?.stop();}};
+  return {repository:{project:c.project,repositoryId:c.repositoryId},info,receiver,progressInfo,progress,start,close(){closed=true;active?.stop();}};
 }
 export type Task3Pair=ReturnType<typeof createPair>;

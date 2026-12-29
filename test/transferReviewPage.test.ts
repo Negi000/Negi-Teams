@@ -362,6 +362,8 @@ test("handoff distinguishes a failed step from a paused run without contacting t
   const {PairBlocked}=await import("../src/server/orchestration/task3Pair.ts");
   let phase="failed",config="config";
   const pair={info:()=>({mode:"send" as const,project:"walk",target:{host:"pi",agent:"codex"}}),
+    progressInfo:()=>undefined,progress:async()=>assert.fail("no progress connection"),
+    progressInfo:()=>undefined,progress:async()=>assert.fail("no progress connection"),
     receiver:()=>undefined,close(){},async start(){
       if(phase==="scope-occupied")throw new EditOccupied({path:"docs",host:"pi",taskId:"other",phase:"active"});
       if(phase==="profile-mismatch")throw new PairBlocked(phase);

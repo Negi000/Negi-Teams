@@ -570,8 +570,68 @@ function officialPanel(plan){
     finally{button.disabled=false;}
   };
 }
+// Keep the editor and approval forms intact. A synchronized summary is
+// never substituted for the current version required by an action.
+let stopProgress,loadNumber=0;
+function displayProgress(sync){
+  const panel=add(main,'section','');
+  panel.dataset.sync='progress';
+  add(panel,'strong',sync.project+' ／ 端末間の進捗');
+  const summary=add(panel,'p','進捗を確認中…');
+  summary.setAttribute('role','status');
+  const state=add(panel,'small','');
+  add(panel,'small','　依頼ID　'+sync.taskId);
+  const labels={waiting:'受け取り待ち',offered:'転送中・受領確認待ち',received:'受信済み・次の工程待ち',
+    claimed:'工程の結果待ち',review:'全工程終了・検証待ち',verified:'検証済み・受け入れ待ち',
+    accepted:'受け入れ済み',published:'公開済み',cancelled:'引き継ぎ取消済み',redirected:'引き継ぎ先を変更済み'};
+  const controller=new AbortController();
+  let timer,tag,checked='',retry=1000,version=-1;
+  stopProgress=()=>{controller.abort();clearTimeout(timer);};
+  async function update(){
+    if(controller.signal.aborted)return;
+    if(document.hidden){timer=setTimeout(update,1000);return;}
+    try{
+      const headers={'X-Negi-Progress-ID':sync.id};
+      if(tag)headers['If-None-Match']=tag;
+      const result=await fetch(api+'/progress',{headers,signal:controller.signal,cache:'no-store'});
+      if(controller.signal.aborted)return;
+      if([401,403,404].includes(result.status)){
+        summary.textContent='同期は終了しました。';
+        state.textContent='「状態を更新」で接続を確認してください。';
+        return;
+      }
+      if(result.status!==304){
+        if(!result.ok)throw Error();
+        const p=await result.json();
+        if(controller.signal.aborted)return;
+        if(!labels[p.phase]||p.version<version)throw Error();
+        version=p.version;
+        tag=result.headers.get('ETag');
+        const owner=p.host?'　'+p.host+' ／ '+p.agent:'';
+        const count=p.total?'　'+p.completed+' / '+p.total+' 工程完了':'';
+        summary.textContent=labels[p.phase]+count+owner;
+        if(['cancelled','redirected','published'].includes(p.phase)){
+          state.textContent='同期終了　'+new Date().toLocaleTimeString();
+          return;
+        }
+      }else if(!tag)throw Error();
+      checked=new Date().toLocaleTimeString();
+      state.textContent='同期中　最終確認 '+checked;
+      retry=1000;
+    }catch{
+      if(controller.signal.aborted)return;
+      if(!checked)summary.textContent='進捗を取得できません。';
+      state.textContent='最新状態は未確認です。自動で再接続します。'+(checked?' 最終確認 '+checked:'');
+      retry=Math.min(retry*2,15000);
+    }
+    timer=setTimeout(update,retry);
+  }
+  void update();
+}
 let cursor='latest', listOnly=typeof location==='undefined'||!location.hash;
 async function load(){
+  const current=++loadNumber;
+  stopProgress?.();
   note.textContent='照合中…';main.replaceChildren();
   try {
     const headers={'X-Negi-Development-Page':cursor,'X-Negi-Development-History':'summary'};
@@ -580,7 +640,9 @@ async function load(){
     if(listOnly)headers['X-Negi-Development-View']='list';
     const res=await fetch(api,{headers});
     if(!res.ok) throw Error();
-    const {view,starting,rows,next,assignmentsUnavailable,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {view,starting,rows,next,sync,assignmentsUnavailable,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    if(current!==loadNumber)return;
+    if(sync)displayProgress(sync);
     document.getElementById('planning-link').hidden=!!starting;
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(next||cursor!=='latest')note.textContent+='（表示中）';
@@ -659,7 +721,7 @@ async function load(){
         }
       }
       if(view==='list'){
-        if(r.assignment){
+        if(r.assignment && r.taskId!==sync?.taskId){
           const a=r.assignment;
           const label=a.phase==='ready'?'受け取り待ち・引き継ぎ元':a.phase==='active'?'担当端末':'担当の確認が必要・前回の端末';
           add(box,'p',label+'　'+a.host+' ／ '+a.agent+'（保存時点）');

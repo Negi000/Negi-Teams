@@ -275,9 +275,44 @@ esac
     await receiver.start({});
     assert.equal(receiver.receiver()?.info.taskId,input.taskId);
     assert.ok(!JSON.stringify(receiver.receiver()?.info).includes(root));
+    const link=receiver.progressInfo()!;
+    assert.deepEqual(link,sender.progressInfo());
+    assert.equal(link.taskId,input.taskId);
+    const initial=await receiver.progress(link.id);
+    assert.deepEqual(initial?.progress,{phase:"waiting",version:0,completed:0,total:0});
+    assert.deepEqual(await sender.progress(link.id),initial);
+    assert.equal(await receiver.progress(link.id,initial!.tag),null);
+    await assert.rejects(receiver.progress("0".repeat(64)));
+    const {readTransferProgress}=await import("../src/server/orchestration/task3Transfer.ts");
+    const remote={...client,expires:link.expires};
+    await assert.rejects(readTransferProgress({...remote,scope:{...scope,epoch:scope.epoch+1}}));
+    await assert.rejects(readTransferProgress({...remote,peerSha256:other.hash}));
+    await assert.rejects(readTransferProgress({...remote,...other}));
+    const {createTask3DevelopmentHttp}=await import("../src/server/orchestration/task3PlanningHttp.ts");
+    const handler=createTask3DevelopmentHttp({token:"operator"},{pair:receiver});
+    const http=await import("node:http");
+    const ui=http.createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
+    await new Promise<void>(ok=>ui.listen(0,"127.0.0.1",ok));
+    try{
+      const addr=ui.address();assert.ok(addr&&typeof addr==="object");
+      const api="http://127.0.0.1:"+addr.port+"/api/planning/development/progress";
+      const headers={cookie:"ebi_auth=operator","X-Negi-Progress-ID":link.id};
+      const read=(extra={})=>fetch(api,{headers:{...headers,...extra}});
+      assert.equal((await fetch(api)).status,401);
+      assert.equal((await read({forwarded:"for=192.0.2.1"})).status,404);
+      assert.equal((await read({"X-Negi-Progress-ID":"other"})).status,404);
+      assert.equal((await read({"If-None-Match":"bad"})).status,400);
+      assert.equal((await fetch(api,{method:"POST",headers})).status,405);
+      const first=await read();
+      assert.equal(first.headers.get("etag"),initial!.tag);
+      assert.deepEqual(await first.json(),initial!.progress);
+      assert.equal((await read({"If-None-Match":initial!.tag})).status,304);
+    }finally{ui.close();ui.closeAllConnections();}
     assert.equal(db.transferStatus(input.taskId),undefined);
     await assert.rejects(receiver.start({}));
     receiver.close();
+    assert.equal(receiver.progressInfo(),undefined);
+    await assert.rejects(receiver.progress(link.id));
     assert.equal(receiver.receiver(),undefined);
   }finally{sender.close();}
   const close=await serveTransfer({...common,...pi,bind:"127.0.0.1",owner:{host:"pi",agent:"codex"},peerSha256:win.hash},
@@ -664,10 +699,18 @@ esac
     git(bare,"update-ref","-d",ref);
     assert.equal(db.handoffOccupied(scope),true);
     assert.throws(()=>db.finishPublication("other",pin.taskId,pin.version,pin.digest,local.commit));
+    const receipt=db.transferStatus(pin.taskId)!;
+    const saved=db.transferProgress(scope,receipt.evidence);
+    assert.equal(saved.phase,"accepted");
+    assert.throws(()=>db.transferProgress(scope,"0".repeat(64)));
+    assert.throws(()=>db.transferProgress({...scope,repositoryId:"different"},receipt.evidence));
     const published=await publish("push",remote.previewSha256);
     assert.equal(published.status,"published");
     db.close();db=new Participants(path);
     assert.equal(db.handoffOccupied(scope),false);
+    const complete=db.transferProgress(scope,receipt.evidence);
+    assert.equal(complete.phase,"published");
+    assert.equal(complete.version,saved.version);
     assert.equal(db.transferredDraft(scope.pin.draftId),true);
     assert.throws(()=>db.assertLocalExecution(pin.taskId));
     assert.throws(()=>db.finishPublication("auth",pin.taskId,pin.version,pin.digest,"a".repeat(40)));

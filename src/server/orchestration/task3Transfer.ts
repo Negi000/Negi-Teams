@@ -1,5 +1,6 @@
 // One operator-approved checkpoint and peer. Never mount on
 // the participant or management server. Reviews use relative paths only.
+import {z} from "zod";
 import {parseProposal} from "./transferProposal.ts";
 import { createServer, request } from "node:https";
 import { checkServerIdentity, type TLSSocket } from "node:tls";
@@ -34,9 +35,31 @@ export function transferEvidence(c:Pick<Offer,"owner"|"checkpoint"|"peerSha256">
   return sha(JSON.stringify(["negi-transfer/1",c.owner.host,c.owner.agent,c.checkpoint,c.peerSha256]));
 }
 
+const label=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
+const progressSchema=z.strictObject({
+  phase:z.enum(["waiting","offered","received","claimed","review","verified","accepted","published","cancelled","redirected"]),
+  version:z.number().int().nonnegative(),completed:z.number().int().nonnegative(),total:z.number().int().nonnegative(),
+  host:label.optional(),agent:label.optional()
+}).refine(p=>p.completed<=p.total && (!!p.host===!!p.agent));
+
+export function progressLink(c:Pick<Common,"scope"|"checkpoint"|"expires">){
+  const {pin,target,epoch,repositoryId}=c.scope;
+  const id=sha(JSON.stringify([pin.project,pin.taskId,pin.generation,epoch,target.host,target.agent,repositoryId,c.checkpoint,c.expires]));
+  return {id,project:pin.project,taskId:pin.taskId,expires:c.expires};
+}
+
+// Never include the raw plan, approval, paths, results or project-wide sequence.
+// The tag also changes on publication, which does not advance the step version.
+export function progressReply(value:unknown,previous?:string){
+  const progress=progressSchema.parse(value);
+  const tag='"'+sha(JSON.stringify(progress))+'"';
+  return previous===tag?null:{tag,progress};
+}
+
 export async function serveTransfer(input:Offer,store:Pick<Participants,"transferExecution"|"resumeTransfer"> &
-    Partial<Pick<Participants,"requestTransferReview">>,
-    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff"|"assertHandoffIdle">>){
+    Partial<Pick<Participants,"requestTransferReview"|"transferProgress">>,
+    host:Pick<Task3ExecutionHost,"handoffPacket"> & Partial<Pick<Task3ExecutionHost,"handoffContext"|"handoffPolicy"|"collectHandoff"|"assertHandoffIdle">>,
+    progressAllowed?:()=>boolean){
   const c=structuredClone(input);
   const [a,b]=c.bind.split(".").map(Number);
   check(isIP(c.bind)===4 && (c.bind==="127.0.0.1" || (a===100 && b>=64 && b<=127)));
@@ -66,6 +89,15 @@ export async function serveTransfer(input:Offer,store:Pick<Participants,"transfe
         return;
       }
       check(req.headers["x-checkpoint"]===c.checkpoint);
+      if(req.method==="GET" && req.url==="/v1/progress"){
+        check(progressAllowed?.() && store.transferProgress && (req.headers["content-length"]??"0")==="0"
+          && req.headers["x-progress-id"]===progressLink(c).id);
+        const reply=progressReply(store.transferProgress(c.scope,evidence),req.headers["if-none-match"]);
+        if(!reply){res.writeHead(304).end();return;}
+        const body=Buffer.from(JSON.stringify(reply.progress));
+        res.writeHead(200,{"Content-Length":body.length,"Content-Type":"application/json","ETag":reply.tag}).end(body);
+        return;
+      }
       if(req.method==="POST" && req.url==="/v1/result"){
         const size=Number(req.headers["content-length"]);
         check(host.collectHandoff && Number.isSafeInteger(size) && size>0 && size<=limit);
@@ -160,14 +192,28 @@ function verifyPeer(c:Peer):typeof checkServerIdentity {
 
 // Only a locally configured peer can discover the currently offered checkpoint.
 // No TLS settings, credentials or local paths are exchanged.
-export async function discoverTransfer(c:Peer):Promise<unknown>{
+export function discoverTransfer(c:Peer){
+  return readPeer(c,"/v1/offer");
+}
+
+export async function readTransferProgress(c:Peer & Common,previous?:string){
+  live(c);
+  const value=await readPeer(c,"/v1/progress",{"x-checkpoint":c.checkpoint,
+    "x-progress-id":progressLink(c).id,...(previous?{"If-None-Match":previous}:{})});
+  live(c);
+  if(value===undefined){check(previous);return null;}
+  return progressReply(value,previous);
+}
+
+async function readPeer(c:Peer,path:"/v1/offer"|"/v1/progress",headers?:Record<string,string>):Promise<unknown>{
   const tls=await credentials(c);
   return new Promise((resolve,reject)=>{
     const req=request({...tls,hostname:c.hostname,port:c.port,agent:false,
-      checkServerIdentity:verifyPeer(c),method:"GET",path:"/v1/offer",signal:AbortSignal.timeout(10000)},res=>{
+      checkServerIdentity:verifyPeer(c),method:"GET",path,headers,signal:AbortSignal.timeout(path==="/v1/progress"?4000:10000)},res=>{
       void (async()=>{
+        if(path==="/v1/progress" && res.statusCode===304){res.resume();return;}
         const size=Number(res.headers["content-length"]);
-        check(res.statusCode===200 && Number.isSafeInteger(size) && size>0 && size<=65536);
+        check(res.statusCode===200 && Number.isSafeInteger(size) && size>0 && size<=(path==="/v1/progress"?2048:65536));
         const chunks:Buffer[]=[];
         let total=0;
         for await(const chunk of res){total+=chunk.length;check(total<=size);chunks.push(chunk);}

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import {parseWorkflowTemplate,type WorkflowTemplateVersion} from "./executionAssignment.ts";
 import {orderedWorkflowSteps} from "./task3Workflow.ts";
-import { WorkContinuity } from "./workContinuity.ts";
+import { WorkContinuity, workHead } from "./workContinuity.ts";
 import type { HandoffScope } from "./task3GitHandoff.ts";
 
 export const transferSchema=`CREATE TABLE IF NOT EXISTS transfer_events(
@@ -57,6 +57,32 @@ function verify(db:DatabaseSync,s:HandoffScope){
     AND e.draftId=? AND e.config=? AND e.approval=? AND e.generation=?`).get(
     p.taskId,p.project,p.revision,p.planningId,p.authority,p.draftId,p.config,p.approval,p.generation));
   return true;
+}
+
+// One authorized handoff only. The workflow can advance without changing
+// owner and publication can close the assignment without another workflow event.
+export function transferProgress(db:DatabaseSync,scope:HandoffScope,evidence:string){
+  const {taskId,project,revision}=scope.pin;
+  const run=transferState(db,taskId);
+  if(!run){
+    verify(db,scope);
+    return {phase:"waiting",version:0,completed:0,total:0};
+  }
+  check(run.evidence===evidence && isDeepStrictEqual(run.scope,scope));
+  const state={version:run.version,completed:Math.max(0,run.cursor),total:run.steps.length};
+  if(run.phase==="cancelled" || run.phase==="redirected")return {...state,phase:run.phase};
+  verify(db,scope);
+  const work=workHead(db,project,taskId);
+  check(work && work.revision===revision);
+  if(run.phase==="offered"){
+    check(work.phase==="ready" && work.epoch===scope.epoch && same(work,run.owner));
+  }else{
+    check(same(work,scope.target) && work.epoch===scope.epoch+1 &&
+      (work.phase==="active" || (work.phase==="closed" && run.verified?.acceptedAt)));
+  }
+  const phase=work.phase==="closed"?"published":run.verified?.acceptedAt?"accepted":
+    run.verified?"verified":run.phase;
+  return {...state,phase,host:work.host,agent:work.agent};
 }
 
 export function transfer(db:DatabaseSync,core:WorkContinuity,scope:HandoffScope,owner:Owner,

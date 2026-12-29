@@ -123,6 +123,20 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     const local=operator?(destination??pair?.receiver()):undefined;
     const peer=operator?pair?.info():undefined;
+    const sync=operator?pair?.progressInfo():undefined;
+    if(url.pathname===root+"/development/progress"){
+      const id=req.headers["x-negi-progress-id"],previous=req.headers["if-none-match"];
+      if(operator && pair && !peer)json(res,503,{});
+      else if(!pair || !sync || id!==sync.id)json(res,404,{});
+      else if(req.method!=="GET")json(res,405,{});
+      else if(previous!==undefined && !/^"[0-9a-f]{64}"$/.test(previous))json(res,400,{});
+      else try{
+        const reply=await pair.progress(id,previous);
+        if(!reply)res.writeHead(304,{"Cache-Control":"no-store"}).end();
+        else {res.setHeader("ETag",reply.tag);json(res,200,reply.progress);}
+      }catch{json(res,503,{});}
+      return true;
+    }
     // Only the resident planner needs its own verified runtime. Keep all
     // storage, account, host and busy holds, including on legacy submissions.
     async function developmentCatalog(catalog:Awaited<ReturnType<Service["catalog"]>>){
@@ -244,14 +258,14 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       const pageOptions = req.method === "GET" ? developmentPageOptions(req) : undefined;
       if (pageOptions === null) { json(res, 400, {}); return true; }
       if (store && pageOptions && req.headers["x-negi-development-view"] === "list") {
-        sendDevelopmentList(res, store, pageOptions, {starting:false, operator});
+        sendDevelopmentList(res, store, pageOptions, {starting:false, operator, sync});
         return true;
       }
       let incompletePlans:true|undefined;
       const plans=operator && official && req.method==="GET"?
         await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;
       if(!store && (local||peer?.mode==="receive"||plans!==undefined) && req.method==="GET"){
-        json(res,200,{rows:[],destination:local?.info,peer,plans,incompletePlans});return true;
+        json(res,200,{rows:[],destination:local?.info,peer,sync,plans,incompletePlans});return true;
       }
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
       try {
@@ -315,7 +329,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,plans,incompletePlans,dirtyCheckout,
+          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,sync,plans,incompletePlans,dirtyCheckout,
             dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});

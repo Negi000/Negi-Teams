@@ -45,11 +45,12 @@ export function localPlanningOperator(req: IncomingMessage) {
 
 // Read only saved receipts. No execution authorities or action handles.
 export function sendDevelopmentList(res: ServerResponse, store: Participants, page: Page,
-  { starting, operator }: { starting: boolean; operator: boolean }) {
+  { starting, operator, sync }: { starting: boolean; operator: boolean;
+    sync?: ReturnType<import("./task3Pair.ts").Task3Pair["progressInfo"]> }) {
   try {
     const { rows, next, work } = store.developmentPage(true, { ...page, includeWork: operator });
     const owners = new Map(work?.map(w => [w.project+"/"+w.taskId, w]));
-    json(res, 200, { view: "list", ...(starting ? { starting: true } : {}), next,
+    json(res, 200, { view: "list", sync:operator?sync:undefined, ...(starting ? { starting: true } : {}), next,
       ...(operator && !work ? { assignmentsUnavailable:true } : {}),
       rows: rows.map(({selectionId, ...row}) => {
         const w = owners.get(row.project+"/"+row.taskId);
