@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { access, appendFile, mkdir, mkdtemp, readFile, rm, unlink, writeFile, rename } from "node:fs/promises";
 import { join, relative, resolve, isAbsolute } from "node:path";
 import { tmpdir } from "node:os";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { HumanReviewProofStore } from "../src/server/orchestration/humanReviewProof.ts";
 import { LocalKnowledgeService } from "../src/server/orchestration/knowledgeService.ts";
 import { FileScheduler, versionedTaskCorrectionWork, versionedTaskRevisionWork, versionedTaskScheduledWork, versionedTaskSchedulerEvent } from "../src/server/orchestration/scheduler.ts";
@@ -1982,7 +1982,7 @@ test("V2 restart catches up both durable human decisions when no Task listener r
 test("V2 startup never queues an attempt with unresolved process ownership", async t => fixture(async f => {
   const owner = t.mock.method(TaskExecutionOwner, "acquireRecoverableVersioned", async () => { throw Error("owner unavailable"); });
   await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
-  const held = await eventually(() => f.service.snapshot(f.runId), view => view.status === "needs_reconciliation");
+  const held = await eventually(() => f.service.snapshot(f.runId), view => !view.live && !view.completionPending && view.status === "needs_reconciliation");
   assert.equal(held.attempts.length, 1);
   await f.service.close();
   const read = t.mock.method(f.scheduler, "read");
@@ -2009,9 +2009,48 @@ test("V2 startup still consults the shared queue for never-dispatched work", asy
   assert.ok(!f.trace.includes("launch"));
 }));
 
+// Exercise the real process identity on Windows. On other systems these
+// queue tests use the older owner/2 records, which carry no process probe.
+function useRestartOwner(t: TestContext) {
+  if (process.platform === "win32") return;
+  t.diagnostic("Using owner/2 history without Windows process recovery");
+  t.mock.method(TaskExecutionOwner, "acquireRecoverableVersioned", TaskExecutionOwner.acquireVersioned);
+}
+
+// Hold the exact gap between the signed Task result and shared queue settlement.
+for (const outcome of ["passed", "failed"] as const) {
+  test(`V2 shows a ${outcome} result as saving until scheduler settlement`, async t => fixture(async f => {
+    useRestartOwner(t);
+    const release = Promise.withResolvers<void>(), append = f.scheduler.append.bind(f.scheduler);
+    let settling = false;
+    t.mock.method(f.scheduler, "append", async (...args: Parameters<FileScheduler["append"]>) => {
+      if (args[0].action.type === "settle") { settling = true; await release.promise; }
+      return append(...args);
+    });
+    const status = outcome === "passed" ? "ready_for_review" : "blocked";
+    try {
+      await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
+      const view = await eventually(() => f.service.snapshot(f.runId), v => settling && v.status === status);
+      assert.equal((await f.scheduler.read()).state?.entries[0]?.status, "running");
+      assert.equal(view.live, true);
+      assert.equal(view.completionPending, true);
+      assert.equal(view.executionPhase, null);
+      const summary = { ...view, approvalCount: 0 };
+      assert.equal(taskOverviewStatusLabel(summary), "結果を保存しています");
+      assert.equal(taskNeedsAttention(summary), false);
+      assert.equal(view.canStart || view.canStop, false);
+    } finally { release.resolve(); }
+    const done = await eventually(() => f.service.snapshot(f.runId), v => !v.live && !v.completionPending);
+    assert.equal(done.status, status);
+    assert.equal((await f.scheduler.read()).state?.entries[0]?.status, outcome === "passed" ? "verified" : "failed");
+    assert.equal(f.trace.filter(value => value === "launch").length, 1);
+  }, outcome));
+}
+
 test("V2 restart reads terminal state without automatic retry or a queue recovery scan", async t => fixture(async f => {
+  useRestartOwner(t);
   await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
-  const done = await eventually(() => f.service.snapshot(f.runId), view => view.status === "ready_for_review");
+  const done = await eventually(() => f.service.snapshot(f.runId), view => !view.live && !view.completionPending && view.status === "ready_for_review");
   assert.equal(done.attempts.length, 1); await f.service.close();
   const read = t.mock.method(f.scheduler, "read");
   const restarted = await f.open();
@@ -2021,17 +2060,19 @@ test("V2 restart reads terminal state without automatic retry or a queue recover
   await restarted.pump(); assert.equal(f.trace.filter(value => value === "launch").length, 1);
 }, "passed"));
 
-test("V2 known verification failure remains held after restart and never relaunches", async () => fixture(async f => {
+test("V2 known verification failure remains held after restart and never relaunches", async t => fixture(async f => {
+  useRestartOwner(t);
   await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
-  const held = await eventually(() => f.service.snapshot(f.runId), view => view.status === "blocked");
+  const held = await eventually(() => f.service.snapshot(f.runId), view => !view.live && !view.completionPending && view.status === "blocked");
   assert.equal(held.attempts.length, 1); assert.equal((await f.scheduler.read()).state?.entries[0]?.status, "failed");
   await f.service.close(); const restarted = await f.open(); assert.equal((await restarted.snapshot(f.runId)).status, "blocked");
   await restarted.pump(); assert.equal(f.trace.filter(value => value === "launch").length, 1);
 }, "failed"));
 
-test("V2 unknown outcome remains held after restart and never retries an existing attempt", async () => fixture(async f => {
+test("V2 unknown outcome remains held after restart and never retries an existing attempt", async t => fixture(async f => {
+  useRestartOwner(t);
   await f.service.start(f.runId, f.configSha256, randomUUID(), { kind: "browser" });
-  const held = await eventually(() => f.service.snapshot(f.runId), view => view.status === "needs_reconciliation");
+  const held = await eventually(() => f.service.snapshot(f.runId), view => !view.live && !view.completionPending && view.status === "needs_reconciliation");
   assert.equal(held.attempts.length, 1); assert.equal((await f.scheduler.read()).state?.entries[0]?.status, "needs_reconciliation");
   await f.service.close(); const restarted = await f.open(); assert.equal((await restarted.snapshot(f.runId)).status, "needs_reconciliation");
   await restarted.pump(); assert.equal(f.trace.filter(value => value === "launch").length, 1);

@@ -147,6 +147,19 @@ test("Task settings distinguish requested, reported, missing and unauthenticated
   assert.equal(elements.get("task-model-settings")!.hidden, true);
 });
 
+test("V2 failed verification warns only after the live runner has saved the result", () => {
+  const { context, elements } = fixture();
+  Object.assign(context, { view: { ...v2, live: true, completionPending: true, status: "blocked",
+    verificationOutcome: "failed", executionPhase: null, canStart: false, canStop: false } });
+  runInContext("busy=false; render(view)", context);
+  assert.equal(elements.get("status")!.textContent, "結果を保存しています");
+  assert.equal(elements.get("state-chip")!.textContent, "結果を保存しています");
+  for (const id of ["start", "stop", "review-link"]) assert.equal(elements.get(id)!.hidden, true);
+  runInContext("render({...view, live:false, completionPending:false})", context);
+  assert.equal(elements.get("status")!.textContent, "保留");
+  assert.equal(elements.get("state-chip")!.textContent, "確認が必要");
+});
+
 test("V2 pending publication stays observable and prevents mutations until a fresh terminal read", async () => {
   const { context, elements } = fixture();
   let requests = 0;

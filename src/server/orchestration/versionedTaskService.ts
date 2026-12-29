@@ -54,7 +54,7 @@ type RoleDisplay = { model: string; effort: string | null; profileId: string; pr
 type ImplementerSettingsDisplay = { providerId: string; model: string; effort: string | null };
 export interface VersionedTaskRunView extends Omit<LegacyTaskRunView, "astra" | "sol" | "luna" | "taskMode" | "lunaPolicy" | "workerProfileSelection"> {
   executionSchema: "negi-task-execution/2";
-  /** The execution ended, but terminal publication is still being persisted. */
+  /** The result is still being saved to the shared queue or published to its recipient. */
   completionPending: boolean;
   roleProfiles: { coordinator: RoleDisplay; implementer: RoleDisplay };
   implementerSettings: {
@@ -1200,7 +1200,7 @@ export class VersionedTaskService {
   }
   private async snapshotOnceBody(id: string, synchronizeReview: boolean, allowInstalledReviewRead: boolean): Promise<TaskSnapshotProjection> {
     const run = this.registered(id), config = run.config, request = await this.trace.measure("snapshot-request", () => this.request(run)), live = this.active.has(id),
-      completionPending = this.finalizing.has(id);
+      publishing = this.finalizing.has(id);
     const [stop, failed] = await this.trace.measure("snapshot-markers", async () => [await this.marker(run, "stop"), await this.marker(run, "failure")]);
     let state: Awaited<ReturnType<typeof readVersionedTask>>["state"] = null;
     let error = this.errors.get(id) ?? null, safe = false, ownerHeld = false, sourceReadValid = false;
@@ -1285,6 +1285,9 @@ export class VersionedTaskService {
     const lastObservation = error ? null : state?.attempts.at(-1)?.observed;
     const settingsDisplay = (settings: ImplementerSettingsDisplay): ImplementerSettingsDisplay =>
       ({ providerId: settings.providerId, model: settings.model, effort: settings.effort });
+    // The task ledger records verification before the scheduler settles its
+    // claim. Keep the UI in the saving state through both writes and publication.
+    const completionPending = publishing || live && (status === "blocked" || status === "ready_for_review");
     const schedulingHeld = this.schedulingGate.held && !live && !completionPending &&
       (["not_started", "queued"].includes(status) || status === "quality_issue" && state?.acceptedBy === null);
     const view: VersionedTaskRunView = { executionSchema: "negi-task-execution/2", completionPending, roleProfiles: { coordinator: display("coordinator"), implementer: display("implementer") },
@@ -1299,7 +1302,7 @@ export class VersionedTaskService {
       verification: contract?.verification ?? [], outOfScope: contract?.scope?.out ?? [], invariants: contract?.invariants ?? [],
       status, canStart: !this.schedulingGate.held && !this.closing && !completionPending && !request && !stop && !failed && safe && !live && !error,
       canStop: !completionPending && (live || entry?.status === "queued"), live, startHoldReason: schedulingHeld ? EXECUTION_SCHEDULING_HELD_NOTE : error ?? (failed ? "実行状態の照合が必要です。元の作業と記録を保持しています。" : undefined),
-      executionPhase: live ? ["working", "verifying"].includes(state?.status ?? "") ? "working" : "waiting_for_worker" : null, stopRequested: Boolean(stop),
+      executionPhase: live && !completionPending ? ["working", "verifying"].includes(state?.status ?? "") ? "working" : "waiting_for_worker" : null, stopRequested: Boolean(stop),
       error, verificationOutcome: status === "needs_reconciliation" ? null : state?.verification?.outcome ?? null,
       acceptedBy: status === "needs_reconciliation" ? null : state?.acceptedBy ?? null,
       attempts: state?.attempts.map(attempt => ({ role: attempt.logicalRole, model: attempt.requested.model, state: attempt.state, usage: attempt.usage })) ?? [],
