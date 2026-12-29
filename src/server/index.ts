@@ -3,6 +3,7 @@ import { dotenvKeys, loadedEnvKeys } from "./env.ts";
 import { coreConfigurationPath, coreDefaultWorkspace, coreOutputPath, coreStateDirectory } from "./coreStatePaths.ts";
 import type * as Tasks from "./taskStartupServices.ts";
 import type * as App from "./applicationServices.ts";
+import { loadApplicationModules, loadRecoveryModules } from "./startupModules.ts";
 import { StartupTrace } from "./startupTrace.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
@@ -190,7 +191,7 @@ const {
   existingVersionedSchedulerParticipants, openVersionedTaskStartup, versionedTaskStartupEnabled,
   LocalIntegrationExecutionService, StartupCheckpoint, startupInspections, LocalStorageConsole,
   startupHoldMessage, taskStartupHoldReason,
-} = await startupTrace.measure("recovery-import", () => import("./taskStartupServices.ts"));
+} = await startupTrace.measure("recovery-import", loadRecoveryModules);
 
 let officialConfigDigest = "";
 let officialReview:Awaited<ReturnType<typeof import("./orchestration/task3OfficialReview.ts").openOfficialReview>>|undefined;
@@ -358,7 +359,7 @@ const {
   MAX_ATTACHMENTS_PER_TURN, shareChatImage, configureFixedEbiLog, fixedEbiLogPath, logFixedEbi,
   NoticeBuffer, DEFAULT_NOTICE_BUFFER_SIZE, createControlApi, UsageStore, configureUsageHistory,
   usageHistoryPath, ContextGuard, contextGuardConfigFromEnv, ViewerRegistry, startPtmxWatch,
-} = await startupTrace.measure("application-import", () => import("./applicationServices.ts"));
+} = await startupTrace.measure("application-import", loadApplicationModules);
 
 if(setupStartup?.dirtyCheckout&&!storageStartupHeld)setupActivationError="作業フォルダに未コミットの変更があります。変更内容を確認し、Gitの作業状態を整理してからTeamsを再起動してください。";
 else if(executionRuntimeHeld&&!storageStartupHeld)setupActivationError="設定済みのCodex実行ファイルが見つかりません。履歴は閲覧できますが、実行は保留しています。";

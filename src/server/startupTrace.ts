@@ -41,6 +41,9 @@ export class StartupTrace {
     try {
       this.line(JSON.stringify({ schema: "negi-startup-trace/1", phase, event, span,
         elapsedMs: this.difference(at, this.origin),
+        // Static imports finish before this trace exists. Keep the process
+        // clock on the first point so a launcher can time that part separately.
+        ...(phase === "module-ready" && event === "point" ? { processMs: this.difference(at, 0) } : {}),
         ...(event === "finish" ? { durationMs: this.difference(at, started), outcome } : {}) }));
     } catch { /* Diagnostic failure cannot acquire authority or change startup. */ }
   }

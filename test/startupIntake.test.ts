@@ -11,7 +11,7 @@ import { participantServer } from "../src/server/participants/http.ts";
 import { Participants } from "../src/server/participants/store.ts";
 import { createTask3PlanningHttp } from "../src/server/orchestration/task3PlanningHttp.ts";
 
-test("a fresh server reaches its auth gate without loading execution, planning or PTY modules", async t => {
+test("fresh startup keeps the auth gate light and yields between recovery and application imports", async t => {
   // Use a fresh module cache and a deliberately incomplete setup. The real
   // entry point must stop before binding a socket or opening any storage.
   const dir = await mkdtemp(join(tmpdir(), "negi-intake-imports-"));
@@ -20,14 +20,29 @@ test("a fresh server reaches its auth gate without loading execution, planning o
     import { registerHooks } from "node:module";
     import assert from "node:assert/strict";
     const loaded = new Set();
+    const turns = new Map();
     registerHooks({ load(url, context, next) {
-      loaded.add(url.split("/").at(-1).split("?")[0]);
+      const name = url.split("/").at(-1).split("?")[0];
+      loaded.add(name);
+      // Check ordering without a wall-clock threshold. A single synchronous
+      // import of both groups leaves no opportunity to handle pending input.
+      if (name === "reviewService.ts" || name === "applicationServices.ts")
+        setImmediate(() => turns.set(name, new Set(loaded)));
       return next(url, context);
     }});
     await assert.rejects(import(process.argv[1]), /NEGI_SETUP_ROOT requires EBI_AUTH_TOKEN/);
     assert(loaded.has("startupIntake.ts"));
-    for (const name of ["applicationServices", "task3PlanningHttp", "task3ExecutionHost", "taskService", "agent"])
+    for (const name of ["applicationServices", "managementServices", "task3PlanningHttp", "task3ExecutionHost", "reviewService", "taskService", "agent"])
       assert(!loaded.has(name + ".ts"), "Loaded before intake: " + name);
+    const modules = await import(new URL("./startupModules.ts", process.argv[1]));
+    const recovery = await modules.loadRecoveryModules();
+    assert.equal(typeof recovery.LocalTaskService.open, "function");
+    assert.equal(turns.get("reviewService.ts")?.has("taskService.ts"), false);
+    for (const name of ["applicationServices", "managementServices", "task3PlanningHttp", "agent"])
+      assert(!loaded.has(name + ".ts"), "Loaded during recovery: " + name);
+    const app = await modules.loadApplicationModules();
+    assert.equal(typeof app.createTask3PlanningHttp, "function");
+    assert.equal(turns.get("applicationServices.ts")?.has("managementServices.ts"), false);
   `;
   execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", probe,
     new URL("../src/server/index.ts", import.meta.url).href], {

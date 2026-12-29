@@ -23,6 +23,20 @@ test("disabled startup diagnostics have no sink/clock effects and keep rejection
   assert.equal(calls, 2);
 });
 
+test("only module readiness includes time since Node started, independent of the trace origin", () => {
+  const lines: string[] = [];
+  let clock = 317;
+  const trace = new StartupTrace(true, line => lines.push(line), () => clock);
+  trace.point("module-ready");
+  clock += 21;
+  trace.point("intake-listening");
+  const [ready, listening] = lines.map(line => JSON.parse(line));
+  assert.equal(ready.processMs, 317);
+  assert.equal(ready.elapsedMs, 0);
+  assert.equal(listening.elapsedMs, 21);
+  assert.equal("processMs" in listening, false);
+});
+
 test("nested diagnostics distinguish readiness, spans and failures without serializing operation data", async () => {
   const lines: string[] = []; let at = 100;
   const trace = new StartupTrace(true, line => lines.push(line), () => at);

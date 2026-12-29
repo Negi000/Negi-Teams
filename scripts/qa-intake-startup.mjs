@@ -199,7 +199,8 @@ async function indexed(browser) {
     const port = probe.address().port;
     await new Promise(resolve=>probe.close(resolve));
     const token = randomUUID();
-    server = await f.launch({mode:"indexed",built:true,observeStartup:true,env:{
+    server = await f.launch({mode:"indexed",built:true,observeStartup:true,
+      preload:'console.error("qa-preloaded-ms",performance.now());',env:{
       NEGI_VERSIONED_TASKS:"saved-setup/1",NEGI_STARTUP_TRACE:"1",
       EBI_PARTICIPANTS_DIR:folder,EBI_PARTICIPANTS_PORT:String(port),EBI_AUTH_TOKEN:token
     }});
@@ -218,8 +219,13 @@ async function indexed(browser) {
     };
     // The child's elapsedMs starts after static imports. Keep the parent's
     // first observation separate, including process creation and the preload.
-    await waitFor("module-ready");
+    const initial = await waitFor("module-ready");
     const firstTraceMs = ms(server.started);
+    // These two timestamps share the child's monotonic clock, independent of
+    // spawn latency and the parent's polling interval.
+    const preloaded = Number(server.output().match(/^qa-preloaded-ms ([\d.]+)\r?$/m)?.[1]);
+    const moduleReady = initial.find(row=>row.phase==="module-ready" && row.event==="point").processMs;
+    assert(Number.isFinite(moduleReady) && preloaded >= 0 && moduleReady >= preloaded);
     const intake = await waitFor("intake-listening");
     const setup = intake.find(row=>row.phase==="configuration-startup" && row.event==="finish");
     const listening = intake.find(row=>row.phase==="intake-listening" && row.event==="point");
@@ -231,6 +237,7 @@ async function indexed(browser) {
         index("application-import","start") < application && application < index("http-listening","point"));
       return {
         normalApiMs:ms(server.started),firstTraceMs,
+        nodeToPreloadMs:Math.round(preloaded),entryLoadMs:Math.round(moduleReady-preloaded),
         traceToSetupMs:setup?.elapsedMs,traceToIntakeMs:listening.elapsedMs,
         recoveryImportMs:rows[recovery].durationMs,applicationImportMs:rows[application].durationMs,
         failedPhases:rows.filter(r=>r.outcome==="threw").map(r=>r.phase),
