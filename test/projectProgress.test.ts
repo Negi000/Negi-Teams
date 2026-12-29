@@ -10,6 +10,7 @@ import {test} from "node:test";
 import {Participants} from "../src/server/participants/store.ts";
 import {openProjectProgress} from "../src/server/orchestration/projectProgress.ts";
 import {createTask3DevelopmentHttp} from "../src/server/orchestration/task3PlanningHttp.ts";
+import {createPair,splitPairSettings} from "../src/server/orchestration/task3Pair.ts";
 import {proposalApproval} from "../src/server/orchestration/transferProposal.ts";
 
 function submit(db:Participants,project="navi"){
@@ -98,6 +99,35 @@ test("registration, actual owner, step counts and approval changes are separate 
   assert.deepEqual(read(),{...expected,approval:"granted"});
 });
 
+test("sharing reuses only the configured pair's endpoint and trust, and requires a separate port",async()=>{
+  const common={ca:join(tmpdir(),"ca"),key:join(tmpdir(),"key"),cert:join(tmpdir(),"crt"),peerSha256:"a".repeat(64)};
+  const target={host:"pi",agent:"codex"};
+  const base={...common,project:"teams",repositoryId:"teams",target,port:39851};
+  const send={...base,mode:"send",bind:"100.64.0.8",owner:{host:"win",agent:"codex"}};
+  const receive={...base,mode:"receive",hostname:send.bind,repository:tmpdir(),
+    receiptRoot:tmpdir(),checkoutRoot:tmpdir(),hooksRoot:tmpdir()};
+  const progress={port:39855,projects:["teams","navi"]};
+  assert.equal(splitPairSettings(send).board,undefined);
+  for(const endpoint of [send,receive]){
+    const {pair,board}=splitPairSettings({...endpoint,progress});
+    assert.deepEqual(pair,endpoint);
+    assert.deepEqual(board!(),{...common,mode:endpoint.mode,...progress,
+      ...(endpoint===send?{bind:send.bind}:{hostname:send.bind})});
+    const service=createPair(pair,()=>false,null,undefined);
+    assert.equal(service.info()?.project,"teams");
+    assert.doesNotMatch(JSON.stringify(service.info()),/navi|39855|peerSha256/);
+    assert.equal(service.progressInfo(),undefined);
+    service.close();
+  }
+  for(const extra of [{port:send.port},{peerSha256:"b".repeat(64)},{bind:"100.64.0.9"},{key:"override"}]){
+    const {pair,board}=splitPairSettings({...send,progress:{...progress,...extra}});
+    assert.throws(()=>board!());
+    assert.deepEqual(pair,send);
+  }
+  const invalid=splitPairSettings({...receive,progress:{...progress,projects:[]}});
+  await assert.rejects(openProjectProgress(invalid.board!(),undefined,()=>false));
+});
+
 async function portOf(server:ReturnType<typeof createServer>){
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
@@ -150,7 +180,7 @@ test("only two pinned peers with the same explicit projects can follow the authe
     await assert.rejects(stranger.read());
     stranger.close();
   }
-  let selected=receiver;
+  let selected:typeof receiver|"configuration"|"duplicate"=receiver;
   const handler=createTask3DevelopmentHttp({token:"local"},{board:()=>selected});
   const server=createServer((req,res)=>void handler(req,res,new URL(req.url!,"http://localhost")));
   const url="http://127.0.0.1:"+await portOf(server)+"/api/planning/development";
@@ -158,6 +188,14 @@ test("only two pinned peers with the same explicit projects can follow the authe
   const headers={cookie:"ebi_auth=local"};
   const get=(extra={})=>fetch(url+"/projects",{headers:{...headers,...extra}});
   assert.equal((await (await fetch(url,{headers})).json()).boardOnly,true);
+  for(const error of ["duplicate","configuration"] as const){
+    selected=error;
+    assert.equal((await (await fetch(url,{headers})).json()).board,error);
+    assert.equal((await get()).status,404);
+    const forwarded=await fetch(url,{headers:{...headers,forwarded:"for=127.0.0.1"}});
+    assert.equal((await forwarded.json()).board,undefined);
+  }
+  selected=receiver;
   assert.equal((await fetch(url+"/projects")).status,401);
   assert.equal((await get({forwarded:"for=127.0.0.1"})).status,404);
   assert.equal((await fetch(url+"/projects?navi",{headers})).status,404);

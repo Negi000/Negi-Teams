@@ -402,11 +402,13 @@ if(process.env.NEGI_T35_DESTINATION){
       ()=>shuttingDown||task3StorageHeld(),codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の受信設定を確認できないため、移行先の操作を停止しました。");}
 }
+let pairBoardSettings:(()=>unknown)|undefined;
 let handoffPair:import("./orchestration/task3Pair.ts").Task3Pair|undefined;
 if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI_T35_DESTINATION){
   try{
-    const {createPair}=await import("./orchestration/task3Pair.ts");
-    const peer=await readServiceConfig(process.env.NEGI_T35_PAIR);
+    const {createPair,splitPairSettings}=await import("./orchestration/task3Pair.ts");
+    const {pair:peer,board}=splitPairSettings(await readServiceConfig(process.env.NEGI_T35_PAIR));
+    pairBoardSettings=board;
     const held=()=>shuttingDown||task3StorageHeld();
     if(process.env.NEGI_T35_PI_PROFILE){
       if(codexSubscription||projectConfiguration)throw Error("Separate receiver required");
@@ -415,12 +417,13 @@ if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI
     }else handoffPair=createPair(peer,held,task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の端末ペア設定を確認してください。");}
 }
+let boardError:"duplicate"|"configuration"|undefined;
 let progressBoard:import("./orchestration/projectProgress.ts").ProjectProgress|undefined;
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
   task3Startup && archiveOrigin ? pin => archiveOrigin.task3FollowUp(pin) : undefined,
-  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,board:()=>progressBoard,official:officialReview,dirtyCheckout:setupStartup?.dirtyCheckout,dirtyProjectIds:setupStartup?.dirtyProjectIds});
+  fileBridge ?? undefined, () => participants?.participantStore,handoffDestination,task3Execution??undefined,{pair:handoffPair,board:()=>progressBoard??boardError,official:officialReview,dirtyCheckout:setupStartup?.dirtyCheckout,dirtyProjectIds:setupStartup?.dirtyProjectIds});
 const dotsReviewResults = fileBridgeRoot && fileBridge ? new FileBridgeDotsResults(fileBridgeRoot) : null;
 const dotsReviewResultsApi = createDotsReviewResultsHttp(dotsReviewResults, authConfig);
 const planningOverview = task3Startup?.planningService;
@@ -2405,12 +2408,19 @@ const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegi
 
 // ===== 起動 / 終了処理 =====
 if (!earlyIntake && !intake.stopped) participants = await openParticipants();
-if(!intake.stopped && process.env.NEGI_T35_PROGRESS){
-  try{
+if(!intake.stopped && (process.env.NEGI_T35_PROGRESS || pairBoardSettings)){
+  if(process.env.NEGI_T35_PROGRESS && pairBoardSettings){
+    boardError="duplicate";
+    console.warn("[ebi-team] 進捗共有の設定が重複しています。端末ペア内か専用設定の片方を指定してください。");
+  }else try{
     const {openProjectProgress}=await import("./orchestration/projectProgress.ts");
-    progressBoard=await openProjectProgress(await readServiceConfig(process.env.NEGI_T35_PROGRESS),
-      participants?.participantStore,()=>!intake.ready||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld);
-  }catch{console.warn("[ebi-team] 進捗一覧の共有を開始できません。対象プロジェクト、証明書、接続先を確認してください。");}
+    const settings=pairBoardSettings?pairBoardSettings():await readServiceConfig(process.env.NEGI_T35_PROGRESS!);
+    progressBoard=await openProjectProgress(settings,participants?.participantStore,
+      ()=>!intake.ready||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld);
+  }catch{
+    boardError="configuration";
+    console.warn("[ebi-team] 進捗一覧の共有を開始できません。対象プロジェクト、証明書、接続先を確認してください。");
+  }
 }
 let stopTransfer:(()=>void)|undefined;
 if(!intake.stopped && process.env.NEGI_T35_OFFER){

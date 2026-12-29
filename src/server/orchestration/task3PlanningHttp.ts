@@ -40,7 +40,7 @@ function sameOrigin(req: IncomingMessage) {
   try { const origin = new URL(String(req.headers.origin)); return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host; } catch { return false; }
 }
 type DevelopmentServices = {
-  board?:()=>import("./projectProgress.ts").ProjectProgress|undefined;
+  board?:()=>import("./projectProgress.ts").ProjectProgress|"duplicate"|"configuration"|undefined;
   dirtyCheckout?:boolean;
   dirtyProjectIds?:readonly string[];
   pair?:import("./task3Pair.ts").Task3Pair;
@@ -126,7 +126,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     const projects=operator?board?.():undefined;
     if(url.pathname===root+"/development/projects"){
       const previous=req.headers["if-none-match"];
-      if(!projects)json(res,404,{});
+      if(!projects || typeof projects==="string")json(res,404,{});
       else if(req.method!=="GET")json(res,405,{});
       else if(previous!==undefined && !/^"[0-9a-f]{64}"$/.test(previous))json(res,400,{});
       else try{
@@ -270,10 +270,11 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     if (url.pathname === root + "/development") {
       const store = participantStore?.();
+      const boardStatus=typeof projects==="string"?projects:projects?true:undefined;
       const pageOptions = req.method === "GET" ? developmentPageOptions(req) : undefined;
       if (pageOptions === null) { json(res, 400, {}); return true; }
       if (store && pageOptions && req.headers["x-negi-development-view"] === "list") {
-        sendDevelopmentList(res, store, pageOptions, {starting:false, operator, sync, board:!!projects});
+        sendDevelopmentList(res, store, pageOptions, {starting:false, operator, sync, board:boardStatus});
         return true;
       }
       let incompletePlans:true|undefined;
@@ -281,7 +282,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
         await official.list(()=>{incompletePlans=true;}).catch(()=>null):undefined;
       if(!store && (projects||local||peer?.mode==="receive"||plans!==undefined) && req.method==="GET"){
         json(res,200,{rows:[],destination:local?.info,peer,sync,plans,incompletePlans,
-          board:projects?true:undefined,boardOnly:projects&&!local&&!peer&&plans===undefined?true:undefined});
+          board:boardStatus,boardOnly:projects&&!local&&!peer&&plans===undefined?true:undefined});
         return true;
       }
       if (!store) { json(res,503,{error:"参加者サービスが停止中です。"}); return true; }
@@ -346,7 +347,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
             if(!operator&&transfer&&"review" in transfer)delete transfer.review.comparison;
             return {...row,generation:peer?.mode==="send"?store.executionSource(String(row.planningId))?.generation:undefined,transfer};
           });
-          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,sync,board:projects?true:undefined,plans,incompletePlans,dirtyCheckout,
+          json(res,200,{rows,next:page.next,missing,drafts,deferred:history===undefined?undefined:deferred,authority,catalog,peer,sync,board:boardStatus,plans,incompletePlans,dirtyCheckout,
             dirtyProjectIds:operator&&dirtyCheckout?dirtyProjectIds:undefined,officialProject:operator?official?.planning?.project:undefined,canCreate:operator&&!!authority&&!!catalog&&acceptsLocalRequest(catalog),transferReceipts:execution && !execution.readOnly?true:undefined,destination:local?.info});
         } else if (req.method !== "POST") json(res,405,{});
         else if (!sameOrigin(req)) json(res,403,{});

@@ -721,13 +721,20 @@ async function load(){
     if(!res.ok) throw Error();
     const {view,starting,rows,next,sync,board,boardOnly,assignmentsUnavailable,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     if(current!==loadNumber)return;
-    if(board)displayBoard();
+    if(board===true)displayBoard();
+    else if(board){
+      const warning=add(main,'section','');
+      add(warning,'strong','進捗の共有を開始できませんでした');
+      add(warning,'p',board==='duplicate'?
+        '端末ペアの progress と NEGI_T35_PROGRESS の両方が指定されています。どちらか一方を残して Teams を再起動してください。':
+        'プロジェクトID、証明書、接続先を確認してください。進捗用のポートは引き継ぎ用と分け、設定を直したら Teams を再起動してください。');
+    }
     if(sync)displayProgress(sync);
     document.getElementById('planning-link').hidden=!!starting;
     if(boardOnly){
       document.getElementById('planning-link').hidden=true;
       document.querySelector('body > p').textContent='この端末では、共有元の依頼の進捗を確認できます。';
-      note.textContent='共有進捗の閲覧のみ';
+      note.textContent=board===true?'共有進捗の閲覧のみ':'設定の確認が必要です';
       return;
     }
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';

@@ -16,6 +16,22 @@ const config=z.discriminatedUnion("mode",[
   z.strictObject({...shared,mode:z.literal("receive"),hostname:z.string().min(1),repository:path.optional(),
     checkoutRoot:path,receiptRoot:path,hooksRoot:path,file:reviewPath.optional()})
 ]);
+
+// Parse the optional read-only service separately. An invalid board must
+// neither disable a working transfer nor override its peer or credentials.
+export function splitPairSettings(raw:unknown){
+  const {progress,...pair}=z.looseObject({progress:z.unknown().optional()}).parse(raw);
+  const board=progress===undefined?undefined:()=>{
+    const peer=config.parse(pair);
+    const {projects,port}=z.strictObject({projects:z.array(id),port:z.number()}).parse(progress);
+    if(port===peer.port)throw Error("Progress and transfer require distinct ports");
+    const {mode,ca,cert,key,peerSha256}=peer;
+    return {mode,ca,cert,key,peerSha256,projects,port,
+      ...(peer.mode==="send"?{bind:peer.bind}:{hostname:peer.hostname})};
+  };
+  return {pair,board};
+}
+
 const send=z.strictObject({taskId:z.string().uuid(),planningId:z.string(),generation:z.number().int().positive()});
 type Host=Pick<Task3ExecutionHost,"registeredOffer"|"handoffPacket"|"handoffPolicy"|"handoffContext"|"collectHandoff"|"readOnly">;
 type Args=Parameters<typeof createDestination>;
