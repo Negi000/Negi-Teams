@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { WorkContinuity } from "../src/server/orchestration/workContinuity.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -121,4 +123,53 @@ test("shutdown during startup permanently rejects late activation", () => {
   gate.stop();
   assert(!gate.activate(async()=>assert.fail()));
   assert(!gate.ready);
+});
+
+test("only the authenticated local list can see the current saved assignment, during and after startup",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"assignment-"));
+  const path=join(dir,"participants.sqlite");
+  const store=new Participants(path);
+  const db=new DatabaseSync(path);
+  t.after(async()=>{db.close();store.close();await rm(dir,{recursive:true,force:true});});
+  const core=new WorkContinuity(db,()=>true);
+  const {taskId}=store.submitLocalDevelopment({version:1,project:"walk",op:"submitDevelopment",
+    requestId:"one",revision:1,confirm:true,operation:"plan",executionBudgetMicros:0,
+    goal:"受付テスト",later:"編集",success:"一覧に表示"});
+  const owner={project:"walk",taskId,revision:1,host:"pi",agent:"codex"};
+  const target={host:"win",agent:"claude"};
+  const head="a".repeat(40),checkpoint="b".repeat(64),evidence="e".repeat(64);
+  core.apply({...owner,kind:"start",version:0,epoch:0,repository:"repo",base:head,
+    operation:"begin",writes:["private-file"],resources:[]});
+  const auth={token:"operator"};
+  const gate=startupIntake(auth,()=>store);
+  const base=await listen(t,createServer((req,res)=>gate.serve(req,res,new URL(req.url!,"http://localhost"))));
+  const url=base+"/api/planning/development";
+  const get=async(extra={},unavailable=false)=>{
+    const res=await fetch(url,{headers:{cookie:"ebi_auth=operator","X-Negi-Development-Page":"latest",
+      "X-Negi-Development-View":"list",...extra}});
+    assert.equal(res.status,200);
+    const page=await res.json();
+    assert.equal(page.rows[0].taskId,taskId);
+    assert.equal(page.assignmentsUnavailable,unavailable||undefined);
+    assert.doesNotMatch(JSON.stringify(page),/private-file|checkpoint|fingerprint|evidence|selectionId|target/);
+    return page.rows[0].assignment;
+  };
+  assert.equal((await fetch(url)).status,401);
+  assert.deepEqual(await get(),{phase:"active",host:"pi",agent:"codex",epoch:1});
+  assert.equal(await get({"X-Forwarded-For":"192.0.2.1"}),undefined);
+  core.apply({...owner,kind:"disconnect",version:1,epoch:1,operation:"lost"});
+  assert.equal((await get()).phase,"uncertain");
+  core.apply({...owner,kind:"handoff",version:2,epoch:1,operation:"offer",target,checkpoint,evidence});
+  assert.deepEqual(await get(),{phase:"ready",host:"pi",agent:"codex",epoch:1});
+  const full=createTask3PlanningHttp(null,auth,undefined,undefined,undefined,undefined,()=>store);
+  assert(gate.activate(async(req,res,url)=>{assert(await full(req,res,url));}));
+  assert.equal(await get({forwarded:"for=192.0.2.1"}),undefined);
+  core.apply({...owner,...target,kind:"accept",version:3,epoch:1,operation:"take",base:head,checkpoint});
+  assert.deepEqual(await get(),{phase:"active",...target,epoch:2});
+  db.exec("UPDATE continuity_heads SET phase='ready'");
+  assert.equal(await get({},true),undefined);
+  assert.equal(await get({forwarded:"for=192.0.2.1"}),undefined);
+  db.exec("UPDATE continuity_heads SET phase='active'");
+  core.apply({...owner,...target,kind:"close",version:4,epoch:2,operation:"end",checkpoint,evidence});
+  assert.equal(await get(),undefined);
 });

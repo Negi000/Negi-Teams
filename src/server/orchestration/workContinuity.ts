@@ -22,7 +22,7 @@ type Request = Scope & Owner & {operation:string; version:number; epoch:number} 
   | {kind:"accept"; checkpoint:string; base:string}
   | {kind:"close"; checkpoint:string; evidence:string}
 );
-type RecordRow = {seq:number; body:string; fingerprint:string};
+type RecordRow = {project:string; task:string; seq:number; body:string; fingerprint:string};
 const token=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const digest=/^[a-f0-9]{64}$/;
 const validId=(id:string)=>typeof id==="string" && token.test(id);
@@ -49,7 +49,11 @@ function overlap(a:string,b:string) {
   return a===b || a.startsWith(b+"/") || b.startsWith(a+"/");
 }
 function event(row:RecordRow) {
+  check(typeof row.body==="string","progress row missing");
   const w=JSON.parse(row.body) as Work;
+  check(w.project===row.project && w.taskId===row.task && [w.project,w.taskId,w.host,w.agent].every(validId) &&
+    [row.seq,w.revision,w.version,w.epoch].every(n=>Number.isSafeInteger(n)&&n>0) &&
+    ["active","ready","uncertain","closed"].includes(w.phase),"invalid progress");
   // Only this progress projection can cross the host boundary. A checkpoint
   // must be fetched separately under its own authorization.
   return {seq:row.seq,project:w.project,taskId:w.taskId,revision:w.revision,
@@ -71,6 +75,68 @@ export function ensureContinuity(db:DatabaseSync) {
 }
 
 const heads="SELECT e.body FROM continuity_heads h JOIN continuity_events e USING(project,seq)";
+
+// Unfinished work is already indexed. Never infer execution rights from a
+// progress row. The authenticated operator list spans all local projects.
+export function openWork(db:DatabaseSync, project?:string) {
+  const rows=db.prepare(`SELECT h.project,h.task,h.phase,h.seq,e.body,e.fingerprint
+    FROM continuity_heads h INDEXED BY continuity_open
+    LEFT JOIN continuity_events e USING(project,seq,task)
+    WHERE h.phase!='closed'`+(project===undefined?"":" AND h.project=?")+" ORDER BY h.project,h.seq")
+    .all(...(project===undefined?[]:[project])) as (RecordRow & {phase:Phase})[];
+  return rows.map(row=>{
+    const work=event(row);
+    check(work.phase===row.phase,"progress head mismatch");
+    return work;
+  });
+}
+
+export type ProgressCursor = {project:string;seq:number;anchor:string};
+function cursor(project:string,row?:RecordRow): ProgressCursor {
+  return {project,seq:row?.seq??0,anchor:row?
+    createHash("sha256").update(JSON.stringify([project,row.seq,row.task,row.fingerprint,row.body])).digest("hex"):""};
+}
+
+function changeRows(db:DatabaseSync,project:string,after:number,limit:number) {
+  const rows=db.prepare("SELECT * FROM continuity_events WHERE project=? AND seq>? ORDER BY seq LIMIT ?")
+    .all(project,after,limit) as RecordRow[];
+  check(rows.every((row,i)=>row.seq===after+i+1),"progress gap");
+  return rows;
+}
+
+// Core-local, read-only. A snapshot and its high-water mark must come from
+// one SQLite read transaction. A closed task still advances the cursor.
+export function readWorkProgress(db:DatabaseSync,project:string,after?:ProgressCursor,limit=100) {
+  check(validId(project) && Number.isInteger(limit) && limit>=1 && limit<=200);
+  const own=!db.isTransaction;
+  if(own)db.exec("BEGIN");
+  try {
+    let result;
+    if(after===undefined){
+      const tip=db.prepare("SELECT * FROM continuity_events WHERE project=? ORDER BY seq DESC LIMIT 1")
+        .get(project) as RecordRow|undefined;
+      const rows=openWork(db,project);
+      // A live tip must be in the snapshot. Otherwise advancing past it
+      // would permanently hide that assignment from a reconnecting reader.
+      if(tip && event(tip).phase!=="closed")check(rows.at(-1)?.seq===tip.seq,"progress head mismatch");
+      result={cursor:cursor(project,tip),rows,more:false};
+    }else{
+      check(after.project===project && Number.isSafeInteger(after.seq) && after.seq>=0,"cursor unavailable");
+      const prior=after.seq?db.prepare("SELECT * FROM continuity_events WHERE project=? AND seq=?")
+        .get(project,after.seq) as RecordRow|undefined:undefined;
+      check((!after.seq||prior) && cursor(project,prior).anchor===after.anchor,"cursor unavailable");
+      const rows=changeRows(db,project,after.seq,limit+1);
+      const more=rows.length>limit;
+      if(more)rows.pop();
+      result={cursor:cursor(project,rows.at(-1)??prior),rows:rows.map(event),more};
+    }
+    if(own)db.exec("COMMIT");
+    return result;
+  } catch(error) {
+    if(own && db.isTransaction)db.exec("ROLLBACK");
+    throw error;
+  }
+}
 
 export type EditConflict={path:string;taskId?:string;host?:string;phase?:Phase};
 export class EditOccupied extends Error {
@@ -114,19 +180,18 @@ export class WorkContinuity {
   changes(project:string,after:number,limit=100) {
     check(validId(project) && Number.isSafeInteger(after) && after>=0 && Number.isInteger(limit) && limit>=1 && limit<=200);
     if(after) check(this.db.prepare("SELECT 1 FROM continuity_events WHERE project=? AND seq=?").get(project,after),"cursor unavailable");
-    const rows=this.db.prepare("SELECT * FROM continuity_events WHERE project=? AND seq>? ORDER BY seq LIMIT ?")
-      .all(project,after,limit) as RecordRow[];
-    return rows.map(event);
+    return changeRows(this.db,project,after,limit).map(event);
   }
 
   // Wake-ups carry no state. Slow consumers read bounded pages from SQLite
   // after draining. Another connection's commit is picked up by the fallback.
   private readonly waiting = new Set<()=>void>();
-  async *watch(project:string,after:number,signal:AbortSignal,canRead:()=>boolean) {
+  async *watch(project:string,after:number|ProgressCursor,signal:AbortSignal,canRead:()=>boolean) {
     while(!signal.aborted) {
       check(canRead()===true,"access expired");
-      const page=this.changes(project,after);
-      if (!page.length) {
+      const page=typeof after==="number" ? {rows:this.changes(project,after),cursor:null}
+        : readWorkProgress(this.db,project,after);
+      if (!page.rows.length) {
         await new Promise<void>(resolve=>{
           const wake=()=>{
             clearTimeout(timer);
@@ -140,12 +205,12 @@ export class WorkContinuity {
           if(signal.aborted)wake();
         });
       }
-      for(const row of page) {
+      for(const row of page.rows) {
         if(signal.aborted)return;
         check(canRead()===true,"access expired");
-        after=row.seq;
         yield row;
       }
+      after=page.cursor??page.rows.at(-1)?.seq??after;
     }
   }
 

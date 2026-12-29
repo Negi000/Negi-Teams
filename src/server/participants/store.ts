@@ -4,7 +4,7 @@ import {reviewSchema,requestReview,stageReview,reviewStatus,authorizeReview} fro
 import { acceptReturn, transferSchema, transferState, transfer, decideTransfer, resumeTransfer,
   type Decision, type ResumeAction, type Step } from "../orchestration/transferLedger.ts";
 import type { HandoffScope } from "../orchestration/task3GitHandoff.ts";
-import { editConflict, EditOccupied, ensureContinuity, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
+import { editConflict, EditOccupied, ensureContinuity, openWork, WorkContinuity, observeTask, taskObservationSchema } from "../orchestration/workContinuity.ts";
 import { developmentText, type DevelopmentPin } from "../orchestration/developmentExecution.ts";
 import { quoteSchema, quotes } from "./quotes.ts";
 import { Meetings, meetingSchema } from "./meetings.ts";
@@ -176,7 +176,7 @@ export class Participants {
   listDevelopment({readOnly=false}={}) {
     return this.developmentPage(readOnly).rows;
   }
-  developmentPage(readOnly:boolean, page?:{before?:string; focus?:string; head?:string|null}) {
+  developmentPage(readOnly:boolean, page?:{before?:string; focus?:string; head?:string|null; includeWork?:boolean}) {
     return this.atomic(() => {
       const now = this.clock();
       if(!readOnly)this.db.prepare(`UPDATE developmentRequests SET state=CASE WHEN expiresAt<=? THEN 'expired' ELSE 'revoked' END
@@ -193,11 +193,23 @@ export class Participants {
       const visible=new Map<string,typeof history[number]>();
       const add=(row:typeof history[number]|undefined)=>{if(row)visible.set(String(row.taskId),row);};
       for(const row of this.db.prepare(`${select} WHERE state IN ('pending','planning') ORDER BY rowid DESC`).all()) add(row);
-      for(const row of this.db.prepare(`${select} WHERE taskId IN (SELECT task FROM continuity_heads WHERE phase!='closed')`).all()) add(row);
+      // Keep saved receipts readable even if the optional assignment
+      // projection is damaged. The operator sees an explicit warning.
+      let work:ReturnType<typeof openWork>|undefined;
+      if(page.includeWork){
+        try {work=openWork(this.db);}
+        catch {work=undefined;}
+      }
+      if(!work){
+        for(const row of this.db.prepare(`${select} WHERE taskId IN (SELECT task FROM continuity_heads WHERE phase!='closed')`).all()) add(row);
+      }else if(work.length){
+        const tasks=JSON.stringify(work.map(w=>w.taskId));
+        for(const row of this.db.prepare(`${select} WHERE taskId IN (SELECT value FROM json_each(?))`).all(tasks)) add(row);
+      }
       for(const row of history.slice(0,historySize))add(row);
       if(page.head)add(this.db.prepare(select+" WHERE planningId=?").get(page.head));
       if(page.focus)add(this.db.prepare(select+" WHERE taskId=? OR planningId=?").get(page.focus,page.focus));
-      return {rows:[...visible.values()],next};
+      return {rows:[...visible.values()],next,work};
     },readOnly);
   }
 

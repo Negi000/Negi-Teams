@@ -580,13 +580,14 @@ async function load(){
     if(listOnly)headers['X-Negi-Development-View']='list';
     const res=await fetch(api,{headers});
     if(!res.ok) throw Error();
-    const {view,starting,rows,next,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
+    const {view,starting,rows,next,assignmentsUnavailable,catalog,authority,missing,drafts,deferred,destination,transferReceipts,peer,plans,incompletePlans,officialProject,canCreate,dirtyCheckout,dirtyProjectIds}=await res.json();
     document.getElementById('planning-link').hidden=!!starting;
     note.textContent=destination?'受信設定 1 件'+(rows.length?' ／ 開発依頼 '+rows.length+' 件':''):rows.length+' 件';
     if(next||cursor!=='latest')note.textContent+='（表示中）';
     if(cursor!=='latest')add(main,'button','最新の履歴に戻る').onclick=()=>{cursor='latest';return load();};
     let copyRequest;
     if(view==='list'){
+      if(assignmentsUnavailable)add(main,'p','担当端末を確認できません。作業を再開する前に、引き継ぎ状況を確認してください。');
       if(starting){
         add(main,'p','実行環境を準備中です。保存済みの受付状況を表示しています。'+
           '「状態を更新」で準備状況を確認できます。取得時刻 '+new Date().toLocaleTimeString());
@@ -657,7 +658,14 @@ async function load(){
           add(box,'p','最後の記録　'+detail+' 再送せず、画面を更新して計画IDと署名付き計画を確認してください。');
         }
       }
-      if(view==='list')continue;
+      if(view==='list'){
+        if(r.assignment){
+          const a=r.assignment;
+          const label=a.phase==='ready'?'受け取り待ち・引き継ぎ元':a.phase==='active'?'担当端末':'担当の確認が必要・前回の端末';
+          add(box,'p',label+'　'+a.host+' ／ '+a.agent+'（保存時点）');
+        }
+        continue;
+      }
       offerPanel(box,r,peer,authority);
       if(r.transfer)handoff(box,r,authority,transferReceipts,dirtyCheckout);
       if(dirtyCheckout)continue;

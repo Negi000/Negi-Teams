@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
+import { isLoopback, parseCookie, tokenMatches, type AuthConfig } from "../auth.ts";
 import type { Participants } from "../participants/store.ts";
 import { developmentPage } from "./developmentPage.ts";
 
@@ -38,11 +38,24 @@ export function developmentPageOptions(req: IncomingMessage, defaultPage?: "late
   return cursor ? { before: cursor === "latest" ? undefined : String(cursor), focus: focus as string | undefined } : undefined;
 }
 
+export function localPlanningOperator(req: IncomingMessage) {
+  return isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
+      !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-"));
+}
+
 // Read only saved receipts. No execution authorities or action handles.
-export function sendDevelopmentList(res: ServerResponse, store: Participants, page: Page, starting: boolean) {
+export function sendDevelopmentList(res: ServerResponse, store: Participants, page: Page,
+  { starting, operator }: { starting: boolean; operator: boolean }) {
   try {
-    const { rows, next } = store.developmentPage(true, page);
+    const { rows, next, work } = store.developmentPage(true, { ...page, includeWork: operator });
+    const owners = new Map(work?.map(w => [w.project+"/"+w.taskId, w]));
     json(res, 200, { view: "list", ...(starting ? { starting: true } : {}), next,
-      rows: rows.map(({selectionId, ...row}) => row) });
+      ...(operator && !work ? { assignmentsUnavailable:true } : {}),
+      rows: rows.map(({selectionId, ...row}) => {
+        const w = owners.get(row.project+"/"+row.taskId);
+        if (!w || w.revision !== row.revision) return row;
+        const {phase, host, agent, epoch} = w;
+        return {...row, assignment: {phase, host, agent, epoch}};
+      }) });
   } catch { json(res, 503, { error: "依頼一覧を読み取れません。" }); }
 }

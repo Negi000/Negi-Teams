@@ -3,11 +3,11 @@ import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
 import { PairBlocked } from "./task3Pair.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
-import { developmentPageOptions, json, planningSession, sendDevelopmentList, sendDevelopmentPage } from "./developmentIntake.ts";
+import { developmentPageOptions, json, localPlanningOperator, planningSession, sendDevelopmentList, sendDevelopmentPage } from "./developmentIntake.ts";
 import { z } from "zod";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {LocalDestination} from "./task3Destination.ts";
-import { isLoopback, type AuthConfig } from "../auth.ts";
+import type { AuthConfig } from "../auth.ts";
 import { Task3PlanningRejected, type Task3PlanningService } from "./task3PlanningService.ts";
 import { parsePlanningImagePin, planningRequestId } from "./task3PlanningRequests.ts";
 import { task3PlanningPageHtml } from "./task3PlanningPage.ts";
@@ -101,8 +101,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       return true;
     }
     // Only the destination's authenticated local UI can inspect registered file contents.
-    const operator=isLoopback(req) && /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(req.headers.host??"") &&
-      !Object.keys(req.headers).some(h=>h==="forwarded"||h.startsWith("x-forwarded-"));
+    const operator=localPlanningOperator(req);
     if(url.pathname===root+"/development/official-review"||url.pathname===root+"/development/official-preview"||
       url.pathname===root+"/development/official-save-preparation"||url.pathname===root+"/development/official-register"){
       const action=url.pathname.endsWith("/official-register")?official?.approveAndRegister:
@@ -245,7 +244,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
       const pageOptions = req.method === "GET" ? developmentPageOptions(req) : undefined;
       if (pageOptions === null) { json(res, 400, {}); return true; }
       if (store && pageOptions && req.headers["x-negi-development-view"] === "list") {
-        sendDevelopmentList(res, store, pageOptions, false);
+        sendDevelopmentList(res, store, pageOptions, {starting:false, operator});
         return true;
       }
       let incompletePlans:true|undefined;

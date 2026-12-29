@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuthConfig } from "./auth.ts";
 import type { Participants } from "./participants/store.ts";
-import { developmentPageOptions, json, planningSession, sendDevelopmentList, sendDevelopmentPage } from "./orchestration/developmentIntake.ts";
+import { developmentPageOptions, json, localPlanningOperator, planningSession, sendDevelopmentList, sendDevelopmentPage } from "./orchestration/developmentIntake.ts";
 
 type Handler = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
 
@@ -37,7 +37,7 @@ export function startupIntake(auth: AuthConfig, store: () => Participants | unde
           if (!page) return json(res, 400, {});
           const receipts = store();
           if (!receipts) return json(res, 503, {});
-          return sendDevelopmentList(res, receipts, page, true);
+          return sendDevelopmentList(res, receipts, page, {starting:true, operator:localPlanningOperator(req)});
         }
       }
       res.writeHead(503, { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" });
