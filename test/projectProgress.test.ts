@@ -8,6 +8,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {Participants} from "../src/server/participants/store.ts";
+import {readPeer,sha} from "../src/server/orchestration/peerTransport.ts";
 import {openProjectProgress} from "../src/server/orchestration/projectProgress.ts";
 import {createTask3DevelopmentHttp} from "../src/server/orchestration/task3PlanningHttp.ts";
 import {createPair,splitPairSettings} from "../src/server/orchestration/task3Pair.ts";
@@ -77,6 +78,11 @@ test("registration, actual owner, step counts and approval changes are separate 
   assert.equal(read().stage,"completed");
   db.consumeExecution({...pin,generation:0});
   assert.equal(read().stage,"registered");
+  assert.deepEqual(db.projectProgress(["teams"],(draft,config)=>{
+    assert.equal(draft,pin.draftId);
+    assert.equal(config,pin.config);
+    return "applied";
+  })[0].tasks,[{taskId,stage:"applied"}]);
   const owner={host:"win",agent:"codex"},target={host:"pi",agent:"codex"};
   const scope={pin,epoch:1,baseSha:"a".repeat(40),repositoryId:"teams",target,allowedPaths:["fixture.txt"]};
   const checkpoint="b".repeat(64),evidence="e".repeat(64);
@@ -86,6 +92,7 @@ test("registration, actual owner, step counts and approval changes are separate 
   for(let i=0;i<31;i++)submit(db,"teams");
   assert.equal(db.projectProgress(["teams"])[0].tasks[0].taskId,taskId);
   assert.equal(read().stage,"offered");
+  assert.equal(db.projectProgress(["teams"],()=>assert.fail("handoff must win"))[0].tasks[0].stage,"offered");
   db.transferExecution(scope,owner,checkpoint,evidence,"accept");
   const expected={taskId,owner:target,completed:1,total:2,stage:"received"};
   assert.deepEqual(read(),{...expected,approval:undefined});
@@ -163,7 +170,8 @@ test("only two pinned peers with the same explicit projects can follow the authe
   await assert.rejects(openProjectProgress({...receive,projects:[]},undefined,idle));
   await assert.rejects(openProjectProgress({...receive,projects:["navi","navi"]},undefined,idle));
   let held=false;
-  const sender=await openProjectProgress(send,db,()=>held);
+  let local="accepted";
+  const sender=await openProjectProgress(send,db,()=>held,()=>local);
   const receiver=await openProjectProgress(receive,undefined,idle);
   t.after(()=>{receiver.close();sender.close();});
   const taskId=submit(db);
@@ -219,6 +227,24 @@ test("only two pinned peers with the same explicit projects can follow the authe
   assert.equal(current.status,200);
   assert.notEqual(current.headers.get("etag"),first.tag);
   assert.deepEqual(await current.json(),[first.groups[0],{project:"teams",tasks:[{taskId:teams,stage:"planning"}],more:false}]);
+  const pin=plan(db,"navi");
+  db.consumeExecution({...pin,generation:0});
+  const accepted=await receiver.read();
+  assert(accepted);
+  assert.deepEqual(accepted.groups[0].tasks.find(t=>t.taskId===pin.taskId),{taskId:pin.taskId,stage:"accepted"});
+  const legacy=(tag?:string)=>readPeer(receive,"/v1/projects",{
+    "x-negi-projects":sha(JSON.stringify(["negi-projects/1",receive.projects])),
+    ...(tag?{"If-None-Match":tag}:{})});
+  let tag=accepted.tag;
+  for(local of ["applied","rolled-back"]){
+    const current=await receiver.read(tag);
+    assert(current);
+    assert.deepEqual(current.groups[0].tasks.find(t=>t.taskId===pin.taskId),{taskId:pin.taskId,stage:local});
+    assert.equal(await receiver.read(current.tag),null);
+    assert.deepEqual(await legacy(),accepted.groups);
+    assert.equal(await legacy(accepted.tag),undefined);
+    tag=current.tag;
+  }
   receiver.close();
   await assert.rejects(receiver.read());
 });

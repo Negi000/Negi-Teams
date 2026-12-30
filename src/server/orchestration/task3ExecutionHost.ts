@@ -54,6 +54,26 @@ export interface Task3ExecutionView {
   canRecoverApplication?: true;
   review?: Exclude<Awaited<ReturnType<typeof readTask3CheckoutReview>>["review"], null | { phase: "attention" }>;
 }
+/** A display hint only. No source text, model output or execution capability. */
+export function projectExecutionStage(view: Task3ExecutionView) {
+  switch (view.phase) {
+    case "ready": case "waiting-for-capacity": return view.resumable ? "paused" : "registered";
+    case "running": case "stopping": case "verifying": case "applying": case "restoring": return "active";
+    case "awaiting-verification": return "review";
+    case "review": return "verified";
+    case "accepted": {
+      const action = view.application;
+      if (!action) return "accepted";
+      if (action.operationId !== view.id || action.configSha256 !== view.configSha256) return "uncertain";
+      if (action.application.status === "held" || action.undo.status === "held") return "uncertain";
+      if (action.application.status === "rolled_back" || action.undo.status === "rolled_back") return "rolled-back";
+      return action.application.status === "applied" && action.undo.status === "not_requested" ? "applied" : "uncertain";
+    }
+    default: return "uncertain";
+  }
+}
+type BoardEntry = { config?: string; stage?: ReturnType<typeof projectExecutionStage>; retryAt?: number };
+
 interface Job {
   id: string;
   configSha256: string;
@@ -78,6 +98,8 @@ export class Task3ExecutionHost {
   private resultJob: { id: string; configSha256: string; phase: "reconciling" | "verifying" | "applying" | "restoring"; pending: Promise<unknown>; abort: AbortController; started: number } | null = null;
   private failedVerification: string | null = null;
   private readonly reads = new Set<Promise<unknown>>();
+  private readonly boardStages = new Map<string, BoardEntry>();
+  private restoringStage = false;
 
   constructor(private readonly authority: Task3ExecutionAuthority, private readonly admission: () => Task3WorkflowAdmission,
     private readonly connection: AccountConnection | null, private readonly available: () => boolean,
@@ -142,6 +164,8 @@ export class Task3ExecutionHost {
     const abort = new AbortController();
     const assertWritable = () => check(!abort.signal.aborted && this.available(), "Task3 result operation held");
     const pending = Promise.resolve().then(() => operation(assertWritable));
+    // A preview of an accepted result cannot change its application.
+    if (phase !== "verifying" || view.phase !== "accepted") this.boardStages.delete(view.id);
     this.resultJob = { id: view.id, configSha256: view.configSha256, phase, pending, abort, started: performance.now() };
     try { return await pending; } finally { this.resultJob = null; }
   }
@@ -214,10 +238,52 @@ export class Task3ExecutionHost {
       }) };
   }
 
+  // Called inside the board's SQLite snapshot. Restore at most one visible
+  // registration at a time, after leaving SQLite and without loading file text.
+  projectStage(id: string, config: string) {
+    const job = this.active?.id === id ? this.active : this.resultJob?.id === id ? this.resultJob : null;
+    if (job) return job.configSha256 === config ? "active" : "uncertain";
+    const entry = this.boardStages.get(id);
+    if (entry?.config && entry.config !== config) return "uncertain";
+    if (!this.closed && !this.restoringStage && !this.active && !this.resultJob && !this.reads.size &&
+        (!entry || (entry.retryAt !== undefined && entry.retryAt <= Date.now()))) {
+      this.restoringStage = true;
+      queueMicrotask(async () => {
+        try {
+          if (!this.closed && !this.active && !this.resultJob && !this.reads.size && this.boardStages.get(id) === entry)
+            await this.status(id, undefined, false);
+        } catch { /* status records a temporary hold */ }
+        finally { this.restoringStage = false; }
+      });
+    }
+    return entry?.stage ?? "checking";
+  }
+
   async status(id: string, display?: Task3RegistrationDisplay, expandReviewText = true): Promise<Task3ExecutionView> {
     if (this.active?.id === id) return this.activeView(this.active);
     const result = this.resultJob;
     if (result?.id === id) return { ...this.view(id, result.configSha256, result.phase), elapsedSeconds: elapsedSeconds(result.started) };
+    // Only retain the stage of a completed observation. A job invalidates
+    // the entry, so a late read cannot overwrite a newer result.
+    const prior = this.boardStages.get(id);
+    const entry: BoardEntry = {config: prior?.config, stage: prior?.stage};
+    this.boardStages.delete(id);
+    this.boardStages.set(id, entry);
+    // Up to 32 projects × 5 recent local registrations, plus ordinary detail reads.
+    if (this.boardStages.size > 320) this.boardStages.delete(this.boardStages.keys().next().value!);
+    try {
+      const view = await this.readStatus(id, display, expandReviewText);
+      entry.config = view.configSha256;
+      entry.stage = projectExecutionStage(view);
+      return view;
+    } catch (error) {
+      entry.stage = "uncertain";
+      entry.retryAt = Date.now() + 30_000;
+      throw error;
+    }
+  }
+
+  private async readStatus(id: string, display: Task3RegistrationDisplay | undefined, expandReviewText: boolean): Promise<Task3ExecutionView> {
     const { saved, checkout } = await this.readWithJournal(id, async (saved, journal) => ({ saved,
       checkout: saved.phase === "awaiting-verification" ? await readTask3CheckoutReview(this.authority, id, saved.configSha256, journal ?? undefined, saved, expandReviewText) : null,
     }), display);
@@ -270,32 +336,42 @@ export class Task3ExecutionHost {
       try { await verifyTask3Checkout(this.authority, worktrees, id, abort.signal); }
       finally { await worktrees.close(); }
     })();
+    this.boardStages.delete(id);
     this.resultJob = { id, configSha256: expectedHash, phase: "verifying", pending, abort, started: performance.now() };
     void pending.then(() => { this.resultJob = null; }, () => { this.failedVerification = id; this.resultJob = null; });
     return this.view(id, expectedHash, "verifying");
   }
 
   async accept(id: string, expectedHash: string): Promise<Task3ExecutionView> {
-    const saved = await this.status(id);
-    if (saved.phase === "accepted" && saved.review?.reviewSha256 === expectedHash) return saved;
-    check(this.availableToReview() && saved.review?.canAccept && saved.review.reviewSha256 === expectedHash, "Task3 checkout acceptance unavailable");
-    await this.withResultJob(saved, "verifying", async assertWritable => {
+    // The signed review gates the operation. Full text is checked under the
+    // original checkout claim, once, immediately before recording acceptance.
+    const saved = await this.status(id, undefined, false);
+    if (saved.phase === "accepted" && saved.review?.reviewSha256 === expectedHash) return this.status(id);
+    check(this.availableToReview() && saved.phase === "review" && saved.review?.reviewSha256 === expectedHash,
+      "Task3 checkout acceptance unavailable");
+    const preview = await this.withResultJob(saved, "verifying", async assertWritable => {
       const worktrees = new Task3WorktreeAuthority(this.authority);
       try {
-        await acceptTask3CheckoutReview(this.authority, worktrees, id, expectedHash, assertWritable);
+        return await acceptTask3CheckoutReview(this.authority, worktrees, id, saved.configSha256, expectedHash, assertWritable);
       } finally { await worktrees.close(); }
     });
-    return this.status(id);
+    const current = await this.status(id, undefined, !preview);
+    if (preview && current.phase === "accepted" && current.configSha256 === saved.configSha256 &&
+        current.review?.reviewSha256 === expectedHash) {
+      current.review.files = current.review.files.map((file, i) => ({ ...file, ...preview[i] }));
+    }
+    return current;
   }
 
   async previewApplication(id: string, expectedHash: string) {
-    const saved = await this.status(id);
+    const saved = await this.status(id, undefined, false);
     check(saved.phase === "accepted" && !saved.application && saved.review?.reviewSha256 === expectedHash,
       "Task3 application preview unavailable");
     return this.withResultJob(saved, "verifying", async assertWritable => {
       const worktrees = new Task3WorktreeAuthority(this.authority);
       try {
-        return await withTask3CheckoutApplication(this.authority, worktrees, id, async ({ recapture }) => {
+        return await withTask3CheckoutApplication(this.authority, worktrees, id, async ({ config, recapture }) => {
+          check(config.configSha256 === saved.configSha256, "Task3 application registration changed");
           const { manifest, previewSha256 } = await recapture();
           const hold = await this.applicationHold(manifest.target);
           assertWritable();
@@ -309,13 +385,16 @@ export class Task3ExecutionHost {
   }
 
   async apply(id: string, expectedHash: string): Promise<Task3ExecutionView> {
-    const saved = await this.status(id);
+    const saved = await this.status(id, undefined, false);
     check(saved.canApply && this.availableToApply(), "Task3 application unavailable");
     await this.withResultJob(saved, "applying", async assertWritable => {
-      const identity = await this.applicationIdentity(saved), proofs = this.authority.registrations;
+      const proofs = this.authority.registrations;
+      let identity: import("./taskApplicationActions.ts").ApplicationActionIdentity | undefined;
       const worktrees = new Task3WorktreeAuthority(this.authority);
       try {
         await withTask3CheckoutApplication(this.authority, worktrees, id, async ({ config, commands, recapture, assertSource }) => {
+          check(config.configSha256 === saved.configSha256, "Task3 application registration changed");
+          identity = { runId: config.runId, configSha256: config.configSha256, bindingHash: config.assignment.hash };
           const capture = await recapture();
           check(capture.previewSha256 === expectedHash && capture.manifest.artifactSha256 === saved.review?.reviewSha256,
             "Task3 application confirmation changed");
@@ -330,7 +409,7 @@ export class Task3ExecutionHost {
             } });
         });
       } catch (error) {
-        if (!await applicationActionExists(proofs, identity, id)) throw error;
+        if (!identity || !await applicationActionExists(proofs, identity, id)) throw error;
       } finally { await worktrees.close(); }
     });
     return this.status(id);
@@ -507,6 +586,7 @@ export class Task3ExecutionHost {
       runner: null, pending: null, started: performance.now(), stage: task3LiveStage("checking-account") };
     // Last synchronous check before taking the host slot, after re-reading the signed registration.
     consume?.();
+    this.boardStages.delete(id);
     this.active = job;
     try {
       job.pending = connection.withSelectedAccount(async (account, signal) => {

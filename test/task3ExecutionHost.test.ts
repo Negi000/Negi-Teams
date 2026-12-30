@@ -5,7 +5,7 @@ import { lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { createServer } from "node:http";
-import { Task3ExecutionHost } from "../src/server/orchestration/task3ExecutionHost.ts";
+import { Task3ExecutionHost, projectExecutionStage, type Task3ExecutionView } from "../src/server/orchestration/task3ExecutionHost.ts";
 import type { Task3ExecutionAuthority } from "../src/server/orchestration/task3ExecutionAuthority.ts";
 import type { ManagedSubscriptionTaskAccount, SubscriptionStatus } from "../src/server/orchestration/codexSubscription.ts";
 import { FileScheduler, schedulerCapacityUsage } from "../src/server/orchestration/scheduler.ts";
@@ -299,13 +299,31 @@ test("normal Task3 host starts once, verifies, and applies or restores the accep
     assert.equal((await readTask3ReviewEvidence(fixture.authority, fixture.id)).files[0]?.after, null);
     await assert.rejects(host.accept(fixture.id, reviewSha256), /worktree changed since verification|checkout acceptance unavailable/);
     await writeFile(resultPath, reviewedText);
-    assert.equal((await host.accept(fixture.id, reviewSha256)).phase, "accepted");
+    const read = fixture.authority.withRegisteredWorktreeRead.bind(fixture.authority);
+    let inspections = 0;
+    fixture.authority.withRegisteredWorktreeRead = (id, inspect) => {
+      inspections++;
+      return read(id, inspect);
+    };
+    const accepting = performance.now();
+    const accepted = await host.accept(fixture.id, reviewSha256);
+    t.diagnostic("T3 accept ms " + Math.round(performance.now()-accepting));
+    assert.equal(accepted.phase, "accepted");
+    assert.equal(accepted.review?.files[0].after, reviewedText);
+    assert.equal(inspections, 2, "one claimed read and one closing read");
+    const board = () => host.projectStage(fixture.id,fixture.config.configSha256);
+    assert.equal(board(),"accepted");
     assert.equal((await host.status(fixture.id)).phase, "accepted");
     const acceptedTrial = await downloadTrial();
     assert.ok(Date.parse(acceptedTrial.reviewAcceptanceRecordedAt) >= Date.parse(acceptedTrial.verification.recordedAt));
     assert.equal(acceptedTrial.application, null);
     assert.equal(acceptedTrial.pilot.ownerAcceptance, "unconfirmed");
+    inspections = 0;
+    const previewing = performance.now();
     const preview = await host.previewApplication(fixture.id, reviewSha256);
+    t.diagnostic("T3 preview ms " + Math.round(performance.now()-previewing));
+    assert.equal(inspections, 3, "claim plus opening and closing source checks for separate Git storage");
+    fixture.authority.withRegisteredWorktreeRead = read;
     assert.equal(preview.head, fixture.config.assignment.baseSha);
     assert.equal(preview.reviewSha256, reviewSha256);
     assert.deepEqual(preview.files, [{ path: "docs/result.txt", operation: "add" }]);
@@ -326,15 +344,20 @@ test("normal Task3 host starts once, verifies, and applies or restores the accep
         return createApplicationReceipt.call(this, input, receiptId);
       };
       try {
+        const applying = performance.now();
         const held = await host.apply(fixture.id, fresh.previewSha256);
+        t.diagnostic("T3 apply with release held ms " + Math.round(performance.now()-applying));
         assert.equal(held.application?.application.status, "held");
+        assert.equal(board(),"uncertain");
         assert.equal(held.canRecoverApplication, true);
       } finally { proofs.createTaskApplicationReceipt = createApplicationReceipt; }
       const appliedBefore = await lstat(targetPath, { bigint: true });
       const applied = await recoverPublication("application");
       assert.equal((await lstat(targetPath, { bigint: true })).ino, appliedBefore.ino);
       assert.equal(applied.application?.application.status, "applied", applied.application?.application.note);
+      assert.equal(recoveryHost.projectStage(fixture.id,fixture.config.configSha256),"applied");
       const appliedTrial = await downloadTrial();
+      assert.equal(board(),"applied");
       assert.deepEqual(appliedTrial.application, { operationId: fixture.id, status: "applied", holdReason: null, undoStatus: "not_requested" });
       assert.equal(await readFile(targetPath, "utf8"), reviewedText);
       await assert.rejects(host.apply(fixture.id, fresh.previewSha256));
@@ -356,6 +379,7 @@ test("normal Task3 host starts once, verifies, and applies or restores the accep
       assert.equal(restored.application?.undo.status, "rolled_back", restored.application?.undo.note);
       await assert.rejects(lstat(targetPath), { code: "ENOENT" });
       assert.equal((await host.status(fixture.id)).application?.undo.status, "rolled_back");
+      assert.equal(board(),"rolled-back");
       const restoredTrial = await downloadTrial();
       assert.deepEqual(restoredTrial.application, { ...appliedTrial.application, undoStatus: "rolled_back" });
       await assert.rejects(host.undo(fixture.id, undo.previewSha256));
@@ -460,4 +484,53 @@ test("an unindexed scheduler cannot start a registered Task3 step", async () => 
   const admission = new Task3StepScheduler({} as Task3ExecutionAuthority, shared);
   try { assert.throws(() => admission.assertStartConfigured(), /indexed scheduler journal/); }
   finally { await admission.close(); }
+});
+
+test("the board distinguishes review, acceptance, application and undo, without implying publication", () => {
+  const id = randomUUID(), configSha256 = "a".repeat(64);
+  const view: Task3ExecutionView = {schema:"negi-task3-execution-view/1",id,configSha256,canStart:false,phase:"accepted"};
+  assert.equal(projectExecutionStage({...view,phase:"awaiting-verification"}),"review");
+  assert.equal(projectExecutionStage({...view,phase:"review"}),"verified");
+  assert.equal(projectExecutionStage({...view,phase:"ready",resumable:true}),"paused");
+  assert.equal(projectExecutionStage(view),"accepted");
+  view.application = {schema:"negi-task-application-action-state/1",runId:"task-"+id,configSha256,operationId:id,
+    application:{status:"applied",note:"",holdReason:null},undo:{status:"not_requested",note:""},canInspectUndo:false};
+  assert.equal(projectExecutionStage(view),"applied");
+  assert.equal(projectExecutionStage({...view,id:randomUUID()}),"uncertain");
+  view.application.undo.status="held";
+  assert.equal(projectExecutionStage(view),"uncertain");
+  view.application.undo.status="rolled_back";
+  assert.equal(projectExecutionStage(view),"rolled-back");
+  view.application.undo.status="not_requested";
+  view.application.application.status="rolled_back";
+  assert.equal(projectExecutionStage(view),"rolled-back");
+});
+
+test("the board restores a visible registration once, then follows fresh observations without polling storage",async t=>{
+  const id=randomUUID(),configSha256="2".repeat(64);
+  let reads=0, fail=false;
+  const host=new Task3ExecutionHost({} as Task3ExecutionAuthority,()=>({
+    assertStartConfigured(){},
+    async readStatus(){
+      if(fail)throw Error("unavailable");
+      return {phase:++reads===1?"ready":"failed",runId:"task-"+id,configSha256,steps:[],
+        executionAccepted:false,verificationAccepted:false,humanAccepted:false};
+    },
+    acquire:async()=>assert.fail(),status:async()=>assert.fail(),reconcile:async()=>assert.fail(),close:async()=>{}
+  }),null,()=>true);
+  t.after(()=>host.close());
+  const stage=()=>host.projectStage(id,configSha256);
+  for(let i=0;i<50;i++)assert.equal(stage(),"checking");
+  assert.equal(reads,0);
+  await setTimeout(0);
+  for(let i=0;i<50;i++)assert.equal(stage(),"registered");
+  assert.equal(host.projectStage(id,"a".repeat(64)),"uncertain");
+  await setTimeout(0);
+  assert.equal(reads,1);
+  await host.status(id);
+  assert.equal(reads,2);
+  assert.equal(stage(),"uncertain");
+  fail=true;
+  await assert.rejects(host.status(id));
+  assert.equal(stage(),"uncertain");
 });

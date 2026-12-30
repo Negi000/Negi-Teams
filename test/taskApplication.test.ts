@@ -143,7 +143,7 @@ test("application capture rejects a different repository and Git clean filters",
   execFileSync("git", ["clone", "--quiet", "--no-local", f.repository, other], { windowsHide: true });
   await assert.rejects(captureTaskApplication({ ...f.input, repository: other }), /同じ登録済み/);
   await assert.rejects(captureTask3Application({ ...f.input, repository: other },
-    { schema: "negi-prepared-task3-worktree/1" }, { schema: "negi-prepared-task3-worktree-claim/1" }), /original prepared capability required/);
+    { schema: "negi-prepared-task3-worktree/1" }, { schema: "negi-prepared-task3-worktree-claim/1" }, "0".repeat(64)), /original prepared capability required/);
   // Same-content commits can share HEAD: common-dir still authenticates the repository.
   await writeFile(join(f.repository, ".git/info/attributes"), "src/modify.txt filter=custom\n");
   await assert.rejects(captureTaskApplication(f.input), /独自の変換/);

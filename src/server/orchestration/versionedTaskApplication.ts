@@ -230,10 +230,11 @@ export async function captureTaskApplication(raw: TaskApplicationCaptureInput) {
 /** Only an original registered checkout capability can bridge independent Git
  * storage. A request body or a matching commit alone cannot grant this path. */
 export async function captureTask3Application(raw: TaskApplicationCaptureInput, prepared: PreparedTask3Worktree,
-  claim: PreparedTask3WorktreeClaim) {
+  claim: PreparedTask3WorktreeClaim, deltaSha256: string) {
   return captureApplication(raw, async input => {
     const { source, delta } = await readTask3PreparedWorktreeDelta(prepared, claim), config = source.config;
-    check(normalized(input.repository) === normalized(source.repository) && normalized(input.checkout) === normalized(config.checkout) &&
+    check(canonicalTaskBindingHash(delta) === deltaSha256 &&
+      normalized(input.repository) === normalized(source.repository) && normalized(input.checkout) === normalized(config.checkout) &&
       input.identity.runId === config.runId && input.identity.configSha256 === config.configSha256 &&
       input.identity.bindingHash === config.assignment.hash && input.result.baseSha === config.assignment.baseSha &&
       same(input.result.files.map(file => ({ path: file.path, sha256: file.sha256 })),
@@ -308,7 +309,7 @@ async function captureApplication(raw: TaskApplicationCaptureInput, assertRegist
   for (const pin of filePins) check(same(await fileIdentity(join(input.repository, pin.path)), pin.target) &&
     same(await fileIdentity(join(input.checkout, pin.path)), pin.source), "確認中にファイルの種類・属性・識別情報が変わりました。");
   check(same(await targetState(input.repository), target) && same(await captureVersionedGitResult(input.checkout), input.result), "確認中にGitまたは成果の版が変わりました。");
-  if (!sharedGit) await assertRegisteredSource!(input);
+  if (assertRegisteredSource) await assertRegisteredSource(input);
   const manifest: TaskApplicationManifest = { schema: "negi-task-application-capture/1", ...input.identity,
     pathIdentitySha256: canonicalTaskBindingHash({ parents: parentPins, files: filePins }), target, files };
   assertTaskApplicationManifestCapacity(manifest);

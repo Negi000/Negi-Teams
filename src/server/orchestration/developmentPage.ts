@@ -666,6 +666,7 @@ function displayBoard(){
   grid.className='projects';
   grid.setAttribute('aria-live','polite');
   const labels={...progressLabels,pending:'計画担当の選択待ち',planning:'計画受付中','needs-reconciliation':'計画の照合が必要',
+    checking:'実行記録を確認中',paused:'一時停止中',applied:'元リポジトリに反映済み','rolled-back':'反映取り消し済み',
     completed:'計画作成済み',registered:'実行登録済み',failed:'計画作成失敗',interrupted:'計画作成中断','not-sent':'計画未送信',
     expired:'受付期限切れ',cancelled:'依頼取消済み',revoked:'参加権限失効',active:'担当中',ready:'受け取り待ち',
     uncertain:'担当の照合が必要',closed:'担当終了',recalled:'引き継ぎ取消済み'};
@@ -694,13 +695,14 @@ function displayBoard(){
         row.open=opened.has(t.taskId);
         const line=add(row,'summary','');
         add(line,'code',t.taskId.slice(0,8));
-        const label=add(line,'span',approvals[t.approval]||labels[t.stage]);
+        const label=add(line,'span',t.stage==='uncertain'&&!t.owner?'実行記録の確認が必要':approvals[t.approval]||labels[t.stage]);
         if(['requested','expired'].includes(t.approval)||['needs-reconciliation','uncertain','failed','verified'].includes(t.stage))
           label.className='attention';
         const owner=t.owner?t.owner.host+' ／ '+t.owner.agent:'';
         const count=t.total?t.completed+' / '+t.total+' 工程完了':'';
         if(owner||count)add(line,'small',[owner,count].filter(Boolean).join('　'));
         add(row,'small','依頼ID　'+t.taskId);
+        if(t.stage==='applied')add(row,'p','共有元でファイルの反映を確認しました。GitHubへの送信状況は含みません。');
         if(t.stage==='registered')add(row,'p','実行の進み具合は共有元の実行管理で確認してください。');
       }
       if(group.more)add(card,'p','表示は30件までです。残りは共有元の依頼一覧で確認してください。');

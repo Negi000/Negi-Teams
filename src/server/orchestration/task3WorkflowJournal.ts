@@ -647,12 +647,16 @@ export class Task3WorkflowJournal {
     return { id: this.checkoutId("accept"), action: "accept" as const, caseId: "task3-checkout:" + this.config.runId,
       runId: this.config.runId, artifactSha256: resultRef.slice(-64), verificationRef, data: { domain: "task3-checkout/1" } };
   }
-  acceptCheckoutResult(expectedHash: string, authorize: (resultRef: string, verificationRef: string) => Promise<void>) { return this.storage(async () => {
+  acceptCheckoutResult<T>(expectedHash: string, authorize: (evidence: {
+    resultBytes: Buffer; verificationBytes: Buffer; intent: CheckoutIntent;
+  }) => Promise<T>) { return this.storage(async () => {
     const saved = await this.resultState();
     check(saved?.phase === "recorded" && saved.resultRef.slice(-64) === expectedHash, "checkout review changed before acceptance");
     if (!saved.acceptanceId) {
-      await authorize(saved.resultRef, saved.verificationRef);
+      // Only the evidence authenticated in this storage scope can authorize the decision.
+      const value = await authorize({resultBytes:saved.resultBytes,verificationBytes:saved.verificationBytes,intent:saved.intent});
       await this.proofs.createCommitted(this.checkoutDecision(saved.resultRef, saved.verificationRef));
+      return value;
     }
   }); }
   /** Authenticate the original signed request and still-pending outcome. The

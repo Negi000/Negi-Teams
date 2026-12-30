@@ -360,7 +360,7 @@ export class Participants {
 
   // Operator display only. Read the allowed projects in one snapshot, without
   // refreshing receipts, claiming work or opening a planner / execution host.
-  projectProgress(projects:readonly string[]){
+  projectProgress(projects:readonly string[],localStage?:(draftId:string,config:string)=>string){
     return this.atomic(()=>{
       const now=this.clock();
       const select=this.db.prepare(`WITH visible(id,priority) AS (
@@ -374,7 +374,7 @@ export class Participants {
         UNION ALL SELECT rowid,0 FROM (SELECT rowid FROM developmentRequests
           WHERE project=$project ORDER BY rowid DESC LIMIT 5)
       )
-      SELECT r.taskId,r.revision,r.phase,e.generation,
+      SELECT r.taskId,r.revision,r.phase,e.generation,e.draftId,e.config,
         CASE WHEN r.state='pending' AND r.expiresAt<=$now THEN 'expired'
           WHEN r.state='pending' AND r.epoch!='local-owner' AND NOT EXISTS
             (SELECT 1 FROM members m WHERE m.epoch=r.epoch AND m.revoked=0 AND m.expiresAt>$now) THEN 'revoked'
@@ -390,7 +390,10 @@ export class Participants {
           const stage=row.displayState==="closed" ? (row.generation?"registered":row.phase) :
             row.displayState==="planning" && row.phase==="needs-reconciliation" ? row.phase : row.displayState;
           const work=workHead(this.db,project,taskId);
-          if(!work)return {taskId,stage};
+          if(!work){
+            const local=stage==="registered"?localStage?.(String(row.draftId),String(row.config)):undefined;
+            return {taskId,stage:local??stage};
+          }
           if(work.revision!==row.revision)throw Error("progress revision mismatch");
           const owner={host:work.host,agent:work.agent};
           const run=transferState(this.db,taskId);

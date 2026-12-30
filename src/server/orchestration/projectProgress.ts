@@ -23,6 +23,7 @@ const task=z.strictObject({
   taskId:z.string().uuid(),
   stage:z.enum(["pending","planning","needs-reconciliation","expired","cancelled","revoked",
     "completed","failed","not-sent","interrupted","registered","active","ready","uncertain","closed",
+    "checking","paused","applied","rolled-back",
     "offered","received","claimed","review","verified","accepted","published","recalled","redirected"]),
   owner:z.strictObject({host:id,agent:id}).optional(),
   completed:count.optional(),total:count.optional(),
@@ -37,21 +38,27 @@ export type ProjectProgress={
 };
 
 export async function openProjectProgress(input:unknown,store:Pick<Participants,"projectProgress">|undefined,
-    held:()=>boolean):Promise<ProjectProgress>{
+    held:()=>boolean,localStage?:(draftId:string,config:string)=>string):Promise<ProjectProgress>{
   const c=config.parse(input);
   const projects=c.projects.sort();
   const scope=sha(JSON.stringify(["negi-projects/1",projects]));
   let closed=false;
   const available=()=>!closed && !held();
-  const read=async(previous?:string)=>{
+  const read=async(previous?:string,extended=true)=>{
     if(!available())throw Error("board held");
-    const data=c.mode==="send"?store!.projectProgress(projects):
-      await readPeer(c,"/v1/projects",{"x-negi-projects":scope,...(previous?{"If-None-Match":previous}:{})});
+    const data=c.mode==="send"?store!.projectProgress(projects,localStage):
+      await readPeer(c,"/v1/projects",{"x-negi-projects":scope,"x-negi-local-results":"1",...(previous?{"If-None-Match":previous}:{})});
     if(!available())throw Error("board held");
     if(data===undefined && previous)return null;
     const groups=board.parse(data);
     if(groups.length!==projects.length || groups.some((g,i)=>g.project!==projects[i]))
       throw new PeerDenied("unexpected project set");
+    // Older strict viewers recognize acceptance but cannot distinguish a
+    // local application from its undo. Hash the actual wire representation.
+    if(!extended)for(const group of groups)for(const task of group.tasks){
+      if(task.stage==="applied" || task.stage==="rolled-back")task.stage="accepted";
+      if(task.stage==="checking" || task.stage==="paused")task.stage="registered";
+    }
     const tag='"'+sha(JSON.stringify(groups))+'"';
     return tag===previous?null:{tag,groups};
   };
@@ -64,7 +71,7 @@ export async function openProjectProgress(input:unknown,store:Pick<Participants,
       if(!available()){res.writeHead(503).end();return;}
       // A storage hold is temporary. Only an explicit denial ends the subscription.
       let reply;
-      try{reply=await read(req.headers["if-none-match"]);}
+      try{reply=await read(req.headers["if-none-match"],req.headers["x-negi-local-results"]==="1");}
       catch{res.writeHead(503).end();return;}
       if(!reply){res.writeHead(304).end();return;}
       const bytes=Buffer.from(JSON.stringify(reply.groups));

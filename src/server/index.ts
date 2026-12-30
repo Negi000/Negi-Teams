@@ -2368,7 +2368,8 @@ if(!intake.stopped && (process.env.NEGI_T35_PROGRESS || pairBoardSettings)){
     const {openProjectProgress}=await import("./orchestration/projectProgress.ts");
     const settings=pairBoardSettings?pairBoardSettings():await readServiceConfig(process.env.NEGI_T35_PROGRESS!);
     progressBoard=await openProjectProgress(settings,participants?.participantStore,
-      ()=>!intake.ready||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld);
+      ()=>!intake.ready||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld,
+      task3Execution?.projectStage.bind(task3Execution));
   }catch{
     boardError="configuration";
     console.warn("[ebi-team] 進捗一覧の共有を開始できません。対象プロジェクト、証明書、接続先を確認してください。");

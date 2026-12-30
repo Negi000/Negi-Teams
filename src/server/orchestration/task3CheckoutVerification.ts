@@ -148,25 +148,27 @@ export async function readTask3FollowUp(authority: Task3ExecutionAuthority, task
 }
 
 export async function acceptTask3CheckoutReview(authority: Task3ExecutionAuthority, worktrees: Task3WorktreeAuthority, id: string,
-  expectedHash: string, assertWritable: () => void) {
-  const { config, journal } = await checkout(authority, id);
-  const saved = await journal?.readCheckoutResult();
-  check(journal && saved?.phase === "recorded", "signed Task3 verification unavailable");
-  const prepared = await worktrees.read(id);
-  check(prepared, "original worktree unavailable for review");
-  const claim = claimPreparedTask3Worktree(prepared);
+  expectedConfig: string, expectedHash: string, assertWritable: () => void) {
+  check(worktrees.belongsTo(authority), "original Task3 worktree authority required");
+  const initial = await worktrees.readClaimedDelta(id);
+  check(initial, "original worktree unavailable for review");
+  const { prepared, claim, source, delta } = initial;
   try {
-    const { source, delta } = await readTask3PreparedWorktreeDelta(prepared, claim);
-    check(hash(delta) === saved.intent.deltaSha256, "worktree changed since verification");
-    await journal.acceptCheckoutResult(expectedHash, async (resultRef, verificationRef) => {
-      const { result } = await readEvidence(config, resultRef, verificationRef, saved.intent.deltaSha256);
+    const config = source.config;
+    check(config.configSha256 === expectedConfig, "Task3 review registration changed");
+    const journal = await Task3WorkflowJournal.open(join(authority.root, "runs", id, "workflow"), config, false);
+    check(journal, "signed Task3 verification unavailable");
+    return await journal.acceptCheckoutResult(expectedHash, async ({ resultBytes, verificationBytes, intent }) => {
+      check(hash(delta) === intent.deltaSha256, "worktree changed since verification");
+      const { result } = decodeTask3CheckoutEvidence(config, resultBytes, verificationBytes, intent.deltaSha256);
       const preview = await completeTask3CheckoutPreview(source.repository, config.checkout, result.delta, result.preview);
       check(result.outcome === "passed" && result.delta.every((file, index) =>
         (!file.before || typeof preview[index]?.before === "string") &&
         (!file.after || typeof preview[index]?.after === "string")), "verified text review required for acceptance");
-      check(hash((await readTask3PreparedWorktreeDelta(prepared, claim)).delta) === saved.intent.deltaSha256,
+      check(hash((await readTask3PreparedWorktreeDelta(prepared, claim)).delta) === intent.deltaSha256,
         "worktree changed during text review");
       assertWritable();
+      return preview;
     });
   } finally { releasePreparedTask3WorktreeClaim(claim); }
 }
@@ -200,13 +202,17 @@ export async function withTask3CheckoutApplication<T>(authority: Task3ExecutionA
       identity: { runId: config.runId, configSha256: config.configSha256, bindingHash: config.assignment.hash, resultRevision: 0,
         resultRef: saved.resultRef, reviewId: "task3-checkout:" + id, artifactSha256: saved.resultRef.slice(-64),
         acceptanceRef: "user:http-review:" + saved.acceptanceId } };
-    const assertSource = async () => {
+    const assertAcceptance = async () => {
       check(json(await journal.readCheckoutResult()) === json(saved), "signed Task3 acceptance changed");
+    };
+    const assertSource = async () => {
+      await assertAcceptance();
       check(hash((await readTask3PreparedWorktreeDelta(prepared, claim)).delta) === saved.intent.deltaSha256, "accepted worktree changed");
     };
     return await operation({ config, commands: source.verification, assertSource, recapture: async () => {
-      const capture = await captureTask3Application(input, prepared, claim);
-      await assertSource();
+      // Capture closes with a fresh claimed delta, including for linked Git worktrees.
+      const capture = await captureTask3Application(input, prepared, claim, saved.intent.deltaSha256);
+      await assertAcceptance();
       return capture;
     } });
   } finally { releasePreparedTask3WorktreeClaim(claim); }
