@@ -7,7 +7,8 @@ type Handler = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<
 
 // Keep the same socket and participant DB throughout startup. Never hand a
 // partially constructed execution service to an incoming request.
-export function startupIntake(auth: AuthConfig, store: () => Participants | undefined) {
+export function startupIntake(auth: AuthConfig, store: () => Participants | undefined,
+  board?: () => import("./orchestration/projectProgress.ts").ProjectProgress | undefined) {
   let application: Handler | undefined;
   let stopped = false;
   return {
@@ -31,13 +32,23 @@ export function startupIntake(auth: AuthConfig, store: () => Participants | unde
           if (planningSession(req, res, auth, url.pathname)) sendDevelopmentPage(res);
           return;
         }
+        if (url.pathname === "/api/planning/development/projects" && board) {
+          if (!planningSession(req, res, auth)) return;
+          if (!localPlanningOperator(req)) return json(res, 404, {});
+          const projects = board();
+          if (!projects) return json(res, 503, {});
+          const { sendProjectBoard } = await import("./orchestration/projectBoardHttp.ts");
+          if (stopped) return json(res, 503, {});
+          return sendProjectBoard(req, res, projects);
+        }
         if (url.pathname === "/api/planning/development") {
           if (!planningSession(req, res, auth)) return;
           const page = developmentPageOptions(req, "latest");
           if (!page) return json(res, 400, {});
           const receipts = store();
           if (!receipts) return json(res, 503, {});
-          return sendDevelopmentList(res, receipts, page, {starting:true, operator:localPlanningOperator(req)});
+          const operator = localPlanningOperator(req);
+          return sendDevelopmentList(res, receipts, page, {starting:true, operator, board:operator && board?.() ? true : undefined});
         }
       }
       res.writeHead(503, { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" });

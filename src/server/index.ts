@@ -154,12 +154,31 @@ const openParticipants = async () => process.env.EBI_PARTICIPANTS_DIR
       } : { starting: true })
   : undefined;
 let participants: Awaited<ReturnType<typeof openParticipants>>;
-const intake = startupIntake(authConfig, () => participants?.participantStore);
+let boardError:"duplicate"|"configuration"|undefined;
+let progressBoard:import("./orchestration/projectProgress.ts").ProjectProgress|undefined;
+const intake = startupIntake(authConfig, () => participants?.participantStore, () => progressBoard);
 const httpServer = createServer(serveHttp);
 const earlyIntake = HOST === "127.0.0.1" && !!storageHostLease && !!authConfig.token &&
   !!process.env.EBI_PARTICIPANTS_DIR && storageMode === "indexed" && !storageMaintenance &&
   process.env.NEGI_VERSIONED_TASKS === "saved-setup/1" && !!setupStartup &&
   !configurationStartupHeld && !legacyProjectConfiguration;
+async function startProgressBoard(pairBoardSettings?:()=>unknown) {
+  if(process.env.NEGI_T35_PROGRESS && pairBoardSettings){
+    boardError="duplicate";
+    console.warn("[ebi-team] 進捗共有の設定が重複しています。端末ペア内か専用設定の片方を指定してください。");
+  }else try{
+    const {openProjectProgress}=await import("./orchestration/projectProgress.ts");
+    const settings=pairBoardSettings?pairBoardSettings():await readServiceConfig(process.env.NEGI_T35_PROGRESS!);
+    progressBoard=await openProjectProgress(settings,participants?.participantStore,
+      ()=>intake.stopped||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld,
+      (id,config)=>intake.ready ? task3Execution?.projectStage(id,config) ?? "registered" : "checking");
+  }catch{
+    boardError="configuration";
+    console.warn("[ebi-team] 進捗一覧の共有を開始できません。対象プロジェクト、証明書、接続先を確認してください。");
+  }
+}
+// Only a separately configured board is independent of the handoff services.
+const earlyBoard = earlyIntake && !!process.env.NEGI_T35_PROGRESS && !process.env.NEGI_T35_PAIR;
 if (earlyIntake) {
   // The normal shutdown routine needs services still being constructed.
   process.on("SIGTERM", intake.stop);
@@ -173,6 +192,10 @@ if (earlyIntake) {
     });
   });
   startupTrace.point("intake-listening");
+  if (earlyBoard && !intake.stopped) {
+    await startProgressBoard();
+    if (progressBoard) startupTrace.point("progress-listening");
+  }
 }
 // Keep the listener on saved receipts until both recovery and the full
 // application are ready. Normal startup without early intake uses the same order.
@@ -410,8 +433,6 @@ if(process.env.NEGI_T35_PAIR && !process.env.NEGI_T35_OFFER && !process.env.NEGI
     }else handoffPair=createPair(peer,held,task3Execution,codexSubscription??undefined,setupStartup?.authoring.profiles);
   }catch{console.warn("[ebi-team] T3.5 の端末ペア設定を確認してください。");}
 }
-let boardError:"duplicate"|"configuration"|undefined;
-let progressBoard:import("./orchestration/projectProgress.ts").ProjectProgress|undefined;
 const task3PlanningApi=createTask3PlanningHttp(task3Startup?.planningService??null,authConfig,
   task3Startup ? readTask3MobileProgress(task3Startup.authoring, task3Execution) : undefined,
   task3Startup ? (taskId, reviewSha256) => readTask3FollowUp(task3Startup.authoring.authority, taskId, reviewSha256) : undefined,
@@ -2360,21 +2381,8 @@ const viewerRestore = await startupTrace.measure("viewer-restore",()=>viewerRegi
 
 // ===== 起動 / 終了処理 =====
 if (!earlyIntake && !intake.stopped) participants = await openParticipants();
-if(!intake.stopped && (process.env.NEGI_T35_PROGRESS || pairBoardSettings)){
-  if(process.env.NEGI_T35_PROGRESS && pairBoardSettings){
-    boardError="duplicate";
-    console.warn("[ebi-team] 進捗共有の設定が重複しています。端末ペア内か専用設定の片方を指定してください。");
-  }else try{
-    const {openProjectProgress}=await import("./orchestration/projectProgress.ts");
-    const settings=pairBoardSettings?pairBoardSettings():await readServiceConfig(process.env.NEGI_T35_PROGRESS!);
-    progressBoard=await openProjectProgress(settings,participants?.participantStore,
-      ()=>!intake.ready||shuttingDown||configurationStartupHeld||storageMaintenance||storageStartupHeld,
-      task3Execution?.projectStage.bind(task3Execution));
-  }catch{
-    boardError="configuration";
-    console.warn("[ebi-team] 進捗一覧の共有を開始できません。対象プロジェクト、証明書、接続先を確認してください。");
-  }
-}
+if (!intake.stopped && !earlyBoard && (process.env.NEGI_T35_PROGRESS || pairBoardSettings))
+  await startProgressBoard(pairBoardSettings);
 let stopTransfer:(()=>void)|undefined;
 if(!intake.stopped && process.env.NEGI_T35_OFFER){
   try{

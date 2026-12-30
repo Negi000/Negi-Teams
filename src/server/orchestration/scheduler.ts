@@ -1,3 +1,4 @@
+import { startupReads } from "../startupReads.ts";
 // Phase 4: one durable admission point for registered local work.
 // This does not start a model, grant filesystem access, or enforce an OS sandbox.
 import type { StartupCheckpoint, VerifiedPrefix } from "./startupCheckpoint.ts";
@@ -184,7 +185,13 @@ export async function verifyIndependentTask3Reads<T>(items: Iterable<T>, taskId:
   const tasks = [...groups.values()];
   // During startup more requests can share one historical conversation audit.
   // Keep the smaller limit for interactive reads and execution.
-  const width = startupPass.getStore()?.active ? startupStageBatchSize : 4;
+  if (startupPass.getStore()?.active) {
+    await startupReads(tasks, startupStageBatchSize, async group => {
+      for (const item of group) await verify(item);
+    });
+    return;
+  }
+  const width = 4;
   for (let i = 0; i < tasks.length; i += width) {
     const completed = await Promise.allSettled(tasks.slice(i, i + width).map(async group => {
       for (const item of group) await verify(item);

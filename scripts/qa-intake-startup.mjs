@@ -47,7 +47,11 @@ async function history(folder) {
 // external verifier are doubles. The HTTP page, SQLite and reducer are real.
 async function serve(folder, token) {
   const store = new Participants(join(folder,"participants.sqlite"));
-  const auth = {token}, intake = startupIntake(auth,()=>store);
+  // Same SQLite view before and after activation, without binding a peer port.
+  const board = {async read() {
+    return {groups:store.projectProgress(["fixture"]),tag:'"' + 'a'.repeat(64) + '"'};
+  }};
+  const auth = {token}, intake = startupIntake(auth,()=>store,()=>board);
   const server = createServer((req,res)=>intake.serve(req,res,new URL(req.url,"http://127.0.0.1")));
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
@@ -89,14 +93,14 @@ async function serve(folder, token) {
   const loading = performance.now();
   const {createTask3PlanningHttp} = await import("../dist/server/server/orchestration/task3PlanningHttp.js");
   const applicationImportMs = ms(loading);
-  const full = createTask3PlanningHttp(null,auth,undefined,undefined,undefined,undefined,()=>store);
+  const full = createTask3PlanningHttp(null,auth,undefined,undefined,undefined,undefined,()=>store,undefined,undefined,{board:()=>board});
   assert(intake.activate(async (req,res,url)=>{if(!await full(req,res,url)){res.writeHead(404);res.end();}}));
   process.send({auditMs:ms(started),recoveryImportMs,applicationImportMs,checked:seen.size,restored:checkpoint.restoredSteps});
 }
 
 // Browser and probe run outside the busy server. A single outstanding probe
 // measures waiting time including event-loop stalls without building a queue.
-async function observe(page, base, token, start, finished) {
+async function observe(page, base, token, start, finished, checkBoard = false) {
   const listeningMs = ms(start), samples = [];
   let closed = false;
   const sample = async()=>{
@@ -118,6 +122,8 @@ async function observe(page, base, token, start, finished) {
     const row = page.locator("main article").filter({hasText:goal});
     await row.waitFor();
     const visibleMs = ms(start);
+    if (checkBoard) await page.locator(".board .project summary").waitFor();
+    const boardMs = checkBoard ? ms(start) : undefined;
     const refresh = async()=>{
       await page.locator("#refresh").click();
       await row.waitFor();
@@ -125,7 +131,7 @@ async function observe(page, base, token, start, finished) {
     const preparingAtRender = await page.locator("#planning-link").isHidden();
     await refresh();
     const firstActionMs = ms(start);
-    console.log(JSON.stringify({listeningMs,visibleMs,firstActionMs,preparingAtRender}));
+    console.log(JSON.stringify({listeningMs,visibleMs,boardMs,firstActionMs,preparingAtRender}));
     await finished;
     await refresh();
     await page.getByRole("button",{name:"新規依頼・計画・実行管理を開く"}).waitFor();
@@ -158,7 +164,7 @@ async function shared(browser) {
           assert.equal(result.checked,warm?1:count+1);
           return result;
         });
-        await observe(page,base,token,start,finished);
+        await observe(page,base,token,start,finished,true);
       } finally {
         if(child.connected)child.disconnect();
         await exit;

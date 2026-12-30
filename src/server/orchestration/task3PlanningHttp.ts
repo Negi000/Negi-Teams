@@ -1,6 +1,6 @@
 import { EditOccupied } from "./workContinuity.ts";
 import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
-import { PeerDenied } from "./peerTransport.ts";
+import { sendProjectBoard } from "./projectBoardHttp.ts";
 import { PairBlocked } from "./task3Pair.ts";
 import { HandoffNotPaused } from "./task3RegisteredHandoff.ts";
 import type { Participants } from "../participants/store.ts";
@@ -125,15 +125,7 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
     }
     const projects=operator?board?.():undefined;
     if(url.pathname===root+"/development/projects"){
-      const previous=req.headers["if-none-match"];
-      if(!projects || typeof projects==="string")json(res,404,{});
-      else if(req.method!=="GET")json(res,405,{});
-      else if(previous!==undefined && !/^"[0-9a-f]{64}"$/.test(previous))json(res,400,{});
-      else try{
-        const reply=await projects.read(previous);
-        if(!reply)res.writeHead(304,{"Cache-Control":"no-store"}).end();
-        else {res.setHeader("ETag",reply.tag);json(res,200,reply.groups);}
-      }catch(error){json(res,error instanceof PeerDenied?403:503,{});}
+      await sendProjectBoard(req,res,projects);
       return true;
     }
     const local=operator?(destination??pair?.receiver()):undefined;

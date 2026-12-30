@@ -5,7 +5,7 @@ const phases = ["module-ready", "host-lease", "setup-open", "configuration-open"
   "versioned-runtime-audit", "versioned-storage-admission", "versioned-reviews-open", "versioned-proofs-open",
   "reviews-open", "tasks-open", "tasks-runtime-audit", "tasks-capacity-init", "tasks-recovery", "reviews-connect", "authoring-open", "integration-review-open", "knowledge-open",
   "integration-execution-open", "task3-authoring-open", "result-recovery", "backend-settings", "custom-roles", "dev-channel-settings",
-  "supervisor-settings", "viewer-restore", "intake-listening", "recovery-import", "application-import", "http-listening", "master-admission", "master-provider-ready",
+  "supervisor-settings", "viewer-restore", "intake-listening", "progress-listening", "recovery-import", "application-import", "http-listening", "master-admission", "master-provider-ready",
   "master-results-display", "execution-ready", "master-idle-audit", "master-storage-before-launch",
   "master-resident-initial", "master-storage-after-launch", "master-client-initialize", "master-model-catalog",
   "master-storage-before-thread", "master-resident-fresh", "master-thread-start", "master-thread-resume",

@@ -173,3 +173,38 @@ test("only the authenticated local list can see the current saved assignment, du
   core.apply({...owner,...target,kind:"close",version:4,epoch:2,operation:"end",checkpoint,evidence});
   assert.equal(await get(),undefined);
 });
+
+test("startup board is operator-only, conditional and read-only until activation", async t => {
+  const db = new Participants(":memory:");
+  t.after(() => db.close());
+  const tag = '"' + 'a'.repeat(64) + '"';
+  let reads = 0;
+  const gate = startupIntake({token:"operator"}, () => db, () => ({
+    close() {},
+    async read(previous) {
+      reads++;
+      return previous === tag ? null : {tag,groups:[{project:"walk",tasks:[],more:false}]};
+    }
+  }));
+  const base = await listen(t, createServer((req,res) =>
+    gate.serve(req,res,new URL(req.url!,"http://localhost"))));
+  const list = base+"/api/planning/development", url = list+"/projects";
+  const headers = {cookie:"ebi_auth=operator"};
+  const proxy = {...headers,"x-forwarded-for":"127.0.0.1"};
+  assert.equal((await fetch(url)).status,401);
+  assert.equal((await fetch(url,{headers:proxy})).status,404);
+  assert.equal((await (await fetch(list,{headers:proxy})).json()).board,undefined);
+  assert.equal((await fetch(url,{headers,method:"POST"})).status,503);
+  assert.equal((await fetch(url,{headers:{...headers,"If-None-Match":"bad"}})).status,400);
+  assert.equal(reads,0);
+  assert.equal((await (await fetch(list,{headers})).json()).board,true);
+  const first=await fetch(url,{headers});
+  assert.equal(first.headers.get("etag"),tag);
+  assert.deepEqual(await first.json(),[{project:"walk",tasks:[],more:false}]);
+  assert.equal((await fetch(url,{headers:{...headers,"If-None-Match":tag}})).status,304);
+  gate.activate(async (_req,res)=>{res.writeHead(204).end();});
+  assert.equal((await fetch(url,{headers})).status,204);
+  gate.stop();
+  assert.equal((await fetch(url,{headers})).status,503);
+  assert.equal(reads,2);
+});

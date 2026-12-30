@@ -1,3 +1,4 @@
+import { startupReads } from "../startupReads.ts";
 import { withoutControlPlaneEnv } from "../controlPlaneEnv.ts";
 // Authenticated review feedback -> candidate -> explicit, separately signed use.
 import { createHash } from "node:crypto";
@@ -96,7 +97,7 @@ export class LocalKnowledgeService {
     const proofs = await HumanReviewProofStore.open(target);
     const service = new LocalKnowledgeService(proofs.root, proofs, seeded, tasks, reviews, usage.automaticReferenceAvailable);
     // Signed pending writes can resume after a crash; conflicting hand edits remain held.
-    for (const item of await service.entries()) if (!item.exact) {
+    for (const item of await service.entries(true)) if (!item.exact) {
       await service.python(item.vault, "apply", item.history.at(-1)!.id).catch(() => undefined);
     }
     tasks.connectKnowledge(proofs.root);
@@ -136,10 +137,12 @@ export class LocalKnowledgeService {
       maxBuffer: 4_000_000, env: { ...withoutControlPlaneEnv(), PYTHONIOENCODING: "utf-8" } });
     return JSON.parse(result.stdout);
   }
-  private async entries(): Promise<Entry[]> {
-    const result: Entry[] = [];
-    for (const vault of await this.registeredVaults()) result.push(...(await this.python(vault, "list") as KnowledgeView[])
-      .map(row => ({ ...row, vault })));
+  private async entries(startup = false): Promise<Entry[]> {
+    const vaults = await this.registeredVaults();
+    // Keep ordinary reads serial. Only the initial read-only lists overlap.
+    // No pending write is applied until every vault and ID has been checked.
+    const result = (await startupReads(vaults, startup ? 2 : 1, async vault =>
+      (await this.python(vault, "list") as KnowledgeView[]).map(row => ({ ...row, vault })))).flat();
     if (new Set(result.map(row => row.id.toLowerCase())).size !== result.length)
       throw new Error("Knowledge IDs must be unique across registered Vaults");
     return result;

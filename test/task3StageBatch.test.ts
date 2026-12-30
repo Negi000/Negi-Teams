@@ -71,3 +71,33 @@ test("startup shares stage audits for 34 historical requests without widening no
   assert.deepEqual(groups, [4, 4, 4, 4, 4, 4, 4, 4, 2]);
   assert.deepEqual(inspected, ids);
 });
+
+test("startup fills a free slot without waiting for an unrelated slow task", async () => {
+  const seen: string[] = [];
+  const items = Array.from({length: 9}, (_,i) => String(i));
+  let resume!: () => void;
+  const slow = new Promise<void>(resolve => { resume = resolve; });
+  const running = startupInspections()(() => verifyIndependentTask3Reads([...items,"0"], id => id, async id => {
+    seen.push(id);
+    if (id === "0") await slow;
+  }));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(seen, items);
+  } finally { resume(); await running; }
+  assert.deepEqual(seen,[...items,"0"]);
+});
+
+test("startup does not release storage or take new work after a reader fails", async () => {
+  const seen: number[] = [];
+  let drained = false;
+  await assert.rejects(startupInspections()(() => verifyIndependentTask3Reads(
+    Array.from({length:10},(_,i)=>i),String,async id=>{
+      seen.push(id);
+      if(id===0)throw Error("unavailable");
+      await new Promise(resolve=>setImmediate(resolve));
+      drained=true;
+    })),/unavailable/);
+  assert.equal(drained,true);
+  assert.equal(seen.length,8);
+});
