@@ -1,3 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { Task3ExecutionHost } from "../src/server/orchestration/task3ExecutionHost.ts";
+import type { Task3ExecutionAuthority } from "../src/server/orchestration/task3ExecutionAuthority.ts";
+import { releasedTask3BoardStage } from "../src/server/orchestration/taskApplicationActions.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -34,7 +38,7 @@ async function setup() {
   await mkdir(repository); const proofs = await HumanReviewProofStore.open(proofRoot), operationId = randomUUID(), runId = "task-fixture";
   const { root: stateRoot } = await reserveApplication(proofs, runId, operationId);
   const manifest: TaskApplicationManifest = { schema: "negi-task-application-capture/1", runId, configSha256: "a".repeat(64), bindingHash: "b".repeat(64),
-    resultRevision: 0, resultRef: "result#sha256=" + "c".repeat(64), reviewId: "review-fixture", artifactSha256: "d".repeat(64),
+    resultRevision: 0, resultRef: "result#sha256=" + "c".repeat(64), reviewId: "task3-checkout:" + operationId, artifactSha256: "d".repeat(64),
     acceptanceRef: "user:http-review:" + randomUUID(), pathIdentitySha256: "e".repeat(64), target: { repository,
       gitDirectory: join(repository, ".git"), commonDirectory: join(repository, ".git"), head: "1".repeat(40), ref: "refs/heads/main",
       originalRefKnown: false, identitySha256: "2".repeat(64), gitStateSha256: "3".repeat(64) },
@@ -108,9 +112,26 @@ test("a signed restored result remains held until its exact release is signed", 
   const signed = await f.proofs.createTaskApplicationReceipt({ ...scope, action: "result", data: { intentRef: intent.evidenceRef,
     journalRef, verificationRef, postimageRef, outcome: "rolled_back" } }, applicationPhaseId(f.operationId, "result"));
   assert.equal((await observeApplication(f.proofs, f.runId, f.operationId)).status, "held");
+  const board = () => releasedTask3BoardStage(f.proofs, f.operationId, scope.configSha256);
+  assert.equal(await board(), undefined);
   await writeLegacyApplicationRelease(f.proofs, { ...scope, action: "released", data: { resultRef: signed.evidenceRef } }, applicationPhaseId(f.operationId, "released"));
   assert.equal((await observeApplication(f.proofs, f.runId, f.operationId)).status, "rolled_back");
+  assert.equal(await board(), "rolled-back");
+  let schedulerReads = 0;
+  const host = new Task3ExecutionHost({ registrations: f.proofs } as Task3ExecutionAuthority,
+    () => { schedulerReads++; throw Error("scheduler unavailable"); }, null, () => true);
+  const stage = () => host.projectStage(f.operationId, scope.configSha256);
+  try {
+    assert.equal(stage(), "checking");
+    for (let i = 0; i < 200 && stage() === "checking"; i++) await delay(25);
+    assert.equal(stage(), "rolled-back");
+    assert.equal(schedulerReads, 0);
+  } finally { await host.close(); }
+  await assert.rejects(releasedTask3BoardStage(f.proofs, f.operationId, "e".repeat(64)), /registration differs/);
+  await mkdir(join(f.stateRoot, "undo"));
+  assert.equal(await board(), undefined);
   await writeFile(join(f.stateRoot, "journal.json"), "changed\n");
+  await assert.rejects(board());
   assert.equal((await observeApplication(f.proofs, f.runId, f.operationId)).status, "held");
 }));
 

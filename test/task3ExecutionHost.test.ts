@@ -356,6 +356,13 @@ test("normal Task3 host starts once, verifies, and applies or restores the accep
       assert.equal((await lstat(targetPath, { bigint: true })).ino, appliedBefore.ino);
       assert.equal(applied.application?.application.status, "applied", applied.application?.application.note);
       assert.equal(recoveryHost.projectStage(fixture.id,fixture.config.configSha256),"applied");
+      const cold = new Task3ExecutionHost(fixture.authority, () => assert.fail("unexpected scheduler access"), null, () => true);
+      const restoredStage = () => cold.projectStage(fixture.id, fixture.config.configSha256);
+      try {
+        assert.equal(restoredStage(), "checking");
+        for (let i = 0; i < 200 && restoredStage() === "checking"; i++) await setTimeout(50);
+        assert.equal(restoredStage(), "applied");
+      } finally { await cold.close(); }
       const appliedTrial = await downloadTrial();
       assert.equal(board(),"applied");
       assert.deepEqual(appliedTrial.application, { operationId: fixture.id, status: "applied", holdReason: null, undoStatus: "not_requested" });

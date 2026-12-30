@@ -51,6 +51,20 @@ async function undoExists(proofs:HumanReviewProofStore,identity:ApplicationActio
  try {const stat=await lstat(join(proofs.root,"target-applications",identity.runId,operationId,"undo"));check(stat.isDirectory()&&!stat.isSymbolicLink(),"undo storage unsafe");return true}
  catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return false;throw error}
 }
+// Board only. A signed terminal application can be projected without opening
+// unrelated runs. Any undo or incomplete evidence needs the ordinary workflow.
+export async function releasedTask3BoardStage(proofs:HumanReviewProofStore,operationId:string,configSha256:string) {
+ applicationActionId(operationId);
+ const signed=await proofs.readTaskApplicationReceiptById(applicationPhaseId(operationId,"released"));
+ if(!signed)return;
+ const identity=signed.receipt;
+ check(identity.action==="released"&&identity.operationId===operationId&&identity.configSha256===configSha256,"board registration differs");
+ const {intent,result,released}=await readReleasedApplication(proofs,identity.runId,operationId);
+ check(released.evidenceRef===signed.evidenceRef&&intent.manifest.reviewId==="task3-checkout:"+operationId,"board review differs");
+ if(await undoExists(proofs,identity,operationId))return;
+ if(result.data.outcome==="applied")return "applied" as const;
+ if(result.data.outcome==="rolled_back")return "rolled-back" as const;
+}
 export async function readApplicationAction(proofs:HumanReviewProofStore,identity:ApplicationActionIdentity,operationId:string,enabled:boolean):Promise<TaskApplicationActionState> {
  applicationActionId(operationId);const catalog=await actionCatalog(proofs,identity);check(catalog.ids.includes(operationId),"operation not registered");
  return observeAction(proofs,identity,operationId,enabled,catalog.undos.has(operationId));

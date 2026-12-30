@@ -18,7 +18,7 @@ import { Task3WorkflowService, type Task3WorkflowRuntime } from "./task3Workflow
 import { Task3WorktreeAuthority } from "./task3WorktreeAuthority.ts";
 import { task3WorkflowOrder, workflowCheck as check } from "./task3Workflow.ts";
 import { acceptTask3CheckoutReview, readTask3CheckoutReview, verifyTask3Checkout, withTask3CheckoutApplication } from "./task3CheckoutVerification.ts";
-import { applicationActionExists, applicationUndoActionPreview, applicationUndoAlreadyRequested, readApplicationAction } from "./taskApplicationActions.ts";
+import { applicationActionExists, applicationUndoActionPreview, applicationUndoAlreadyRequested, readApplicationAction, releasedTask3BoardStage } from "./taskApplicationActions.ts";
 import { executeTaskApplication } from "./taskApplicationExecution.ts";
 import { taskApplicationVolumeHold } from "./taskApplicationNative.ts";
 import { confirmTaskApplicationUndo, executeTaskApplicationUndo } from "./taskApplicationUndoExecution.ts";
@@ -250,8 +250,17 @@ export class Task3ExecutionHost {
       this.restoringStage = true;
       queueMicrotask(async () => {
         try {
-          if (!this.closed && !this.active && !this.resultJob && !this.reads.size && this.boardStages.get(id) === entry)
-            await this.status(id, undefined, false);
+          if (!this.closed && !this.active && !this.resultJob && !this.reads.size && this.boardStages.get(id) === entry) {
+            const loading = this.beginBoardRead(id);
+            const stage = await this.trackRead(releasedTask3BoardStage(this.authority.registrations, id, config)).catch(() => undefined);
+            if (this.closed || this.boardStages.get(id) !== loading) return;
+            if (stage) {
+              loading.config = config;
+              loading.stage = stage;
+            } else if (!this.active && !this.resultJob) {
+              await this.status(id, undefined, false);
+            } else this.boardStages.delete(id);
+          }
         } catch { /* status records a temporary hold */ }
         finally { this.restoringStage = false; }
       });
@@ -259,10 +268,7 @@ export class Task3ExecutionHost {
     return entry?.stage ?? "checking";
   }
 
-  async status(id: string, display?: Task3RegistrationDisplay, expandReviewText = true): Promise<Task3ExecutionView> {
-    if (this.active?.id === id) return this.activeView(this.active);
-    const result = this.resultJob;
-    if (result?.id === id) return { ...this.view(id, result.configSha256, result.phase), elapsedSeconds: elapsedSeconds(result.started) };
+  private beginBoardRead(id: string) {
     // Only retain the stage of a completed observation. A job invalidates
     // the entry, so a late read cannot overwrite a newer result.
     const prior = this.boardStages.get(id);
@@ -271,6 +277,14 @@ export class Task3ExecutionHost {
     this.boardStages.set(id, entry);
     // Up to 32 projects × 5 recent local registrations, plus ordinary detail reads.
     if (this.boardStages.size > 320) this.boardStages.delete(this.boardStages.keys().next().value!);
+    return entry;
+  }
+
+  async status(id: string, display?: Task3RegistrationDisplay, expandReviewText = true): Promise<Task3ExecutionView> {
+    if (this.active?.id === id) return this.activeView(this.active);
+    const result = this.resultJob;
+    if (result?.id === id) return { ...this.view(id, result.configSha256, result.phase), elapsedSeconds: elapsedSeconds(result.started) };
+    const entry = this.beginBoardRead(id);
     try {
       const view = await this.readStatus(id, display, expandReviewText);
       entry.config = view.configSha256;
