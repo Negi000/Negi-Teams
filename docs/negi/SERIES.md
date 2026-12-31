@@ -2,11 +2,13 @@
 
 **目標は、個人の相棒と開発チームが別々に動きながら、本人がスマホから一つの案件を追えること。** 普段はPiで相談と記録を続け、重い作業の時だけPCを使う。Naviが休んでもチームの作業を止めず、Teamsの再起動中も個人の会話を保つ。
 
-[Negi-Navi ソース](https://github.com/Negi000/Negi-Navi) ｜ [Naviの接続設定](https://github.com/Negi000/Negi-Navi/blob/main/PARTICIPANT.md) ｜ [通信仕様](T1.md) ｜ [責務](ARCHITECTURE.md) ｜ [Teamsの計画](ROADMAP.md) ｜ [Naviの計画](https://github.com/Negi000/Negi-Navi/blob/main/ROADMAP.md)
+[Negi-Navi ソース](https://github.com/Negi000/Negi-Navi) ｜ [Naviの接続設定](https://github.com/Negi000/Negi-Navi/blob/main/PARTICIPANT.md) ｜ [通信仕様](T1.md) ｜ [責務](ARCHITECTURE.md) ｜ [Teamsの計画](ROADMAP.md) ｜ [Naviの計画](https://github.com/Negi000/Negi-Navi/blob/feat/negi-chat-space/ROADMAP.md)
 
 ## 次の開発判断
 
-[設計決定06の技術選定と移行設計](STACK.md)を優先する。細かな一括処理件数の調整は保留。[Windowsの常用版で先行受付を確認した](DATA-ACCESS.md#常用windowsでの先行受付)。[常用WindowsからPiへの進捗共有](T3.5.md#常用端末の進捗同期)も開始した。依頼と実行記録はWindowsで管理し、Piは[進捗を閲覧](PAIR.md#設定済みのpiで進捗を開く)する。Piへの正本移転は隔離コピーで復元と切り戻しを検証した後に判断する。
+**最優先は[Teamsの画面で一つの依頼を完了する](ARCHITECTURE.md#開発の優先順位teamsの画面で一つの依頼を完了する)こと。** [正式な開発依頼](T3.md)からGitHubの専用ブランチまで、Windows内で完了する経路と[Piに引き継ぐ経路](T3.5.md)をそろえる。Naviの実際の開発で、手入力、再送、端末での補助操作が必要になった箇所を優先して直す。その後、T4の独立レビュー、他社公式CLI、Muse・Dotsとの共同作業へ広げる。
+
+[設計決定06の技術選定](STACK.md)を維持する。性能だけを調べる実機試験は保留し、機能更新に合わせて測る。起動中も[常用WindowsからPiへ進捗を共有](T3.5.md#常用端末の進捗同期)できる。依頼と実行記録はWindowsが管理し、Piは[進捗を閲覧](PAIR.md#設定済みのpiで進捗を開く)する。Piへの正本移転は復元と切り戻しの検証後に判断する。
 
 ## どこを変更するか
 
@@ -35,7 +37,7 @@
 
 ## 端末をまたぐ共同作業
 
-[設計決定04](ARCHITECTURE.md#設計決定-04端末と担当が変わっても共同作業を継続する) と [T3.5の技術選定](T3.5.md) を追加。PiとWindowsの進捗は同じCoreで確定する。独立した作業を並行して進め、同じ変更範囲や機器を同時には割り当てない。画面の切替、担当の移行、成果の反映は別の操作。正式依頼の版付き照会とNaviの履歴を接続し、独立したGitコピー間の差分復元をCloud Linuxで確認した。T3の元担当を保留し、相互TLSで自動取得・復元する試験経路を追加。移行先の1工程ごとの再承認、編集・照合、取消と復旧を試験用に追加。実機間の配送、常時配信、ネイティブAIの再開は未確認。
+[設計決定04](ARCHITECTURE.md#設計決定-04端末と担当が変わっても共同作業を継続する) と [T3.5の技術選定](T3.5.md) を追加。PiとWindowsの進捗は同じCoreで確定する。独立した作業を並行して進め、同じ変更範囲や機器を同時には割り当てない。画面の切替、担当の移行、成果の反映は別の操作。正式依頼の版付き照会とNaviの履歴を接続し、独立したGitコピー間の差分復元をCloud Linuxで確認した。T3の元担当を保留し、相互TLSで自動取得・復元する試験経路を追加。移行先の1工程ごとの再承認、編集・照合、取消と復旧を試験用に追加。[試験用の実機間転送、計画の引き継ぎ、成果の回収とGitHubへの送信](ROADMAP.md#t35端末間ai間の作業引き継ぎ)を確認済み。異なるAIへの交代は模擬試験にとどまる。
 
 ## T3と並行する独立検証
 
@@ -55,11 +57,11 @@
 
 ## 相互接続を再現する
 
-両方のソースを独立したディレクトリに置く。Naviの正本は Negi000/Negi-Navi のmain。参加者側の変更はそちらで管理する。
+両方のソースを独立したディレクトリに置く。開発中の連携は以下のブランチ同士で確認する。参加者側の変更は Negi000/Negi-Navi で管理する。
 
 ```sh
-git clone --single-branch -b feat/negi-pi-t1 https://github.com/Negi000/Negi-Teams.git Negi-Teams
-git clone https://github.com/Negi000/Negi-Navi.git Negi-Navi
+git clone --single-branch -b feat/t3-offline-request https://github.com/Negi000/Negi-Teams.git Negi-Teams
+git clone --single-branch -b feat/negi-chat-space https://github.com/Negi000/Negi-Navi.git Negi-Navi
 cd Negi-Teams
 npm ci
 npm run test:series -- ../Negi-Navi
