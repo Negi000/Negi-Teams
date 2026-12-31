@@ -51,17 +51,23 @@ async function undoExists(proofs:HumanReviewProofStore,identity:ApplicationActio
  try {const stat=await lstat(join(proofs.root,"target-applications",identity.runId,operationId,"undo"));check(stat.isDirectory()&&!stat.isSymbolicLink(),"undo storage unsafe");return true}
  catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return false;throw error}
 }
-// Board only. A signed terminal application can be projected without opening
-// unrelated runs. Any undo or incomplete evidence needs the ordinary workflow.
-export async function releasedTask3BoardStage(proofs:HumanReviewProofStore,operationId:string,configSha256:string) {
+// One local registration has exactly one application. Read the signed terminal
+// evidence for that operation, never the board cache or a transferred result.
+export async function releasedTask3Application(proofs:HumanReviewProofStore,operationId:string,configSha256:string) {
  applicationActionId(operationId);
  const signed=await proofs.readTaskApplicationReceiptById(applicationPhaseId(operationId,"released"));
  if(!signed)return;
  const identity=signed.receipt;
- check(identity.action==="released"&&identity.operationId===operationId&&identity.configSha256===configSha256,"board registration differs");
- const {intent,result,released}=await readReleasedApplication(proofs,identity.runId,operationId);
- check(released.evidenceRef===signed.evidenceRef&&intent.manifest.reviewId==="task3-checkout:"+operationId,"board review differs");
+ check(identity.action==="released"&&identity.operationId===operationId&&identity.configSha256===configSha256,"application registration differs");
+ const history=await readReleasedApplication(proofs,identity.runId,operationId);
+ check(history.released.evidenceRef===signed.evidenceRef&&history.intent.manifest.reviewId==="task3-checkout:"+operationId,"application review differs");
  if(await undoExists(proofs,identity,operationId))return;
+ return history;
+}
+export async function releasedTask3BoardStage(proofs:HumanReviewProofStore,operationId:string,configSha256:string) {
+ const history=await releasedTask3Application(proofs,operationId,configSha256);
+ if(!history)return;
+ const {result}=history;
  if(result.data.outcome==="applied")return "applied" as const;
  if(result.data.outcome==="rolled_back")return "rolled-back" as const;
 }

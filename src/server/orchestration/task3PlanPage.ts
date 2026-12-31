@@ -131,6 +131,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     <button id="t3-live-toggle" class="md-tonal" type="button" aria-expanded="false" aria-controls="t3-live-body">出力を表示</button>
     <div id="t3-live-body" hidden><p id="t3-live-status" role="status"></p><pre id="t3-live-text" tabindex="0" aria-label="コマンド出力の末尾" hidden></pre></div>
   </section>
+  <section id="t3-publication" class="t3-detail" hidden></section>
   <label id="t3-ack-label" class="t3-check" hidden><input id="t3-ack" type="checkbox"><span id="t3-ack-copy"></span></label>
   <div id="t3-actions" class="md-actions t3-actions"></div>
   <p id="t3-registered-copy" class="md-message" data-tone="success" hidden>登録済み・実行は保留中です。実行は開始されていません。</p>
@@ -149,6 +150,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
   const phases=["draft","preparation-preview","prepared","approval-preview","approved","registered","attention"];
   let view=null,execution=null,targetPreview=null,previewError=false,busy=false,locked=false,attention=false,ack=false;
   let applicationRecoveryPreview=null,applicationRecoveryError=false;
+  let publication=null,publicationError="",publishing="";
   let resultProgress=null;
   const operationLabels=${JSON.stringify(task3OperationLabels)};
   const resultActionLabels={accept:"成果の受入を確認しています。",verify:"固定検証を準備しています。",reconcile:"保存済みの結果を照合しています。",
@@ -188,6 +190,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     if(response.type==="opaqueredirect"||response.status===401)throw Error("login");
     if(response.status===502||response.status===504)throw Error("offline");
     if(path==="/detail"&&response.status===404)throw Error("missing");
+    if(response.status===409&&path==="/publication")return {status:409,value:await response.json()};
     if(response.status===409&&["/step-preview","/start-preview","/start"].includes(path)){
       const value=await response.json();
       if(value.code==="scope-occupied"&&value.conflict?.path)return {status:409,value};
@@ -211,7 +214,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     $("login").hidden=connection!=="login";
   }
   function confirmConnection(){connection="online";lastConfirmed=new Date();showConnection();}
-  function resetConfirmation(){targetPreview=null;previewError=false;applicationRecoveryPreview=null;applicationRecoveryError=false;ack=false;ackInput.checked=false;}
+  function resetConfirmation(){publication=null;publicationError="";targetPreview=null;previewError=false;applicationRecoveryPreview=null;applicationRecoveryError=false;ack=false;ackInput.checked=false;}
   function loseConnection(error){
     connection=error.message==="offline"||error.message==="login"?error.message:"unavailable";
     resetConfirmation();
@@ -291,7 +294,8 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     const run=execution?.phase,app=execution?.application?.application?.status;
     if(run==="review")return {result:"確認待ち",pending:"差分の確認と成果の受入判断",next:"差分と検証を確認",anchor:"#t3-review"};
     if(run==="accepted"){
-      const result=app==="applied"?"反映済み":app==="rolled_back"?"反映の取消済み":"成果を受入済み";
+      const undone=execution.application?.undo.status==="rolled_back"||app==="rolled_back";
+      const result=undone?"反映の取消済み":app==="applied"?"反映済み":"成果を受入済み";
       return {result,pending:!app?"反映するかの判断":"反映記録の確認",next:"成果を確認",anchor:"#t3-review"};
     }
     if(execution)return {result:executionLabels[run],pending:"現在の記録を確認",next:"実行ログを確認",anchor:"#t3-activity"};
@@ -355,11 +359,15 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     const link=document.createElement("a");link.className="md-tonal";
     link.href=stage==="result"?"#t3-review":stage==="run"?run==="ready"||run==="waiting-for-capacity"?"#t3-actions":"#t3-activity":"#t3-actions";
     link.textContent=stage==="result"?"差分と検証結果を確認":stage==="run"?run==="ready"||run==="waiting-for-capacity"?"実行条件を確認":"実行ログを確認":stage==="plan"?"計画を確認して準備へ":"実行設定と承認を確認";
+    if(canPublish()&&!targetPreview){
+      link.href="#t3-publication";
+      link.textContent=publication?.status==="published"?"GitHubの送信結果を確認":"反映済みの変更をGitHubへ";
+    }
     next.append(link);next.hidden=false;
   }
   function revealFlowAnchor(){
     const hash=window.location?.hash;
-    if(!["#t3-plan-panel","#t3-policy-panel","#t3-actions","#t3-activity","#t3-review","#t3-handoff"].includes(hash)||openedFlowAnchor===hash)return;
+    if(!["#t3-plan-panel","#t3-policy-panel","#t3-actions","#t3-activity","#t3-review","#t3-publication","#t3-handoff"].includes(hash)||openedFlowAnchor===hash)return;
     const target=document.getElementById(hash.slice(1));
     if(!target||target.hidden)return;
     if(hash==="#t3-handoff"){
@@ -380,6 +388,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     decisionNotice.hidden=true;decisionNotice.textContent="";
     delete executionNotice.dataset.executionPhase;delete executionNotice.dataset.nativeProgress;
     $("review").hidden=true;$("review").replaceChildren();
+    $("publication").hidden=true;$("publication").replaceChildren();
     const phase=view&&view.phase;
     renderLiveStage(phase);
     renderElapsed(phase);
@@ -486,6 +495,10 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
         if(execution.phase==="accepted"){
           const operation=execution.application;
           if(operation)renderApplicationHistory(operation);
+          if(canPublish()&&!targetPreview){
+            renderPublication(disabled);
+            executionNotice.textContent=publication?.status==="published"?"GitHubへの送信を確認しました。":"反映済み。専用ブランチと送信状況を確認できます。";
+          }
           if(operation?.operationId===id&&execution.canRecoverApplication===true)renderApplicationRecovery(operation,disabled);
           if(!operation&&execution.readOnly!==true)makeButton("反映先を確認",()=>previewTarget("apply")).disabled=disabled;
           else if(operation?.canInspectUndo)makeButton("元に戻す内容を確認",()=>previewTarget("undo")).disabled=disabled;
@@ -784,6 +797,75 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
       panel.append(filePanel);
     }
   }
+  function canPublish(){
+    const a=execution?.application;
+    return !mobile&&view?.planningReceipt&&execution?.phase==="accepted"&&execution.readOnly!==true&&
+      a?.operationId===id&&a.canInspectUndo&&a.application.status==="applied"&&a.undo.status==="not_requested"&&
+      hashPresent(execution.review?.reviewSha256);
+  }
+  const publicationSteps={
+    commit_ready:["コミットする内容を確認してください。","専用ブランチにコミット","commit"],
+    committed:["専用ブランチに保存済みです。GitHubの状態は未確認です。","GitHubの送信先を確認","remote"],
+    push_ready:["送信先に同名のブランチはありません。","GitHubにプッシュ","push"],
+    published:["GitHubで同じコミットを確認しました。"]
+  };
+  function renderPublication(disabled){
+    const panel=$("publication"),a=publication;
+    panel.hidden=false;
+    const heading=document.createElement("h3"),state=document.createElement("p");
+    heading.textContent="GitHubへの送信";
+    state.setAttribute("role","status");
+    panel.append(heading,state);
+    if(!a){
+      state.textContent=publishing||publicationError||"反映済みのファイルを依頼専用のブランチに保存できます。送信には別途確認が必要です。";
+      makeButton("コミット・送信先を確認",()=>publish("publication"),true).disabled=disabled;
+      return;
+    }
+    const [message,label,action]=publicationSteps[a.status];
+    state.textContent=message;
+    const rows=[["専用ブランチ",a.branch],["基準",a.base],["対象ファイル",a.files.join("、")],["作成者",a.author],["内容",a.message]];
+    if(a.commit)rows.push(["コミット",a.commit]);
+    if(a.url)rows.push(["送信先",a.url]);
+    panel.append(details(rows));
+    const note=document.createElement("p");
+    note.textContent=a.commit&&!a.url?"origin の取得先と送信先を同じ GitHub URL に設定してください。":
+      "現在のブランチと作業ファイルは変わりません。反映を取り消しても作成済みのコミットと送信済みのブランチは残ります。";
+    panel.append(note);
+    if(action&&(!a.commit||a.url))makeButton(label,()=>publish(action),true).disabled=disabled;
+    if(a.status==="published"){
+      const link=document.createElement("a");
+      link.href=a.url.replace(/^git@github\.com:/,"https://github.com/").replace(/[.]git$/,"")+"/commit/"+a.commit;
+      link.target="_blank";link.rel="noopener noreferrer";link.textContent="GitHubでコミットを開く";panel.append(link);
+    }
+  }
+  async function publish(operation){
+    if(!canPublish()||busy)return;
+    const previous=publication,expectedHash=previous?.previewSha256??execution.review.reviewSha256;
+    if(operation==="push"&&!window.confirm(["このコミットをGitHubの新しいブランチに送信しますか？",
+        previous.url,previous.branch,previous.commit,"公開範囲と自動処理を確認してください。"].join("\n")))return;
+    if(!beginPost())return;
+    publishing=({publication:"反映済みのファイルを照合中です。",commit:"専用ブランチに保存中です。",
+      remote:"GitHubのブランチを確認中です。",push:"GitHubに送信し、コミットを照合中です。"})[operation];
+    renderView();
+    try{
+      const {value:a,status}=await sendJson("publication",{operation,expectedHash});
+      if(status===409&&a.code==="publication-held"){publicationError=a.error;return;}
+      if(status!==200)throw Error("unavailable");
+      const states={publication:["commit_ready","committed"],commit:["committed"],remote:["push_ready","published"],push:["published"]};
+      if(!states[operation].includes(a.status)||!receiptRequestPattern.test(a.taskId)||a.branch!=="negi/task-"+a.taskId||
+        !Array.isArray(a.files)||!a.files.length||!/^[a-f0-9]{40}$/.test(a.base)||
+        a.status!=="published"&&!hashPresent(a.previewSha256)||a.status!=="commit_ready"&&!/^[a-f0-9]{40}$/.test(a.commit)||
+        a.url&&!/^(?:https:\/\/github\.com\/|git@github\.com:)[A-Za-z0-9-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(a.url)||
+        (operation==="remote"||operation==="push")&&(!a.url||a.url!==previous.url||a.commit!==previous.commit)||
+        previous&&previous.branch!==a.branch)throw Error("unavailable");
+      confirmConnection();publication=a;
+    }catch(error){
+      if(error.message==="login"||error.message==="offline")loseConnection(error);
+      publicationError=operation==="push"||operation==="remote"?
+        "送信結果は未確認です。再送せず、コミットと送信先を再確認してください。GitHubの認証、同名ブランチ、基準コミットが送信先のブランチ先頭にあるかを確認してください。":
+        "コミットを確認できません。正式依頼の登録、反映後の追加変更、Gitの作成者設定と専用ブランチを確認してください。";
+    }finally{publishing="";endPost();}
+  }
   function renderApplicationHistory(operation){
     const title=document.createElement("h4");title.textContent="反映と取り消しの履歴";
     const rows=[["反映",operation.application.note]];
@@ -843,7 +925,11 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
     const labels={add:"追加",modify:"変更",delete:"削除",remove_added_file:"追加したファイルを取り除く",restore_original_object:"元のファイルを復元",restore_original_bytes:"元の内容を復元"};
     for(const file of preview.files){const item=document.createElement("li");item.textContent=text(labels[file.operation||file.action])+" · "+text(file.path);files.append(item);}
     panel.append(heading);
-    if(undo){const note=document.createElement("p");note.textContent=text(preview.note);panel.append(note);}
+    if(undo){
+      const note=document.createElement("p");
+      note.textContent=text(preview.note)+" 作業ファイルを戻しても、作成済みのコミットとGitHub上のブランチは残ります。";
+      panel.append(note);
+    }
     else {
       panel.append(details([["反映先",view.project],["ブランチ",preview.ref||"ブランチ未選択"],["基準コミット",preview.head]]));
       if(preview.hold){const note=document.createElement("p");note.textContent=text(preview.hold);panel.append(note);}

@@ -1,3 +1,5 @@
+import { PublicationConflict } from "./task3TransferPublish.ts";
+import { localPlanningOperator } from "./developmentIntake.ts";
 import { EditOccupied } from "./workContinuity.ts";
 import type { DevelopmentExecution } from "./developmentExecution.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -47,7 +49,7 @@ async function body(req: IncomingMessage, hash: boolean) {
 export function createTask3AuthoringHttp(service: Service | null, auth: AuthConfig,
   execution: (Pick<Task3ExecutionHost, "status" | typeof resultActions[keyof typeof resultActions]> &
     Partial<Pick<Task3ExecutionHost, "pause" | "activity" | "liveOutput" | "readOnly" | "currentOperation" |
-      "previewApplicationRecovery" | "confirmApplicationRecovery">>) | null = null,
+      "previewApplicationRecovery" | "confirmApplicationRecovery" | "publishLocal">>) | null = null,
   dotsReviews = false, fileBridge = false, observeDecision?: Task3DecisionObserver,
   planningOverview?: Task3PlanningService["overview"], development?: DevelopmentExecution) {
   const activity = new Map<string, { writing: boolean; generation: number; readers: number }>();
@@ -201,7 +203,7 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       }
       return true;
     }
-    const target = /^\/api\/task-plans\/v3\/([^/]+)\/(status|detail|operation|prepare-preview|prepare-confirm|approval-preview|confirm|register|execution|activity|live-output|trial-evidence|start-preview|step-preview|pause|start|stop|reconcile|verify|accept|apply-preview|apply|undo-preview|undo|application-recovery-preview|application-recovery-confirm)$/.exec(url.pathname);
+    const target = /^\/api\/task-plans\/v3\/([^/]+)\/(status|detail|operation|prepare-preview|prepare-confirm|approval-preview|confirm|register|execution|activity|live-output|trial-evidence|start-preview|step-preview|pause|start|stop|reconcile|verify|accept|apply-preview|apply|undo-preview|undo|publication|application-recovery-preview|application-recovery-confirm)$/.exec(url.pathname);
     if (!target || !UUID.test(target[1]!) || url.search && target[2] !== "activity") { json(res, 404, { error: "契約案がありません。" }); return true; }
     const operation = target[2]!, draftId = target[1]!;
     if (operation === "operation") {
@@ -211,6 +213,26 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       return true;
     }
     if (!service) { json(res, 503, { error: "新形式の契約確認は保留中です。保存状態を確認してください。" }); return true; }
+    if (operation === "publication") {
+      if (req.method !== "POST") { json(res, 405, {}); return true; }
+      if (!sameOrigin(req) || !localPlanningOperator(req) || req.headers["x-negi-mobile-task-view"] === "1") {
+        json(res, 403, {}); return true;
+      }
+      if (!development || !execution?.publishLocal || execution.readOnly) { json(res, 503, {}); return true; }
+      try {
+        const { operation: action, expectedHash } = await requestBody(req, ["expectedHash", "operation"]);
+        if (action !== "publication" && action !== "commit" && action !== "remote" && action !== "push")
+          throw new RequestError(400);
+        const view = await service.status(draftId);
+        if (view.id !== draftId) throw new RequestError(409);
+        const pin = await development.publication(view);
+        json(res, 200, await execution.publishLocal(pin, action, expectedHash as string));
+      } catch (error) {
+        if (error instanceof PublicationConflict) json(res, 409, {code:"publication-held", error:error.message});
+        else json(res, error instanceof RequestError ? error.status : 409, { error: "反映結果と専用ブランチを照合してください。" });
+      }
+      return true;
+    }
     if (operation === "application-recovery-preview" || operation === "application-recovery-confirm") {
       if (req.method !== "POST") { json(res, 405, { error: "この操作は対応していません。" }); return true; }
       if (!sameOrigin(req)) { json(res, 403, { error: "同じ画面から操作してください。" }); return true; }

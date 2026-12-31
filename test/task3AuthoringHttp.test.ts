@@ -70,6 +70,7 @@ test("configured Core home selects the existing planning overview without readin
       const html = await response.text(); assert.equal(response.status, 200);
       assert.match(html, mobile?/<h1>ホーム<\/h1>/:/<h1>計画と実行<\/h1>/);
       assert.equal(html.includes('href="/planning">新しい依頼'), !mobile);
+      assert.equal(html.includes('href="/planning/development">正式な開発依頼と進捗'), !mobile);
       if (mobile) { assert.match(html, /表示できるTaskはありません/); assert.doesNotMatch(html, /依頼するプロジェクトを選ぶ/); }
       else assert.match(html, /&lt;Private project&gt;/);
       assert.ok(!html.includes("<Private project>"));
@@ -464,6 +465,79 @@ test("Task3 keeps the review reference and both saved application outcomes visib
   const download = page.element("actions").childNodes.find(child => child.textContent === "試用記録を保存");
   assert.equal(download?.href, "/api/task-plans/v3/" + id + "/trial-evidence");
   assert.deepEqual(page.requests, []);
+});
+
+async function appliedTaskPage(mobile = false, readOnly = false) {
+  const page = planPageFixture(undefined, mobile, true);
+  const contract = { ...view("registered"), officialReceiptSha256: "f".repeat(64),
+    planningReceipt: { projectId: "docs-project", requestId: id } };
+  const execution = { schema: "negi-task3-execution-view/1", id, configSha256: digest, phase: "accepted", canStart: false, readOnly,
+    review: { canAccept: false, reviewSha256: "e".repeat(64), checks: [], files: [{ path: "docs/result.txt" }], record: {} },
+    application: { operationId: id, canInspectUndo: true, application: { status: "applied", note: "反映済み" },
+      undo: { status: "not_requested" } } };
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  const find = (label: string) => page.element("actions").childNodes.find(child => child.textContent === label);
+  page.take("detail").reply(200, { contract, execution }); await turn();
+  assert.deepEqual(page.requests, []);
+  return { page, execution, find, turn };
+}
+
+test("Task3 publishes only the inspected local result, with separate confirmation and no retry after a lost push", async () => {
+  const { page, execution, find, turn } = await appliedTaskPage();
+  const questions: string[] = [];
+  Object.assign(page.window, { confirm: (question: string) => {
+    questions.push(question);
+    return questions.length === 2;
+  } });
+  const click = (label: string) => {
+    const button = find(label);
+    assert.ok(button && !button.disabled, label);
+    button.listeners.get("click")!();
+  };
+  const send = (label: string, operation: string, expectedHash: string) => {
+    click(label);
+    const request = page.take("publication", "POST");
+    assert.deepEqual(JSON.parse(String(request.options.body)), { operation, expectedHash });
+    return request;
+  };
+  const inspect = "コミット・送信先を確認", remote = "GitHubの送信先を確認", push = "GitHubにプッシュ";
+  const taskId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const plan = { taskId, branch: "negi/task-" + taskId, base: "1".repeat(40), author: "Example <a@example.org>",
+    message: "Apply verified Teams task " + taskId, files: ["docs/result.txt"] };
+  const committed = { ...plan, commit: "2".repeat(40), url: "https://github.com/example/project.git" };
+  const reviewHash = execution.review.reviewSha256, commitHash = "b".repeat(64), remoteHash = "c".repeat(64), pushHash = "d".repeat(64);
+  assert.equal(find(push), undefined);
+  send(inspect, "publication", reviewHash).reply(200, { ...plan, status: "commit_ready", previewSha256: commitHash }); await turn();
+  send("専用ブランチにコミット", "commit", commitHash).reply(200, { ...committed, status: "committed", previewSha256: remoteHash }); await turn();
+  assert.equal(find(push), undefined);
+  send(remote, "remote", remoteHash).reply(200, { ...committed, status: "push_ready", previewSha256: pushHash }); await turn();
+  assert.equal(questions.length, 0);
+  click(push); await turn();
+  for (const detail of [committed.url, committed.branch, committed.commit]) assert.ok(questions[0]?.includes(detail));
+  assert.deepEqual(page.requests, []);
+  send(push, "push", pushHash).fail(); await turn();
+  assert.equal(questions.length, 2);
+  const panel = page.element("publication");
+  assert.ok(panel.childNodes.some(node => node.textContent.includes("再送せず")));
+  assert.deepEqual(page.requests, []);
+  page.element("refresh").listeners.get("click")!();
+  page.take("execution").reply(200, execution); await turn();
+  assert.equal(find(push), undefined);
+  send(inspect, "publication", reviewHash).reply(200, { ...committed, status: "committed", previewSha256: remoteHash }); await turn();
+  send(remote, "remote", remoteHash).reply(200, { ...committed, status: "published" }); await turn();
+  assert.equal(panel.hidden, false);
+  assert.ok(panel.childNodes.some(node => node.textContent.includes("GitHubで同じコミットを確認")));
+  assert.equal(panel.childNodes.find(node => node.textContent === "GitHubでコミットを開く")?.href,
+    "https://github.com/example/project/commit/" + committed.commit);
+  assert.equal(find(push), undefined);
+  assert.deepEqual(page.requests, []);
+});
+
+test("Task3 keeps publication controls off mobile and read-only views", async () => {
+  for (const [mobile, readOnly] of [[true, false], [false, true]]) {
+    const { find } = await appliedTaskPage(mobile, readOnly);
+    assert.equal(find("コミット・送信先を確認"), undefined);
+  }
 });
 
 test("Task3 confirms only the inspected recovery mode, and a lost response requires a new inspection", async () => {

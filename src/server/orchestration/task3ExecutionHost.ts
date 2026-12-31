@@ -1,3 +1,6 @@
+import type { DevelopmentExecution } from "./developmentExecution.ts";
+import { publishTaskResult, type Publication } from "./task3TransferPublish.ts";
+import { assertApplicationUndoHostState } from "./taskApplicationUndoPreview.ts";
 import {HandoffNotPaused, inspectRegisteredHandoff} from "./task3RegisteredHandoff.ts";
 import {collectTransfer,transferApplication,type TransferAction} from "./task3TransferApplication.ts";
 import {recordTransferAcceptance} from "./task3TransferAcceptance.ts";
@@ -18,7 +21,7 @@ import { Task3WorkflowService, type Task3WorkflowRuntime } from "./task3Workflow
 import { Task3WorktreeAuthority } from "./task3WorktreeAuthority.ts";
 import { task3WorkflowOrder, workflowCheck as check } from "./task3Workflow.ts";
 import { acceptTask3CheckoutReview, readTask3CheckoutReview, verifyTask3Checkout, withTask3CheckoutApplication } from "./task3CheckoutVerification.ts";
-import { applicationActionExists, applicationUndoActionPreview, applicationUndoAlreadyRequested, readApplicationAction, releasedTask3BoardStage } from "./taskApplicationActions.ts";
+import { applicationActionExists, applicationUndoActionPreview, applicationUndoAlreadyRequested, readApplicationAction, releasedTask3Application, releasedTask3BoardStage } from "./taskApplicationActions.ts";
 import { executeTaskApplication } from "./taskApplicationExecution.ts";
 import { taskApplicationVolumeHold } from "./taskApplicationNative.ts";
 import { confirmTaskApplicationUndo, executeTaskApplicationUndo } from "./taskApplicationUndoExecution.ts";
@@ -427,6 +430,32 @@ export class Task3ExecutionHost {
       } finally { await worktrees.close(); }
     });
     return this.status(id);
+  }
+
+  async publishLocal(pin: Awaited<ReturnType<DevelopmentExecution["publication"]>>, operation: Publication, expectedHash: string) {
+    const { draftId, taskId, config } = pin;
+    const phase = operation === "commit" || operation === "push" ? "applying" : "verifying";
+    return this.withResultJob(this.view(draftId, config, phase), phase, async writable => {
+      const fresh = () => {
+        writable();
+        check(!this.transferred(draftId) && !this.unresolved, "Local publication held");
+        pin.assertCurrent();
+      };
+      fresh();
+      const proofs = this.authority.registrations;
+      const history = await releasedTask3Application(proofs, draftId, config);
+      check(history?.result.data.outcome === "applied", "No applied local result");
+      const { manifest } = history.intent;
+      const { repository } = manifest.target;
+      check(operation !== "publication" || expectedHash === manifest.artifactSha256, "Reviewed result changed");
+      const result = await publishTaskResult({
+        operation, taskId, previewSha256: expectedHash, receiptSha256: manifest.artifactSha256,
+        application: history.released.evidenceRef, proofs, runId: manifest.runId, repository,
+        dir: this.authority.root, checkout: repository, fresh,
+        readApplied: async () => (await assertApplicationUndoHostState(history, "applied")).result,
+      });
+      return { ...result, taskId };
+    });
   }
 
   async previewUndo(id: string, expectedHash: string) {

@@ -1,4 +1,4 @@
-import {publishTransfer,type Publication} from "./task3TransferPublish.ts";
+import {publishTaskResult,type Publication} from "./task3TransferPublish.ts";
 import {randomUUID} from "node:crypto";
 import {prepareStandaloneMove} from "./task3WorktreeGit.ts";
 import {lstat,mkdir,realpath,rename,rm} from "node:fs/promises";
@@ -128,7 +128,7 @@ export async function transferApplication(authority:Task3ExecutionAuthority,curr
   }
   if(publishing){
     check(appliedPin);
-    return publishTransfer({operation,previewSha256,taskId,receiptSha256,application:appliedPin,
+    return publishTaskResult({operation,previewSha256,taskId,receiptSha256,application:appliedPin,
       proofs,runId:identity.runId,repository,dir,checkout,result,fresh});
   }
   check(operation!=="undo");

@@ -149,6 +149,29 @@ export class DevelopmentExecution {
     return { store, pin, local, edit, summary, identity: JSON.stringify(summary) };
   }
 
+  // Publication is bound to the execution already consumed for this request.
+  // Never mint a start token, create a new row or change an assignment here.
+  async publication(view: Task3AuthoringView) {
+    const store = this.store(), receipt = view.planningReceipt, config = view.configSha256;
+    requireMatch(store && receipt && config && view.approvalSha256 && view.registered && view.phase === "registered");
+    const authority = await this.planner.authorityId();
+    const source = () => {
+      const row = store.executionSource(receipt.requestId);
+      requireMatch(row && row.authority === authority && row.project === receipt.projectId &&
+        row.state === "closed" && row.phase === "completed" && row.draftId === view.id &&
+        row.config === config && row.approval === view.approvalSha256 && Number(row.generation) > 0);
+      store.assertLocalExecution(String(row.taskId));
+      store.assertEditAvailable(receipt.projectId, view.scope.allowedPaths,
+        this.pair?.project === receipt.projectId ? this.pair.repositoryId : undefined);
+      return row;
+    };
+    const { taskId, generation } = source();
+    return { taskId: String(taskId), draftId: view.id, config, assertCurrent: () => {
+      const current = source();
+      requireMatch(current.taskId === taskId && current.generation === generation);
+    } };
+  }
+
   async preview(view: Task3AuthoringView, config: string, singleStep=false) {
     requireMatch(view.configSha256 === config);
     const source = await this.resolve(view);

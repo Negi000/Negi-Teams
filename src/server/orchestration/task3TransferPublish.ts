@@ -1,4 +1,4 @@
-// Publish only the exact applied handoff. A private index and a create-only
+// Publish only the exact applied result. A private index and a create-only
 // branch keep the user's HEAD, staging area and local undo independent.
 import {execFile,execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
@@ -10,7 +10,15 @@ import {captureVersionedGitResult,VERSIONED_GIT_READ_OPTIONS,versionedGitReadEnv
 import type {HumanReviewProofStore} from "./humanReviewProof.ts";
 
 export type Publication="publication"|"commit"|"remote"|"push";
-function check(ok:unknown):asserts ok{if(!ok)throw Error("Transfer publication held");}
+// Only fixed operator guidance may cross the HTTP boundary. Never include Git stderr.
+export class PublicationConflict extends Error {
+  constructor(reason:"branch"|"base"){
+    super(reason==="branch"?
+      "GitHubの同名ブランチに別のコミットがあります。上書きせずに停止しました。既存の変更と今回の成果を確認してください。":
+      "基準コミットがGitHubのどのブランチの先頭とも一致しません。未送信の履歴や他の人の更新を確認してください。");
+  }
+}
+function check(ok:unknown):asserts ok{if(!ok)throw Error("Task publication held");}
 const oid=/^[0-9a-f]{40}$/;
 const github=/^(?:https:\/\/github\.com\/|git@github\.com:)[A-Za-z0-9-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 // Local configuration only. Re-read at publication, never trust a UI preview.
@@ -25,12 +33,17 @@ export async function githubDestination(repository:string){
     return github.test(url)&&await git("remote","get-url","--all","origin")===url?url:null;
   }catch{return null;}
 }
-export async function publishTransfer(input:{
+export async function publishTaskResult(input:{
   operation:Publication;previewSha256?:string;taskId:string;receiptSha256:string;application:string;
   proofs:HumanReviewProofStore;runId:string;repository:string;dir:string;checkout:string;
-  result:VersionedGitResult;fresh:()=>void;
-}){
-  const {operation,previewSha256,taskId,receiptSha256,application,proofs,runId,repository,dir,checkout,result,fresh}=input;
+  fresh:()=>void;
+} & ({result:VersionedGitResult}|{readApplied:()=>Promise<VersionedGitResult>})){
+  const {operation,previewSha256,taskId,receiptSha256,application,proofs,runId,repository,dir,checkout,fresh}=input;
+  // The handoff has a separate collected tree. Local publication reads the
+  // signed postimage directly, including its original Git identity and pins.
+  const readTarget="readApplied" in input?input.readApplied:()=>captureVersionedGitResult(repository);
+  const result=await readTarget();
+  if("result" in input)check(same(result,input.result));
   const branch="negi/task-"+taskId,ref="refs/heads/"+branch,base=result.baseSha;
   check(/^[0-9a-f-]{36}$/.test(taskId)&&oid.test(base)&&result.files.length);
   const message="Apply verified Teams task "+taskId;
@@ -41,13 +54,16 @@ export async function publishTransfer(input:{
       stdio:"pipe",env:index?{...env,GIT_INDEX_FILE:index}:env}).trim();
   }
   const local=()=>git(["for-each-ref","--format=%(refname) %(objectname) %(symref)",ref]);
-  const validate=async()=>{
-    check(same(await captureVersionedGitResult(repository),result));
+  const checkIndex=()=>{
     git(["diff","--cached","--quiet","HEAD","--"]);
     check(git(["symbolic-ref","HEAD"])!==ref);
     fresh();
   };
-  await validate();
+  checkIndex();
+  const validate=async()=>{
+    check(same(await readTarget(),result));
+    checkIndex();
+  };
   const domain="task3-transfer-commit/1",h=hash({domain,taskId});
   const id=[h.slice(0,8),h.slice(8,12),"5"+h.slice(13,16),"a"+h.slice(17,20),h.slice(20,32)].join("-");
   const proof={id,action:"operation" as const,caseId:domain+":"+taskId,runId,artifactSha256:receiptSha256,verificationRef:null};
@@ -79,7 +95,11 @@ export async function publishTransfer(input:{
         check(createHash("sha256").update(bytes).digest("hex")===file.sha256);
         const blob=git(["hash-object","-w","--stdin"],bytes);
         check(oid.test(blob));
-        git(["update-index","--add","--cacheinfo","100644",blob,file.path],undefined,index);
+        // A text edit must not silently remove the executable bit on a script.
+        const entry=git(["ls-files","--stage","-z","--",file.path],undefined,index);
+        const mode=entry?entry.split(" ")[0]:"100644";
+        check(mode==="100644"||mode==="100755");
+        git(["update-index","--add","--cacheinfo",mode,blob,file.path],undefined,index);
       }
       const tree=git(["write-tree"],undefined,index);
       check(oid.test(tree));
@@ -112,7 +132,8 @@ export async function publishTransfer(input:{
   const remote=async()=>{
     const heads=(await network(["ls-remote","--heads",url])).split("\n");
     if(heads.includes(commit+"\t"+ref))return true;
-    check(!heads.some(x=>x.endsWith("\t"+ref))&&heads.some(x=>x.startsWith(base+"\trefs/heads/")));
+    if(heads.some(x=>x.endsWith("\t"+ref)))throw new PublicationConflict("branch");
+    if(!heads.some(x=>x.startsWith(base+"\trefs/heads/")))throw new PublicationConflict("base");
     return false;
   };
   const pushPin=hash({pin,absent:ref});

@@ -1,3 +1,4 @@
+import { PublicationConflict } from "./task3TransferPublish.ts";
 import { EditOccupied } from "./workContinuity.ts";
 import { TaskAuthoringWriterHeld } from "./taskAuthoringWriter.ts";
 import { sendProjectBoard } from "./projectBoardHttp.ts";
@@ -226,7 +227,10 @@ export function createTask3PlanningHttp(service: Service | null, auth: AuthConfi
         if((input.operation==="push"||input.operation==="remote") && result.status==="published" && "commit" in result && result.commit)
           store.finishPublication(authority,input.taskId,input.version,input.digest,result.commit);
         json(res,200,result);
-      }catch{json(res,409,{error:"受入記録、回収した成果と元の作業状態を再確認してください。"});}
+      }catch(error){
+        if(error instanceof PublicationConflict)json(res,409,{code:"publication-held",error:error.message});
+        else json(res,409,{error:"受入記録、回収した成果と元の作業状態を再確認してください。"});
+      }
       return true;
     }
     if (url.pathname === root + "/development/accept-transfer" || url.pathname === root + "/development/transfer-receipt") {

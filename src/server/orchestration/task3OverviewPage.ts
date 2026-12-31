@@ -149,7 +149,7 @@ nav{display:flex;flex-wrap:wrap;gap:.5rem 1rem}a{display:inline-flex;align-items
 .receipt-conversation{margin-top:1rem}.receipt-conversation summary{padding:.55rem 0;cursor:pointer}.receipt-conversation pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;border-inline-start:2px solid GrayText;padding-inline-start:.75rem}
 ${task3WorkReturnStyles}</style></head><body><main><h1>計画と実行</h1>
 ${!selection ? task3WorkReturnPanel(overview?.projects ?? []) : selected ? `<p><a href="${projectPath(selected.id)}">← ${escape(selected.title)}</a></p>` : ""}
-<nav aria-label="Task3の画面">${newRequest ? `<a class="new-request" href="${escape(newRequest)}">新しい依頼</a>` : '<a class="new-request" href="#projects">依頼するプロジェクトを選ぶ</a>'}<a href="${refresh}">状態を更新</a>${selection ? `<a href="${home}">全プロジェクトへ</a>` : ""}${fileBridge ? '<a href="/file-bridge">File Bridgeの資料</a>' : ""}</nav>
+<nav aria-label="Task3の画面">${desktopNavigation?'<a class="new-request" href="/planning/development">正式な開発依頼と進捗</a>':""}${newRequest ? `<a class="new-request" href="${escape(newRequest)}">新しい依頼</a>` : '<a class="new-request" href="#projects">依頼するプロジェクトを選ぶ</a>'}<a href="${refresh}">状態を更新</a>${selection ? `<a href="${home}">全プロジェクトへ</a>` : ""}${fileBridge ? '<a href="/file-bridge">File Bridgeの資料</a>' : ""}</nav>
 ${desktopNavigation ? '<nav aria-label="自宅PCの設定"><a href="/codex-connection">Codex接続</a><a href="/setup">プロジェクト設定</a><a href="/storage">保存状態</a><a href="/index.html">チーム・使用状況</a></nav>' : ""}
 <section><h2>いま自宅PCで行っている操作</h2>${active ? `<p>${operationLabels[active.phase]}</p><a href="${detailPath(active.id)}">実行中のTask3を開く</a>` :
     operation === null ? "<p>このCoreが処理中の実行や結果操作はありません。</p>" : '<p role="status">自宅PCの実行状況を確認できません。</p>'}</section>

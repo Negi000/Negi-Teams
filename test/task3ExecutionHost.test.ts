@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
@@ -132,6 +133,11 @@ test("stopping before account acquisition prevents dispatch and rejects a prior 
 test("normal Task3 host starts once, verifies, and applies or restores the accepted result", { timeout: 600_000 }, async t => {
   const reviewedText = "Reviewed result\n" + "large text\n".repeat(4_000);
   const fixture = await registeredTask3WorkflowFixture("native-startup");
+  const git = (...args: string[]) => execFileSync("git", args, {cwd:fixture.repo, encoding:"utf8",stdio:"pipe"}).trim();
+  if (process.platform === "win32") {
+    git("config", "user.name", "Synthetic Task");
+    git("config", "user.email", "task@example.invalid");
+  }
   const { scheduler, inventory } = await task3SharedSchedulerFixture(fixture);
   const readPeer = new FileScheduler(scheduler.path, { task3Source: scheduler, journal: inventory.schedulerJournal() });
   let borrowed = false, launches = 0, released = 0, finish!: () => void;
@@ -368,6 +374,17 @@ test("normal Task3 host starts once, verifies, and applies or restores the accep
       assert.deepEqual(appliedTrial.application, { operationId: fixture.id, status: "applied", holdReason: null, undoStatus: "not_requested" });
       assert.equal(await readFile(targetPath, "utf8"), reviewedText);
       await assert.rejects(host.apply(fixture.id, fresh.previewSha256));
+      const pin = {taskId: randomUUID(), draftId: fixture.id, config: fixture.config.configSha256, assertCurrent: () => {}};
+      await assert.rejects(host.publishLocal(pin, "publication", "0".repeat(64)));
+      const plan = await host.publishLocal(pin, "publication", reviewSha256);
+      assert.equal(plan.status, "commit_ready");
+      assert.ok("previewSha256" in plan && plan.previewSha256);
+      const commit = await host.publishLocal(pin, "commit", plan.previewSha256);
+      assert.equal(commit.status, "committed");
+      assert.equal(git("show", commit.branch + ":docs/result.txt"), reviewedText.trim());
+      assert.equal(git("rev-parse", "HEAD"), preview.head);
+      assert.equal(git("diff", "--cached", "--name-only"), "");
+      assert.deepEqual(await host.publishLocal(pin, "publication", reviewSha256), commit);
       const undo = await host.previewUndo(fixture.id, reviewSha256);
       assert.ok(undo.canRollback && undo.previewSha256, undo.note);
       assert.deepEqual(undo.files, [{ path: "docs/result.txt", action: "remove_added_file" }]);
@@ -384,6 +401,8 @@ test("normal Task3 host starts once, verifies, and applies or restores the accep
       await assert.rejects(lstat(targetPath), { code: "ENOENT" });
       const restored = await recoverPublication("undo");
       assert.equal(restored.application?.undo.status, "rolled_back", restored.application?.undo.note);
+      await assert.rejects(host.publishLocal(pin, "publication", reviewSha256));
+      assert.equal(git("show", commit.branch + ":docs/result.txt"), reviewedText.trim());
       await assert.rejects(lstat(targetPath), { code: "ENOENT" });
       assert.equal((await host.status(fixture.id)).application?.undo.status, "rolled_back");
       assert.equal(board(),"rolled-back");
