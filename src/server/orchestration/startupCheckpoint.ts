@@ -71,17 +71,19 @@ export class StartupCheckpoint {
 
   stage(path: string, log: Log, state: SchedulerSnapshot) {
     if (path !== this.path || !log.stamp || !log.parentIdentity || !log.bytes) return;
-    const verified = new Map<string,Set<string>>();
+    // A failed settlement is final for this slot, never a grant to run.
+    // Still require the complete registered workflow, including after failure.
+    const settled = new Map<string,Set<string>>();
     const unfinished = new Set<string>();
     for (const {work,status,actualCostUsd} of state.entries) if (isTask3ScheduledWork(work)) {
-      if (status !== "verified" || actualCostUsd !== null) unfinished.add(work.requestId);
+      if ((status !== "verified" && status !== "failed") || actualCostUsd !== null) unfinished.add(work.requestId);
       else if (!this.reused.has(work.requestId)) {
-        const steps = verified.get(work.requestId) ?? new Set<string>();
+        const steps = settled.get(work.requestId) ?? new Set<string>();
         steps.add(work.stepId);
-        verified.set(work.requestId,steps);
+        settled.set(work.requestId,steps);
       }
     }
-    for (const [id,steps] of verified) {
+    for (const [id,steps] of settled) {
       const expected = this.expected.get(id);
       if (!expected?.length || expected.length !== steps.size || !expected.every(step => steps.has(step)))
         unfinished.add(id);

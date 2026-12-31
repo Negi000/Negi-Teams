@@ -1085,3 +1085,69 @@ test("verified prefix preserves reservations, reconciliation and capacity across
   assert.equal(exposed,false);
   assert.equal(marker,previous);
 }));
+
+test("startup reuses settled failures without converting them to successes or losing unresolved work", async t => fixture(async root => {
+  const { StartupCheckpoint } = await import("../src/server/orchestration/startupCheckpoint.ts");
+  const { HumanReviewProofStore } = await import("../src/server/orchestration/humanReviewProof.ts");
+  const { currentStartupCheckpoint } = await import("../src/server/orchestration/scheduler.ts");
+  const key = await HumanReviewProofStore.open(join(root,"proofs"));
+  const path = join(root,"scheduler.jsonl"), base = task3Work(join(root,"checkout"));
+  const events: SchedulerEvent[] = [configureEvent()];
+  let marker = "", reads = 0;
+  let seen = new Set<string>();
+  let partial: string | undefined;
+  const store = {readStartupCheckpoint:()=>marker, saveStartupCheckpoint:(value:string)=>{ marker=value; }};
+  const append = (i:number, status:"verified"|"failed"|"unknown") => {
+    const suffix = String(i).padStart(3,"0");
+    const work = {...base,id:base.id.slice(0,-3)+suffix,requestId:base.requestId.slice(0,-3)+suffix};
+    events.push(task3SchedulerEvent(work,"submit-"+i,at,{type:"submit",work}),
+      task3SchedulerEvent(work,"claim-"+i,at,{type:"claim",workId:work.id}));
+    const reconcile = i <= 7 || status === "unknown";
+    if (reconcile) events.push(task3SchedulerEvent(work,"unknown-"+i,at,{type:"unknown",workId:work.id,reason:"pending"}));
+    if (status !== "unknown") events.push(task3SchedulerEvent(work,"end-"+i,at,{type:reconcile?"reconcile":"settle",
+      workId:work.id,outcome:status,evidenceRef:"fixture",actualCostUsd:null}));
+    return work;
+  };
+  for(let i=1;i<=35;i++) append(i,i<=9?"failed":"verified");
+  const write = () => writeFile(path,events.map(e=>JSON.stringify(e)).join("\n")+"\n");
+  await write();
+  // Count one opening and one closing per distinct registration in each scope.
+  const source = new FileScheduler(path).usingTask3Step(async ({work})=>{
+    seen.add(work.requestId);
+    currentStartupCheckpoint()?.workflow(work.requestId,work.requestId===partial ? [work.stepId,"edit"] : [work.stepId]);
+    return true;
+  },async read=>{
+    seen=new Set();
+    try { return await read(); } finally { reads+=2*seen.size; }
+  },{independentTasks:true});
+  const scheduler = new FileScheduler(path,{task3Source:source}).usingJournal(journal(calls()));
+  const boot = async () => {
+    let reference:unknown;
+    await scheduler.inspectStableState(async state=>{reference=state;});
+    reads=0;
+    const pair=startupInspections();
+    const inspect=()=>scheduler.inspectStableState(async state=>{
+      assert.deepEqual(state,reference);
+      assert.equal(state?.entries.filter(e=>e.status==="failed").length,partial ? 10 : 9);
+    });
+    const checkpoint=await pair(inspect,new StartupCheckpoint(store,key,"boot",path));
+    const first=reads;
+    await pair(inspect);
+    await checkpoint?.publish();
+    return [first,reads-first];
+  };
+  const cold=await boot(), warm=await boot();
+  t.diagnostic(JSON.stringify({cold,warm}));
+  assert.deepEqual(cold,[70,0]);
+  assert.deepEqual(warm,[0,0]);
+  partial=append(36,"failed").requestId;
+  await write();
+  assert.deepEqual(await boot(),[2,2]);
+  assert.deepEqual(await boot(),[2,2]);
+  append(37,"unknown");
+  await write();
+  assert.deepEqual(await boot(),[4,4]);
+  assert.deepEqual(await boot(),[4,4]);
+  marker="corrupt";
+  assert.deepEqual(await boot(),[74,4]);
+}));

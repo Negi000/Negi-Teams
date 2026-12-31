@@ -424,7 +424,7 @@ export class HumanReviewProofStore {
 
   startupCheckpointTag(body: string): Promise<string> {
     return this.withTaskAuthority(async () => createHmac("sha256", this.key)
-      .update("negi-startup-checkpoint/2\0").update(body).digest("hex"));
+      .update("negi-startup-checkpoint/3\0").update(body).digest("hex"));
   }
 
   taskPlanningAuthorityId(): Promise<string> {

@@ -900,7 +900,7 @@ function applySchedulerEvent(state: SchedulerSnapshot | null, event: SchedulerEv
 // Only for a previously verified, unchanged T3 workflow in an authenticated
 // prefix. Preserve intermediate slot occupancy for interleaved live requests.
 // Newly appended events always go through applySchedulerEvent.
-function restoreVerifiedStep(state: SchedulerSnapshot, index: SchedulerReplayIndex,
+function restoreSettledStep(state: SchedulerSnapshot, index: SchedulerReplayIndex,
   event: SchedulerEvent, prefix: VerifiedPrefix, restored: Set<string>): boolean {
   const action = event.action;
   if (action.type === "submit") {
@@ -926,13 +926,19 @@ function restoreVerifiedStep(state: SchedulerSnapshot, index: SchedulerReplayInd
       break;
     case "settle":
     case "reconcile":
+      // A failed settlement may block dependent work. Use the ordinary
+      // reducer so the next event sees exactly the original capacity and state.
+      if (action.outcome === "failed") {
+        applySchedulerEvent(state, event, index);
+        break;
+      }
       reject(action.outcome === "verified" && action.actualCostUsd === null, "unexpected checkpoint settlement");
       entry.status = "verified";
       entry.evidenceRef = action.evidenceRef;
       entry.reason = null;
       index.active.delete(entry);
       break;
-    default: throw Error("Unexpected verified scheduler event");
+    default: throw Error("Unexpected settled scheduler event");
   }
   return true;
 }
@@ -1439,7 +1445,7 @@ export class FileScheduler {
       reject(!keys.has(event.key), "duplicate event key");
       keys.add(event.key);
       if (hasTask3EventMarker(event)) {
-        if (prefix && restored && state && restoreVerifiedStep(state,index,event,prefix,restored)) {
+        if (prefix && restored && state && restoreSettledStep(state,index,event,prefix,restored)) {
           events.push(event);
           continue;
         }
