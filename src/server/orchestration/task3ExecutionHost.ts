@@ -1,6 +1,5 @@
 import type { DevelopmentExecution } from "./developmentExecution.ts";
-import { publishTaskResult, type Publication } from "./task3TransferPublish.ts";
-import { assertApplicationUndoHostState } from "./taskApplicationUndoPreview.ts";
+import { publishTaskResult, type LocalPublication } from "./task3TransferPublish.ts";
 import {HandoffNotPaused, inspectRegisteredHandoff} from "./task3RegisteredHandoff.ts";
 import {collectTransfer,transferApplication,type TransferAction} from "./task3TransferApplication.ts";
 import {recordTransferAcceptance} from "./task3TransferAcceptance.ts";
@@ -432,9 +431,9 @@ export class Task3ExecutionHost {
     return this.status(id);
   }
 
-  async publishLocal(pin: Awaited<ReturnType<DevelopmentExecution["publication"]>>, operation: Publication, expectedHash: string) {
+  async publishLocal(pin: Awaited<ReturnType<DevelopmentExecution["publication"]>>, operation: LocalPublication, expectedHash: string) {
     const { draftId, taskId, config } = pin;
-    const phase = operation === "commit" || operation === "push" ? "applying" : "verifying";
+    const phase = operation === "commit" || operation === "push" || operation === "finish" ? "applying" : "verifying";
     return this.withResultJob(this.view(draftId, config, phase), phase, async writable => {
       const fresh = () => {
         writable();
@@ -452,7 +451,7 @@ export class Task3ExecutionHost {
         operation, taskId, previewSha256: expectedHash, receiptSha256: manifest.artifactSha256,
         application: history.released.evidenceRef, proofs, runId: manifest.runId, repository,
         dir: this.authority.root, checkout: repository, fresh,
-        readApplied: async () => (await assertApplicationUndoHostState(history, "applied")).result,
+        history,
       });
       return { ...result, taskId };
     });

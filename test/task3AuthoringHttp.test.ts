@@ -1114,3 +1114,57 @@ test("formal start conflict links to the holder without losing the connection or
     assert.deepEqual(page.requests,[]);
   }
 });
+test("Task3 shows the full combined patch and offers a separate local finish only after a verified push", async () => {
+  const {page,find,turn}=await appliedTaskPage();
+  const taskId="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",panel=page.element("publication");
+  const confirmations:string[]=[];
+  Object.assign(page.window,{confirm:(question:string)=>{confirmations.push(question);return confirmations.length!==2;}});
+  const click=(name:string)=>{
+    const button=find(name);assert.ok(button&&!button.disabled,name);button.listeners.get("click")!();
+  };
+  const result={taskId,branch:"negi/task-"+taskId,workBranch:"feat/phone",base:"1".repeat(40),author:"Example",
+    message:"Apply verified Teams task "+taskId,files:["docs/result.txt"],commit:"2".repeat(40),clean:false,
+    url:"https://github.com/example/project.git",previewSha256:"a".repeat(64)};
+  const combined={...result,base:"3".repeat(40),commit:"4".repeat(40),sourceCommit:result.commit,common:"5".repeat(40),ahead:3,
+    patch:"-before\n+<script>previous edit</script>\n+reviewed change\n",previewSha256:"b".repeat(64)};
+  const send=async(label:string,operation:string,response:object)=>{
+    click(label);
+    const pending=page.take("publication","POST"),body=JSON.parse(String(pending.options.body));
+    assert.equal(body.operation,operation);
+    pending.reply(200,response);await turn();
+    return body.expectedHash;
+  };
+  await send("コミット・送信先を確認","publication",{...result,status:"committed"});
+  await send("GitHubの送信先を確認","remote",{...combined,status:"push_ready"});
+  assert.ok(panel.childNodes.some(node=>node.textContent===combined.patch));
+  assert.ok(panel.childNodes.some(node=>node.textContent.includes("3件のコミット")));
+  const finish="作業ブランチを進めて次の依頼に備える";
+  assert.equal(find(finish),undefined);
+  const published={...combined,status:"published",previewSha256:"c".repeat(64)};
+  assert.equal(await send("GitHubにプッシュ","push",published),combined.previewSha256);
+  assert.ok(confirmations[0].includes("以前の変更")&&confirmations[0].includes(combined.commit));
+  click(finish);assert.deepEqual(page.requests,[]);
+  assert.ok(confirmations[1].includes(result.workBranch)&&confirmations[1].includes(result.commit));
+  assert.equal(await send(finish,"finish",{...published,clean:true}),published.previewSha256);
+  assert.equal(find(finish),undefined);
+  assert.equal(find("元に戻す内容を確認"),undefined);
+  assert.equal(panel.childNodes.find(node=>node.textContent==="次の開発依頼を作成")?.href,"/planning/development#new");
+});
+
+test("Task3 skips committing a verified clean child and surfaces overlapping work without offering a push",async()=>{
+  const {page,find,turn}=await appliedTaskPage();
+  const taskId="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  find("コミット・送信先を確認")!.listeners.get("click")!();
+  page.take("publication","POST").reply(200,{status:"committed",taskId,branch:"negi/task-"+taskId,
+    workBranch:"feat/phone",base:"1".repeat(40),author:"Example",message:"task",files:["docs/result.txt"],
+    commit:"2".repeat(40),clean:true,url:"https://github.com/example/project.git",previewSha256:"a".repeat(64)});
+  await turn();
+  assert.equal(find("専用ブランチにコミット"),undefined);
+  assert.equal(find("元に戻す内容を確認"),undefined);
+  find("GitHubの送信先を確認")!.listeners.get("click")!();
+  page.take("publication","POST").reply(409,{code:"publication-held",error:"両方で変更がありました。"});
+  await turn();
+  assert.ok(page.element("publication").childNodes.some(node=>node.textContent.includes("両方で変更")));
+  assert.equal(find("GitHubにプッシュ"),undefined);
+  assert.deepEqual(page.requests,[]);
+});

@@ -49,6 +49,11 @@ const styles = task3ProjectFlowStyles + task3WorkReturnStyles + String.raw`
 .t3-registered { border:2px solid var(--md-primary); }
 .t3-review pre { overflow:auto; max-height:24rem; white-space:pre; padding:10px; background:var(--md-surface-low); }
 .t3-review code { overflow-wrap:anywhere; }
+#t3-publication { overflow-wrap:anywhere; }
+#t3-publication h3 { margin-top:0; }
+#t3-publication pre { max-height:24rem; overflow:auto; white-space:pre-wrap; padding:12px; background:var(--md-surface); border-radius:12px; }
+#t3-publication a { display:inline-block; margin:4px 18px 4px 0; }
+#t3-publication .t3-summary { color:var(--md-primary); font-weight:600; }
 .t3-activity pre { overflow:auto; max-height:24rem; white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; background:var(--md-surface-low); }
 .t3-activity h4 { overflow-wrap:anywhere; }
 .t3-activity li { margin:6px 0; overflow-wrap:anywhere; }
@@ -501,7 +506,7 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
           }
           if(operation?.operationId===id&&execution.canRecoverApplication===true)renderApplicationRecovery(operation,disabled);
           if(!operation&&execution.readOnly!==true)makeButton("反映先を確認",()=>previewTarget("apply")).disabled=disabled;
-          else if(operation?.canInspectUndo)makeButton("元に戻す内容を確認",()=>previewTarget("undo")).disabled=disabled;
+          else if(operation?.canInspectUndo&&!publication?.clean)makeButton("元に戻す内容を確認",()=>previewTarget("undo")).disabled=disabled;
           if(previewError){const note=document.createElement("p");note.textContent="受け入れた成果と現在の反映先を照合できません。作業ツリーと基準コミットを確認してください。";$("review").append(note);}
           if(targetPreview&&execution.readOnly!==true){
             const {kind,value}=targetPreview,undo=kind==="undo";
@@ -822,46 +827,76 @@ ${fileBridge && initialId ? `<p><a href="/file-bridge/from-task3?task=${initialI
       return;
     }
     const [message,label,action]=publicationSteps[a.status];
-    state.textContent=message;
-    const rows=[["専用ブランチ",a.branch],["基準",a.base],["対象ファイル",a.files.join("、")],["作成者",a.author],["内容",a.message]];
-    if(a.commit)rows.push(["コミット",a.commit]);
+    state.textContent=a.clean&&a.status==="committed"?"この端末のコミットが反映記録と一致しました。GitHubと比較できます。":message;
+    state.className="t3-summary";
+    const rows=[["対象ファイル",a.files.join("、")],["専用ブランチ",a.branch]];
     if(a.url)rows.push(["送信先",a.url]);
+    rows.push(["作成者",a.author]);
     panel.append(details(rows));
+    const metadata=document.createElement("details"),caption=document.createElement("summary");
+    caption.textContent="コミットと作業ブランチの詳細";
+    const refs=[[a.sourceCommit?"送信時の親":"基準",a.base],["内容",a.message]];
+    if(a.workBranch)refs.push(["作業ブランチ",a.workBranch]);
+    if(a.sourceCommit)refs.push(["端末の成果",a.sourceCommit],["共通の版",a.common]);
+    if(a.commit)refs.push([a.status==="committed"&&a.clean?"端末のコミット":"コミット",a.commit]);
+    metadata.append(caption,details(refs));panel.append(metadata);
     const note=document.createElement("p");
     note.textContent=a.commit&&!a.url?"origin の取得先と送信先を同じ GitHub URL に設定してください。":
+      a.clean?"端末ではコミット済みです。Teamsからの反映取り消しは終了しています。":
       "現在のブランチと作業ファイルは変わりません。反映を取り消しても作成済みのコミットと送信済みのブランチは残ります。";
     panel.append(note);
+    if(a.sourceCommit){
+      const summary=document.createElement("h4"),scope=document.createElement("p"),patch=document.createElement("pre");
+      summary.textContent=a.status==="published"?"GitHubに送った差分":"GitHubに送る差分";
+      scope.textContent="端末の"+a.ahead+"件のコミットから、対象ファイルの最終差分だけを1件に"+(a.status==="published"?"まとめました。":"まとめます。")+"過去の変更も差分に含まれます。";
+      patch.textContent=a.patch;patch.tabIndex=0;patch.setAttribute("aria-label","送信する変更の全差分");
+      panel.append(summary,scope,patch);
+    }
     if(action&&(!a.commit||a.url))makeButton(label,()=>publish(action),true).disabled=disabled;
     if(a.status==="published"){
       const link=document.createElement("a");
       link.href=a.url.replace(/^git@github\.com:/,"https://github.com/").replace(/[.]git$/,"")+"/commit/"+a.commit;
       link.target="_blank";link.rel="noopener noreferrer";link.textContent="GitHubでコミットを開く";panel.append(link);
+      if(a.clean){
+        const next=document.createElement("a");next.href="/planning/development#new";next.textContent="次の開発依頼を作成";panel.append(next);
+      }else if(a.workBranch&&hashPresent(a.previewSha256)){
+        note.textContent="送信は完了しました。端末の作業ブランチを成果のコミットまで進めると、ファイルをそのまま残して次の依頼に進めます。";
+        makeButton("作業ブランチを進めて次の依頼に備える",()=>publish("finish"),true).disabled=disabled;
+      }
     }
   }
   async function publish(operation){
     if(!canPublish()||busy)return;
     const previous=publication,expectedHash=previous?.previewSha256??execution.review.reviewSha256;
     if(operation==="push"&&!window.confirm(["このコミットをGitHubの新しいブランチに送信しますか？",
-        previous.url,previous.branch,previous.commit,"公開範囲と自動処理を確認してください。"].join("\n")))return;
+        previous.url,previous.branch,previous.commit,previous.sourceCommit?"以前の変更を含む表示中の差分を1件にまとめます。":"公開範囲と自動処理を確認してください。"].join("\n")))return;
+    if(operation==="finish"&&!window.confirm(["端末の作業ブランチをこの成果まで進めますか？",
+        previous.workBranch,previous.sourceCommit||previous.commit,"ファイルの内容は変わりません。この依頼の反映を取り消せなくなります。GitHubへの追加送信はありません。"].join("\n")))return;
     if(!beginPost())return;
     publishing=({publication:"反映済みのファイルを照合中です。",commit:"専用ブランチに保存中です。",
-      remote:"GitHubのブランチを確認中です。",push:"GitHubに送信し、コミットを照合中です。"})[operation];
+      remote:"GitHubのブランチを確認中です。",push:"GitHubに送信し、コミットを照合中です。",finish:"送信結果を照合し、作業ブランチを更新中です。"})[operation];
     renderView();
     try{
       const {value:a,status}=await sendJson("publication",{operation,expectedHash});
       if(status===409&&a.code==="publication-held"){publicationError=a.error;return;}
       if(status!==200)throw Error("unavailable");
-      const states={publication:["commit_ready","committed"],commit:["committed"],remote:["push_ready","published"],push:["published"]};
+      const states={publication:["commit_ready","committed"],commit:["committed"],remote:["push_ready","published"],push:["published"],finish:["published"]};
       if(!states[operation].includes(a.status)||!receiptRequestPattern.test(a.taskId)||a.branch!=="negi/task-"+a.taskId||
         !Array.isArray(a.files)||!a.files.length||!/^[a-f0-9]{40}$/.test(a.base)||
         a.status!=="published"&&!hashPresent(a.previewSha256)||a.status!=="commit_ready"&&!/^[a-f0-9]{40}$/.test(a.commit)||
         a.url&&!/^(?:https:\/\/github\.com\/|git@github\.com:)[A-Za-z0-9-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(a.url)||
-        (operation==="remote"||operation==="push")&&(!a.url||a.url!==previous.url||a.commit!==previous.commit)||
+        a.sourceCommit&&(!/^[a-f0-9]{40}$/.test(a.sourceCommit)||!/^[a-f0-9]{40}$/.test(a.common)||typeof a.patch!=="string"||!a.patch||!Number.isSafeInteger(a.ahead)||a.ahead<1)||
+        operation==="remote"&&(a.sourceCommit||a.commit)!==previous.commit||
+        (operation==="remote"||operation==="push"||operation==="finish")&&(!a.url||a.url!==previous.url)||
+        (operation==="push"||operation==="finish")&&(a.commit!==previous.commit||a.sourceCommit!==previous.sourceCommit)||
+        operation==="finish"&&a.clean!==true||
         previous&&previous.branch!==a.branch)throw Error("unavailable");
       confirmConnection();publication=a;
     }catch(error){
       if(error.message==="login"||error.message==="offline")loseConnection(error);
-      publicationError=operation==="push"||operation==="remote"?
+      publicationError=operation==="finish"?
+        "GitHubへの送信は確認済みです。端末の作業ブランチと未保存の変更を確認してから、送信状況を再確認してください。":
+        operation==="push"||operation==="remote"?
         "送信結果は未確認です。再送せず、コミットと送信先を再確認してください。GitHubの認証、同名ブランチ、基準コミットが送信先のブランチ先頭にあるかを確認してください。":
         "コミットを確認できません。正式依頼の登録、反映後の追加変更、Gitの作成者設定と専用ブランチを確認してください。";
     }finally{publishing="";endPost();}

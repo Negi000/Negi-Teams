@@ -221,7 +221,7 @@ export function createTask3AuthoringHttp(service: Service | null, auth: AuthConf
       if (!development || !execution?.publishLocal || execution.readOnly) { json(res, 503, {}); return true; }
       try {
         const { operation: action, expectedHash } = await requestBody(req, ["expectedHash", "operation"]);
-        if (action !== "publication" && action !== "commit" && action !== "remote" && action !== "push")
+        if (action !== "publication" && action !== "commit" && action !== "remote" && action !== "push" && action !== "finish")
           throw new RequestError(400);
         const view = await service.status(draftId);
         if (view.id !== draftId) throw new RequestError(409);
